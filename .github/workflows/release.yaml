@@ -1,0 +1,42 @@
+name: release
+
+# A tag v<version> builds the plugin, publishes the installer image
+# ghcr.io/<owner>/cpa-secretguard:<version>, and attaches the .so to a release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check the tag matches the plugin version
+        run: |
+          version=$(sed -n 's/^const Version = "\(.*\)"$/\1/p' gateway/plugin.go)
+          test "v$version" = "$GITHUB_REF_NAME"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Build the .so
+        run: docker build --platform linux/amd64 --target dist --output dist .
+
+      - name: Publish the installer image
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/cpa-secretguard:$VERSION"
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --platform linux/amd64 --target installer \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --tag "$image" --push .
+          docker buildx imagetools inspect "$image" --format '{{json .Manifest.Digest}}' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.so dist/SHA256SUMS --title "$GITHUB_REF_NAME" --generate-notes
