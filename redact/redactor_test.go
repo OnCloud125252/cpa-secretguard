@@ -62,7 +62,7 @@ func TestRedactClaudeRequest(t *testing.T) {
 	if strings.Count(body, secret) != 1 || !strings.Contains(body, `"thinking":"the user token `+secret) {
 		t.Fatalf("secret must stay only in the signed thinking text:\n%s", body)
 	}
-	if result.Replaced != 3 || result.Findings != 1 || result.OpaqueExposures != 1 {
+	if result.Replaced != 3 || result.Mapping.Len() != 1 || result.OpaqueExposures != 1 {
 		t.Fatalf("result = %+v", result)
 	}
 	placeholder := placeholderFor(testKey, "caller", secret)
@@ -101,27 +101,29 @@ func TestPlaceholdersAreStable(t *testing.T) {
 	}
 }
 
-func TestStoredValuesAreReplacedLater(t *testing.T) {
+func TestNothingCarriesOverBetweenRequests(t *testing.T) {
 	redactor := newTestRedactor(t)
 	secret := fake.GitHubToken(12)
-	if _, err := redactor.RedactRequest("caller", claudeRequest(t, secret)); err != nil {
+	first, err := redactor.RedactRequest("caller", claudeRequest(t, secret))
+	if err != nil {
 		t.Fatal(err)
 	}
-	// Without a prefix no rule matches the bare value, but the vault knows it.
+	placeholder := placeholderFor(testKey, "caller", secret)
+	// The bare value matches no rule. Only the request that held the full token
+	// may replace it.
 	bare := strings.TrimPrefix(secret, "ghp_")
-	known, err := redactor.RedactRequest("caller", mustJSON(t, map[string]any{"messages": []any{map[string]any{"role": "user", "content": "again " + secret}}}))
+	later, err := redactor.RedactRequest("caller", mustJSON(t, map[string]any{"messages": []any{map[string]any{"role": "user", "content": "bare " + bare}}}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(known.Body), bare) {
-		t.Fatalf("stored value leaked: %s", known.Body)
+	if later.Replaced != 0 || later.Mapping.Len() != 0 {
+		t.Fatalf("a later request must not use values of an earlier one: %s", later.Body)
 	}
-	other, err := redactor.RedactRequest("other caller", mustJSON(t, map[string]any{"messages": []any{map[string]any{"role": "user", "content": "bare " + bare}}}))
-	if err != nil {
-		t.Fatal(err)
+	if text, restored, unknown := later.Mapping.RestoreText(placeholder); restored != 0 || unknown != 1 || text != placeholder {
+		t.Fatal("a later mapping must not restore placeholders of an earlier request")
 	}
-	if other.Replaced != 0 {
-		t.Fatalf("another scope must not use these values: %s", other.Body)
+	if text, restored, _ := first.Mapping.RestoreText(placeholder); restored != 1 || text != secret {
+		t.Fatal("the request's own mapping must restore its placeholder")
 	}
 }
 
@@ -144,9 +146,11 @@ func TestRestoreResponse(t *testing.T) {
 	token := fake.GitHubToken(14)
 	key := strings.Join(fake.PrivateKeyLines(15, 3), "\n")
 	request := mustJSON(t, map[string]any{"messages": []any{map[string]any{"role": "user", "content": "token " + token + "\nkey:\n" + key}}})
-	if _, err := redactor.RedactRequest("caller", request); err != nil {
+	redacted, err := redactor.RedactRequest("caller", request)
+	if err != nil {
 		t.Fatal(err)
 	}
+	mapping := redacted.Mapping
 	tokenPlaceholder := placeholderFor(testKey, "caller", token)
 	keyPlaceholder := placeholderFor(testKey, "caller", key)
 	arguments := string(mustJSON(t, map[string]any{"path": "id_rsa", "content": keyPlaceholder}))
@@ -157,7 +161,7 @@ func TestRestoreResponse(t *testing.T) {
 			"tool_calls":        []any{map[string]any{"function": map[string]any{"name": "write", "arguments": arguments}}},
 		}}},
 	})
-	result, err := redactor.RestoreResponse("caller", response)
+	result, err := mapping.RestoreJSON(response)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,11 +198,9 @@ func TestRestoreResponse(t *testing.T) {
 	if inner["content"] != key {
 		t.Fatal("private key not restored with its line breaks")
 	}
-	if _, err := redactor.RestoreResponse("other caller", response); err != nil {
-		t.Fatal(err)
-	}
-	if text, restored, _ := redactor.RestoreText("other caller", tokenPlaceholder); restored != 0 || text != tokenPlaceholder {
-		t.Fatal("another scope must not restore these placeholders")
+	var missing *Mapping
+	if text, restored, unknown := missing.RestoreText(tokenPlaceholder); restored != 0 || unknown != 1 || text != tokenPlaceholder {
+		t.Fatal("a nil mapping must restore nothing")
 	}
 }
 
@@ -223,7 +225,7 @@ func TestBlockingErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	redactor, err := New(Config{Key: testKey, Detector: detector, MaxBodyBytes: 128, MaxValuesPerScope: 1})
+	redactor, err := New(Config{Key: testKey, Detector: detector, MaxBodyBytes: 128})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,15 +235,17 @@ func TestBlockingErrors(t *testing.T) {
 	if _, err := redactor.RedactRequest("caller", bytes.Repeat([]byte(" "), 129)); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("too large: %v", err)
 	}
-	two := `{"a":"` + fake.GitHubToken(17) + ` ` + fake.GitHubToken(18) + `"}`
-	if _, err := redactor.RedactRequest("caller", []byte(two)); !errors.Is(err, ErrCapacity) {
-		t.Fatalf("capacity: %v", err)
+	if redactor.config.MaxBodyBytes != 128 {
+		t.Fatal("custom limit ignored")
+	}
+	if defaulted := newTestRedactor(t); defaulted.config.MaxBodyBytes != DefaultMaxBodyBytes {
+		t.Fatalf("default limit = %d", defaulted.config.MaxBodyBytes)
 	}
 }
 
 func TestFailureBodies(t *testing.T) {
 	for _, format := range []string{"claude", "openai", "openai-response", "codex", "gemini", "antigravity"} {
-		for _, cause := range []error{ErrMalformedJSON, ErrTooLarge, ErrCapacity, ErrInternal} {
+		for _, cause := range []error{ErrMalformedJSON, ErrTooLarge, ErrInternal} {
 			failure := NewFailure(format, cause)
 			var decoded map[string]any
 			if err := json.Unmarshal(failure.Body, &decoded); err != nil {

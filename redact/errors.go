@@ -11,7 +11,6 @@ import (
 var (
 	ErrMalformedJSON = errors.New("request body is not valid JSON")
 	ErrTooLarge      = errors.New("request body is too large")
-	ErrCapacity      = errors.New("too many secrets to store")
 	ErrInternal      = errors.New("internal error")
 )
 
@@ -28,8 +27,6 @@ func failureCode(err error) (int, string) {
 		return http.StatusBadRequest, "secretguard_malformed_json"
 	case errors.Is(err, ErrTooLarge):
 		return http.StatusRequestEntityTooLarge, "secretguard_body_too_large"
-	case errors.Is(err, ErrCapacity):
-		return http.StatusServiceUnavailable, "secretguard_capacity"
 	default:
 		return http.StatusInternalServerError, "secretguard_internal"
 	}
@@ -48,8 +45,6 @@ func NewFailure(format string, err error) Failure {
 		switch status {
 		case http.StatusRequestEntityTooLarge:
 			kind = "request_too_large"
-		case http.StatusServiceUnavailable:
-			kind = "overloaded_error"
 		case http.StatusInternalServerError:
 			kind = "api_error"
 		}
@@ -71,8 +66,6 @@ func googleStatus(status int) string {
 	switch status {
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
 		return "INVALID_ARGUMENT"
-	case http.StatusServiceUnavailable:
-		return "UNAVAILABLE"
 	default:
 		return "INTERNAL"
 	}

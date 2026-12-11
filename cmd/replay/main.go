@@ -134,6 +134,7 @@ func replaySession(path string, redactor *redact.Redactor, report *report) error
 	scope := path
 	requests := map[string]*sent{}
 	var recent []string
+	leaks := newLeakCheck(entries, order)
 	for _, id := range order {
 		current := entries[id]
 		if !current.assistant || current.parent == "" {
@@ -161,8 +162,12 @@ func replaySession(path string, redactor *redact.Redactor, report *report) error
 			report.errors[errorName(err)]++
 			continue
 		}
-		if result.Findings > 0 {
+		if result.Mapping.Len() > 0 {
 			report.requestsWithFindings++
+		}
+		leaks.check(context, result.Body)
+		if result.OpaqueExposures > 0 {
+			report.opaqueRequests++
 		}
 		if result.Replaced > 0 {
 			report.requestsChanged++
@@ -194,6 +199,7 @@ func replaySession(path string, redactor *redact.Redactor, report *report) error
 		checkRestore(redactor, scope, current, report)
 	}
 	checkEntries(redactor, scope, entries, order, report)
+	leaks.report(report)
 	return nil
 }
 
@@ -206,7 +212,7 @@ func checkRestore(redactor *redact.Redactor, scope string, answer *entry, report
 		return
 	}
 	report.restoreChecked++
-	restored, err := redactor.RestoreResponse(scope, modelOutput.Body)
+	restored, err := modelOutput.Mapping.RestoreJSON(modelOutput.Body)
 	if err != nil {
 		report.restoreFailed++
 		return
@@ -217,12 +223,8 @@ func checkRestore(redactor *redact.Redactor, scope string, answer *entry, report
 	}
 }
 
-// checkEntries redacts each entry alone with the final stored values, then
-// checks values that independent reference patterns find. A reference value
-// that survives is a miss.
+// checkEntries redacts each entry alone and counts what is replaced.
 func checkEntries(redactor *redact.Redactor, scope string, entries map[string]*entry, order []string, report *report) {
-	missed := map[string]map[string]bool{}
-	caught := map[string]map[string]bool{}
 	distinct := map[string]string{}
 	for _, id := range order {
 		item := entries[id]
@@ -231,24 +233,8 @@ func checkEntries(redactor *redact.Redactor, scope string, entries map[string]*e
 		if err != nil {
 			continue
 		}
-		if result.OpaqueExposures > 0 {
-			report.opaqueEntries++
-		}
 		for rule, count := range result.Rules {
 			report.findingRules[rule] += count
-		}
-		redactedText := texts(result.Body)
-		for _, reference := range references {
-			for _, match := range reference.find(original) {
-				target := caught
-				if strings.Contains(redactedText, match) {
-					target = missed
-				}
-				if target[reference.name] == nil {
-					target[reference.name] = map[string]bool{}
-				}
-				target[reference.name][match] = true
-			}
 		}
 		for _, value := range findingValues(result.Body, item.message) {
 			report.shapes[shape(value)]++
@@ -263,18 +249,84 @@ func checkEntries(redactor *redact.Redactor, scope string, entries map[string]*e
 		report.distinctValues++
 		report.ruleShapes[rule+" | "+shape(value)]++
 	}
-	for name, values := range caught {
-		for value := range values {
-			if !missed[name][value] {
-				report.referenceCaught[name]++
+}
+
+// leakCheck finds values that independent reference patterns match in the
+// history, and checks whether each real request still carries them after
+// redaction. A value counts as missed if any request sent it.
+type leakCheck struct {
+	references map[string][]referenceValue // entry ID -> values in its non-opaque text
+	checked    map[string]bool
+	thinking   string
+	sent       map[string]bool // reference|value -> leaked at least once
+}
+
+type referenceValue struct {
+	reference, value string
+	encoded          []byte
+}
+
+func newLeakCheck(entries map[string]*entry, order []string) *leakCheck {
+	check := &leakCheck{references: map[string][]referenceValue{}, checked: map[string]bool{}, sent: map[string]bool{}}
+	var thinking strings.Builder
+	for _, id := range order {
+		item := entries[id]
+		original := texts(item.message)
+		for _, reference := range references {
+			for _, match := range reference.find(original) {
+				encoded, _ := json.Marshal(match)
+				check.references[id] = append(check.references[id], referenceValue{reference.name, match, encoded[1 : len(encoded)-1]})
 			}
 		}
+		thinking.WriteString(thinkingText(item.message))
 	}
-	for name, values := range missed {
-		for value := range values {
-			report.referenceMissed[name+" | "+shape(value)+detail(name, value)]++
+	check.thinking = thinking.String()
+	return check
+}
+
+// check looks at the entries this request sends for the first time.
+func (c *leakCheck) check(context []*entry, redacted []byte) {
+	for _, item := range context {
+		if c.checked[item.id] {
+			continue
+		}
+		c.checked[item.id] = true
+		for _, value := range c.references[item.id] {
+			key := value.reference + "\x00" + value.value
+			c.sent[key] = c.sent[key] || bytes.Contains(redacted, value.encoded)
 		}
 	}
+}
+
+func (c *leakCheck) report(report *report) {
+	for key, leaked := range c.sent {
+		reference, value, _ := strings.Cut(key, "\x00")
+		if !leaked {
+			report.referenceCaught[reference]++
+			continue
+		}
+		where := ""
+		if strings.Contains(c.thinking, value) {
+			where = " | also in thinking"
+		}
+		report.referenceMissed[reference+" | "+shape(value)+detail(reference, value)+where]++
+	}
+}
+
+// thinkingText returns the thinking text of a message.
+func thinkingText(message []byte) string {
+	var decoded struct {
+		Content []struct {
+			Thinking string `json:"thinking"`
+		} `json:"content"`
+	}
+	_ = json.Unmarshal(message, &decoded)
+	var builder strings.Builder
+	for _, block := range decoded.Content {
+		builder.WriteString(block.Thinking)
+		builder.WriteByte(0)
+	}
+	return builder.String()
 }
 
 // findingValues returns the original substrings that became placeholders.
@@ -440,7 +492,7 @@ func shape(value string) string {
 }
 
 func errorName(err error) string {
-	for _, known := range []error{redact.ErrMalformedJSON, redact.ErrTooLarge, redact.ErrCapacity, redact.ErrInternal} {
+	for _, known := range []error{redact.ErrMalformedJSON, redact.ErrTooLarge, redact.ErrInternal} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
@@ -659,7 +711,7 @@ type report struct {
 	cacheLostBytes       int64
 	restoreChecked       int
 	restoreFailed        int
-	opaqueEntries        int
+	opaqueRequests       int
 	findingRules         map[string]int
 	shapes               map[string]int
 	referenceCaught      map[string]int
@@ -696,7 +748,7 @@ func (r *report) merge(other *report) {
 	r.cacheLostBytes += other.cacheLostBytes
 	r.restoreChecked += other.restoreChecked
 	r.restoreFailed += other.restoreFailed
-	r.opaqueEntries += other.opaqueEntries
+	r.opaqueRequests += other.opaqueRequests
 	r.distinctValues += other.distinctValues
 	for _, pair := range []struct{ to, from map[string]int }{
 		{r.errors, other.errors}, {r.findingRules, other.findingRules}, {r.shapes, other.shapes},
@@ -725,7 +777,7 @@ func (r *report) print(elapsed time.Duration) {
 		r.cacheComparable, r.cacheBroken, r.cacheableBytes, r.cacheLostBytes, 100*float64(r.cacheLostBytes)/float64(max(r.cacheableBytes, 1)))
 	printCounts("cache breaks: what changed at the first differing byte", r.breakKinds)
 	fmt.Printf("\n## restore round trip of assistant answers\nchecked=%d failed=%d\n", r.restoreChecked, r.restoreFailed)
-	fmt.Printf("\n## entries with a known secret in thinking or other opaque fields=%d\n", r.opaqueEntries)
+	fmt.Printf("\n## requests with a secret of the request in thinking or other opaque fields=%d\n", r.opaqueRequests)
 	printCounts("findings by rule (distinct per entry)", r.findingRules)
 	printCounts("replaced values by shape (per entry)", r.shapes)
 	fmt.Printf("\ndistinct detected values (per session)=%d\n", r.distinctValues)
