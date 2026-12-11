@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -113,16 +114,17 @@ func TestRequestLifecycle(t *testing.T) {
 		Body: []byte(`{"model":"m","messages":[{"role":"user","content":"token ` + token + `"}]}`),
 	}
 	before := intercept(t, plugin, pluginabi.MethodRequestInterceptBefore, request)
-	if before.Terminate || strings.Contains(string(before.Body), token) || !strings.Contains(string(before.Body), "[[SECRET_") {
-		t.Fatalf("before-auth: %+v %s", before, before.Body)
+	redacted := hostApply(t, request.Body, before)
+	if before.Terminate || len(before.Body) != 0 || strings.Contains(string(redacted), token) || !strings.Contains(string(redacted), "[[SECRET_") {
+		t.Fatalf("before-auth: %+v %s", before, redacted)
 	}
-	placeholder := strings.SplitN(strings.SplitN(string(before.Body), "[[", 2)[1], "]]", 2)[0]
+	placeholder := strings.SplitN(strings.SplitN(string(redacted), "[[", 2)[1], "]]", 2)[0]
 	placeholder = "[[" + placeholder + "]]"
 
-	// After-auth sees the redacted body: nothing changes, and the mapping stays.
-	request.Body = before.Body
+	// After-auth gets no body: nothing changes, and the mapping stays.
+	request.Body = nil
 	after := intercept(t, plugin, pluginabi.MethodRequestInterceptAfter, request)
-	if after.Terminate || len(after.Body) != 0 {
+	if after.Terminate || len(after.Body) != 0 || len(after.BodyEdits) != 0 {
 		t.Fatalf("after-auth: %+v", after)
 	}
 
@@ -171,6 +173,32 @@ func TestRequestLifecycle(t *testing.T) {
 	if len(late.Body) != 0 {
 		t.Fatal("a completed request must not restore")
 	}
+}
+
+// hostApply applies a reply the way CLIProxyAPI v8.1.18 does
+// (pluginhost.applyRequestBodyEdits): edits must be in range, must not overlap,
+// and must give valid JSON. Otherwise the host keeps the original body.
+func hostApply(t *testing.T, body []byte, reply pluginapi.RequestInterceptResponse) []byte {
+	t.Helper()
+	if len(reply.Body) > 0 {
+		return reply.Body
+	}
+	edits := append([]pluginapi.RequestBodyEdit(nil), reply.BodyEdits...)
+	sort.SliceStable(edits, func(i, j int) bool { return edits[i].Start < edits[j].Start })
+	var out []byte
+	cursor := 0
+	for _, edit := range edits {
+		if edit.Start < cursor || edit.End < edit.Start || edit.End > len(body) {
+			t.Fatalf("the host would reject edit %+v", edit)
+		}
+		out = append(append(out, body[cursor:edit.Start]...), edit.Replacement...)
+		cursor = edit.End
+	}
+	out = append(out, body[cursor:]...)
+	if !json.Valid(out) {
+		t.Fatalf("the host would reject invalid JSON: %s", out)
+	}
+	return out
 }
 
 func quote(text string) string {

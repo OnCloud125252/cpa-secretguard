@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
@@ -38,6 +40,9 @@ type Config struct {
 	ExtraRules []detect.Rule `yaml:"extra_rules"`
 	// ScanCacheEntries is the number of string values whose scan result is kept.
 	ScanCacheEntries int `yaml:"scan_cache_entries"`
+	// MemoryLimitMiB is a soft limit for the plugin's own Go heap. Above it the
+	// plugin collects garbage more often. It defaults to 256.
+	MemoryLimitMiB int `yaml:"memory_limit_mib"`
 	// RequestTTLSeconds drops the mapping of a request that has seen no hook for
 	// this long and got no completion. It defaults to one hour.
 	RequestTTLSeconds int `yaml:"request_ttl_seconds"`
@@ -117,6 +122,11 @@ func build(raw []byte) (*redact.Redactor, time.Duration, error) {
 	if err != nil {
 		return nil, 0, err
 	}
+	limit := 256
+	if config.MemoryLimitMiB > 0 {
+		limit = config.MemoryLimitMiB
+	}
+	debug.SetMemoryLimit(int64(limit) << 20)
 	ttl := defaultRequestTTL
 	if config.RequestTTLSeconds > 0 {
 		ttl = time.Duration(config.RequestTTLSeconds) * time.Second
@@ -175,10 +185,16 @@ func (g *Gateway) InterceptRequest(req pluginapi.RequestInterceptRequest) (respo
 	if err := g.remember(req.RequestID, result.Mapping); err != nil {
 		return Block(req.SourceFormat, err)
 	}
-	if result.Replaced == 0 {
+	defer releaseMemory(len(req.Body))
+	if len(result.Edits) == 0 {
 		return pluginapi.RequestInterceptResponse{}
 	}
-	return pluginapi.RequestInterceptResponse{Body: result.Body}
+	edits := make([]pluginapi.RequestBodyEdit, len(result.Edits))
+	for i, item := range result.Edits {
+		edits[i] = pluginapi.RequestBodyEdit{Start: item.Start, End: item.End, Replacement: string(item.Text)}
+	}
+	// Edits, not the whole body: the host would copy a full body several times.
+	return pluginapi.RequestInterceptResponse{BodyEdits: edits}
 }
 
 // scope separates callers, so their placeholders differ.
@@ -303,6 +319,23 @@ func (g *Gateway) Pending() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return len(g.requests)
+}
+
+// largeRequest is the body size after which the plugin hands freed memory back
+// to the system. The plugin runs its own Go runtime inside CLIProxyAPI, and the
+// container memory limit counts pages it keeps after a large request.
+const largeRequest = 8 << 20
+
+var releasing atomic.Bool
+
+func releaseMemory(size int) {
+	if size < largeRequest || !releasing.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer releasing.Store(false)
+		debug.FreeOSMemory()
+	}()
 }
 
 // Block returns a response that ends the request with an error the client can

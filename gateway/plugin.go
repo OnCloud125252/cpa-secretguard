@@ -58,10 +58,15 @@ type registration struct {
 }
 
 type capabilities struct {
-	RequestInterceptor     bool `json:"request_interceptor"`
-	RequestLifecyclePlugin bool `json:"request_lifecycle_plugin"`
-	ResponseInterceptor    bool `json:"response_interceptor"`
-	StreamChunkInterceptor bool `json:"response_stream_interceptor"`
+	RequestInterceptor bool `json:"request_interceptor"`
+	// The after-auth call gets no body. Every CLIProxyAPI v8.1.18 path calls the
+	// before-auth hook first on the same body, so the body is already redacted,
+	// and sending it again would cost several copies of it. This holds while no
+	// other plugin rewrites requests after credential selection.
+	RequestInterceptorOmitBodyAfter bool `json:"request_interceptor_omit_body_after"`
+	RequestLifecyclePlugin          bool `json:"request_lifecycle_plugin"`
+	ResponseInterceptor             bool `json:"response_interceptor"`
+	StreamChunkInterceptor          bool `json:"response_stream_interceptor"`
 }
 
 // Handle answers one RPC call. It returns the envelope and whether the call
@@ -152,14 +157,16 @@ func (p *Plugin) registration() registration {
 				{Name: "disabled_rules", Type: pluginapi.ConfigFieldTypeArray, Description: "Rule IDs to turn off."},
 				{Name: "extra_rules", Type: pluginapi.ConfigFieldTypeArray, Description: "Extra rules: id, regex, secret_group, keywords, entropy."},
 				{Name: "scan_cache_entries", Type: pluginapi.ConfigFieldTypeInteger, Description: "String values whose scan result is cached. Default 200000."},
+				{Name: "memory_limit_mib", Type: pluginapi.ConfigFieldTypeInteger, Description: "Soft limit for the plugin's Go heap in MiB. Default 256."},
 				{Name: "request_ttl_seconds", Type: pluginapi.ConfigFieldTypeInteger, Description: "Forget a request with no completion after this idle time. Default 3600."},
 			},
 		},
 		Capabilities: capabilities{
-			RequestInterceptor:     true,
-			RequestLifecyclePlugin: true,
-			ResponseInterceptor:    true,
-			StreamChunkInterceptor: true,
+			RequestInterceptor:              true,
+			RequestInterceptorOmitBodyAfter: true,
+			RequestLifecyclePlugin:          true,
+			ResponseInterceptor:             true,
+			StreamChunkInterceptor:          true,
 		},
 	}
 }

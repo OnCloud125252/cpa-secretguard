@@ -66,9 +66,11 @@ func cliproxyPluginCall(method *C.char, request *C.uint8_t, requestLen C.size_t,
 		response.ptr = nil
 		response.len = 0
 	}
+	// The host owns this memory for the length of the call. Handle only decodes
+	// it and keeps nothing, so no copy is needed.
 	var body []byte
 	if request != nil && requestLen > 0 {
-		body = C.GoBytes(unsafe.Pointer(request), C.int(requestLen))
+		body = unsafe.Slice((*byte)(unsafe.Pointer(request)), int(requestLen))
 	}
 	name := ""
 	if method != nil {

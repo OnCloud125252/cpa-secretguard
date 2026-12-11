@@ -26,6 +26,24 @@ func newTestRedactor(t *testing.T) *Redactor {
 	return redactor
 }
 
+// testResult adds the redacted body to a result.
+type testResult struct {
+	RequestResult
+	Body []byte
+}
+
+func redactTest(redactor *Redactor, scope string, body []byte) (testResult, error) {
+	result, err := redactor.RedactRequest(scope, body)
+	if err != nil {
+		return testResult{}, err
+	}
+	redacted := result.Apply(body)
+	if !json.Valid(redacted) {
+		return testResult{}, errors.New("edits gave invalid JSON")
+	}
+	return testResult{RequestResult: result, Body: redacted}, nil
+}
+
 func shortPlaceholder(scope, value string) string {
 	short, _ := placeholderIDs(testKey, scope, value)
 	return short
@@ -59,7 +77,7 @@ func claudeRequest(t *testing.T, secret string) []byte {
 func TestRedactClaudeRequest(t *testing.T) {
 	redactor := newTestRedactor(t)
 	secret := fake.GitHubToken(10)
-	result, err := redactor.RedactRequest("caller", claudeRequest(t, secret))
+	result, err := redactTest(redactor, "caller", claudeRequest(t, secret))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,25 +97,25 @@ func TestRedactClaudeRequest(t *testing.T) {
 func TestPlaceholdersAreStable(t *testing.T) {
 	secret := fake.GitHubToken(11)
 	body := claudeRequest(t, secret)
-	first, err := newTestRedactor(t).RedactRequest("caller", body)
+	first, err := redactTest(newTestRedactor(t), "caller", body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	restarted, err := newTestRedactor(t).RedactRequest("caller", body)
+	restarted, err := redactTest(newTestRedactor(t), "caller", body)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(first.Body, restarted.Body) {
 		t.Fatal("a restart must give the same bytes")
 	}
-	other, err := newTestRedactor(t).RedactRequest("other caller", body)
+	other, err := redactTest(newTestRedactor(t), "other caller", body)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if bytes.Equal(first.Body, other.Body) {
 		t.Fatal("another scope must give other placeholders")
 	}
-	again, err := newTestRedactor(t).RedactRequest("caller", first.Body)
+	again, err := redactTest(newTestRedactor(t), "caller", first.Body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +127,7 @@ func TestPlaceholdersAreStable(t *testing.T) {
 func TestNothingCarriesOverBetweenRequests(t *testing.T) {
 	redactor := newTestRedactor(t)
 	secret := fake.GitHubToken(12)
-	first, err := redactor.RedactRequest("caller", claudeRequest(t, secret))
+	first, err := redactTest(redactor, "caller", claudeRequest(t, secret))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +135,7 @@ func TestNothingCarriesOverBetweenRequests(t *testing.T) {
 	// The bare value matches no rule. Only the request that held the full token
 	// may replace it.
 	bare := strings.TrimPrefix(secret, "ghp_")
-	later, err := redactor.RedactRequest("caller", mustJSON(t, map[string]any{"messages": []any{map[string]any{"role": "user", "content": "bare " + bare}}}))
+	later, err := redactTest(redactor, "caller", mustJSON(t, map[string]any{"messages": []any{map[string]any{"role": "user", "content": "bare " + bare}}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +154,7 @@ func TestUnchangedBytesStay(t *testing.T) {
 	redactor := newTestRedactor(t)
 	secret := fake.GitHubToken(13)
 	body := []byte(`{"a" : "x \u003c y",  "b":[1, 2.5e3, true, null], "c":"token ` + secret + `"}`)
-	result, err := redactor.RedactRequest("caller", body)
+	result, err := redactTest(redactor, "caller", body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +169,7 @@ func TestRestoreResponse(t *testing.T) {
 	token := fake.GitHubToken(14)
 	key := strings.Join(fake.PrivateKeyLines(15, 3), "\n")
 	request := mustJSON(t, map[string]any{"messages": []any{map[string]any{"role": "user", "content": "token " + token + "\nkey:\n" + key}}})
-	redacted, err := redactor.RedactRequest("caller", request)
+	redacted, err := redactTest(redactor, "caller", request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +234,7 @@ func TestGeminiThoughtsAreOpaque(t *testing.T) {
 		map[string]any{"text": "thinking about " + secret, "thought": true},
 		map[string]any{"text": "answer " + secret},
 	}}}})
-	result, err := redactor.RedactRequest("caller", body)
+	result, err := redactTest(redactor, "caller", body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,10 +252,10 @@ func TestBlockingErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := redactor.RedactRequest("caller", []byte(`{"a":`)); !errors.Is(err, ErrMalformedJSON) {
+	if _, err := redactTest(redactor, "caller", []byte(`{"a":`)); !errors.Is(err, ErrMalformedJSON) {
 		t.Fatalf("malformed: %v", err)
 	}
-	if _, err := redactor.RedactRequest("caller", bytes.Repeat([]byte(" "), 129)); !errors.Is(err, ErrTooLarge) {
+	if _, err := redactTest(redactor, "caller", bytes.Repeat([]byte(" "), 129)); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("too large: %v", err)
 	}
 	if redactor.config.MaxBodyBytes != 128 {
@@ -299,7 +317,7 @@ func TestShortIDCollision(t *testing.T) {
 	for _, order := range [][]string{{first, second, other}, {other, second, first}} {
 		redactor := collidingRedactor(t, first, second)
 		body := mustJSON(t, map[string]any{"messages": []any{map[string]any{"role": "user", "content": strings.Join(order, " ")}}})
-		result, err := redactor.RedactRequest("caller", body)
+		result, err := redactTest(redactor, "caller", body)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -331,7 +349,7 @@ func TestLongIDCollisionBlocks(t *testing.T) {
 		return placeholderIDs(testKey, scope, value)
 	}
 	body := mustJSON(t, map[string]any{"messages": []any{map[string]any{"role": "user", "content": first + " " + second}}})
-	if _, err := redactor.RedactRequest("caller", body); !errors.Is(err, ErrInternal) {
+	if _, err := redactTest(redactor, "caller", body); !errors.Is(err, ErrInternal) {
 		t.Fatalf("want ErrInternal, got %v", err)
 	}
 }
@@ -347,7 +365,7 @@ func TestPlaceholderInThinkingIsSameValue(t *testing.T) {
 			map[string]any{"type": "text", "text": "ran it with " + secret},
 		}},
 	}})
-	result, err := redactor.RedactRequest("caller", body)
+	result, err := redactTest(redactor, "caller", body)
 	if err != nil {
 		t.Fatal(err)
 	}

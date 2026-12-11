@@ -157,6 +157,7 @@ func replaySession(path string, redactor *redact.Redactor, report *report) error
 		elapsed := time.Since(start)
 		report.requests++
 		report.requestBytes += int64(len(body))
+		report.sizes = append(report.sizes, len(body))
 		report.latencies = append(report.latencies, elapsed)
 		if err != nil {
 			report.errors[errorName(err)]++
@@ -165,7 +166,8 @@ func replaySession(path string, redactor *redact.Redactor, report *report) error
 		if result.Mapping.Len() > 0 {
 			report.requestsWithFindings++
 		}
-		leaks.check(context, result.Body)
+		redacted := result.Apply(body)
+		leaks.check(context, redacted)
 		if result.OpaqueExposures > 0 {
 			report.opaqueRequests++
 		}
@@ -182,14 +184,14 @@ func replaySession(path string, redactor *redact.Redactor, report *report) error
 				// Placeholders change lengths, so measure on the redacted bytes.
 				cached = len(previous.redacted) - 2
 				report.cacheableBytes += int64(cached)
-				if lost := cached - commonPrefix(previous.redacted, result.Body); lost > 0 {
+				if lost := cached - commonPrefix(previous.redacted, redacted); lost > 0 {
 					report.cacheBroken++
 					report.cacheLostBytes += int64(lost)
-					report.breakKinds[breakKind(previous.redacted, result.Body, commonPrefix(previous.redacted, result.Body), lost)]++
+					report.breakKinds[breakKind(previous.redacted, redacted, commonPrefix(previous.redacted, redacted), lost)]++
 				}
 			}
 		}
-		requests[id] = &sent{context: ids, original: body, redacted: result.Body}
+		requests[id] = &sent{context: ids, original: body, redacted: redacted}
 		recent = append(recent, id)
 		if len(recent) > 6 {
 			delete(requests, recent[0])
@@ -212,7 +214,7 @@ func checkRestore(redactor *redact.Redactor, scope string, answer *entry, report
 		return
 	}
 	report.restoreChecked++
-	restored, err := modelOutput.Mapping.RestoreJSON(modelOutput.Body)
+	restored, err := modelOutput.Mapping.RestoreJSON(modelOutput.Apply(wrapped))
 	if err != nil {
 		report.restoreFailed++
 		return
@@ -236,7 +238,7 @@ func checkEntries(redactor *redact.Redactor, scope string, entries map[string]*e
 		for rule, count := range result.Rules {
 			report.findingRules[rule] += count
 		}
-		for _, value := range findingValues(result.Body, item.message) {
+		for _, value := range findingValues(result.Apply(item.message), item.message) {
 			report.shapes[shape(value)]++
 		}
 		for _, text := range strings.Split(original, "\x00") {
@@ -705,6 +707,7 @@ type report struct {
 	requestsWithFindings int
 	requestsChanged      int
 	latencies            []time.Duration
+	sizes                []int
 	cacheComparable      int
 	cacheBroken          int
 	cacheableBytes       int64
@@ -742,6 +745,7 @@ func (r *report) merge(other *report) {
 	r.requestsWithFindings += other.requestsWithFindings
 	r.requestsChanged += other.requestsChanged
 	r.latencies = append(r.latencies, other.latencies...)
+	r.sizes = append(r.sizes, other.sizes...)
 	r.cacheComparable += other.cacheComparable
 	r.cacheBroken += other.cacheBroken
 	r.cacheableBytes += other.cacheableBytes
@@ -771,6 +775,14 @@ func (r *report) print(elapsed time.Duration) {
 		}
 		return r.latencies[int(float64(len(r.latencies)-1)*p)].Round(time.Microsecond)
 	}
+	sort.Ints(r.sizes)
+	size := func(p float64) string {
+		if len(r.sizes) == 0 {
+			return "0"
+		}
+		return fmt.Sprintf("%.1fMiB", float64(r.sizes[int(float64(len(r.sizes)-1)*p)])/(1<<20))
+	}
+	fmt.Printf("request size (system prompt and tools not included): p50=%s p90=%s p99=%s p99.9=%s max=%s\n", size(0.5), size(0.9), size(0.99), size(0.999), size(1))
 	fmt.Printf("redact time per request: p50=%s p90=%s p99=%s max=%s\n", at(0.5), at(0.9), at(0.99), at(1))
 	fmt.Printf("\n## prompt cache (requests whose previous request is a byte prefix before redaction)\n")
 	fmt.Printf("comparable=%d brokenByRedaction=%d cacheableBytes=%d lostBytes=%d (%.3f%%)\n",

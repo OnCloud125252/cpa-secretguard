@@ -165,39 +165,59 @@ func newMatcher(placeholders map[string]string) *matcher {
 	}
 }
 
-// replace swaps every value in text for its placeholder. Where matches overlap,
-// the leftmost match wins, then the longest.
-func (m *matcher) replace(text string) (string, int) {
-	if len(m.values) == 0 {
-		return text, 0
+// matchSpan is one value found in a text.
+type matchSpan struct{ start, end, index int }
+
+// spans returns the values in text, sorted and without overlap. Where matches
+// overlap, the leftmost match wins, then the longest.
+func (m *matcher) spans(text string) []matchSpan {
+	if len(m.values) == 0 || len(text) == 0 {
+		return nil
 	}
-	type span struct{ start, end, index int }
-	var spans []span
+	var all []matchSpan
 	m.trie.Walk([]byte(text), func(end, length, pattern int64) bool {
 		start := int(end - length + 1)
-		spans = append(spans, span{start: start, end: start + int(length), index: int(pattern)})
+		all = append(all, matchSpan{start: start, end: start + int(length), index: int(pattern)})
 		return true
 	})
-	if len(spans) == 0 {
-		return text, 0
+	if len(all) == 0 {
+		return nil
 	}
-	sort.Slice(spans, func(i, j int) bool {
-		if spans[i].start != spans[j].start {
-			return spans[i].start < spans[j].start
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].start != all[j].start {
+			return all[i].start < all[j].start
 		}
-		return spans[i].end > spans[j].end
+		return all[i].end > all[j].end
 	})
-	out := make([]byte, 0, len(text))
-	cursor, count := 0, 0
-	for _, item := range spans {
+	kept := all[:0]
+	cursor := 0
+	for _, item := range all {
 		if item.start < cursor {
 			continue
 		}
+		kept = append(kept, item)
+		cursor = item.end
+	}
+	return kept
+}
+
+// apply replaces the spans of text with their placeholders.
+func (m *matcher) apply(text string, spans []matchSpan) string {
+	out := make([]byte, 0, len(text))
+	cursor := 0
+	for _, item := range spans {
 		out = append(out, text[cursor:item.start]...)
 		out = append(out, m.placeholders[item.index]...)
 		cursor = item.end
-		count++
 	}
-	out = append(out, text[cursor:]...)
-	return string(out), count
+	return string(append(out, text[cursor:]...))
+}
+
+// replace swaps every value in text for its placeholder.
+func (m *matcher) replace(text string) (string, int) {
+	spans := m.spans(text)
+	if len(spans) == 0 {
+		return text, 0
+	}
+	return m.apply(text, spans), len(spans)
 }

@@ -45,9 +45,28 @@ func isReasoningType(value string) bool {
 // leaf is one JSON string value.
 type leaf struct {
 	start, end int // literal bytes, quotes included
-	value      string
-	opaque     bool
-	path       string // only with parseOptions.paths
+	// value is empty for opaque strings: they are never scanned, and decoding
+	// would copy images and other large data. document.text decodes on demand.
+	value  string
+	opaque bool
+	// binary marks base64 data and data URLs, which never hold text.
+	binary bool
+	path   string // only with parseOptions.paths
+}
+
+// binaryKeys hold base64 data.
+var binaryKeys = map[string]bool{"data": true, "b64_json": true, "partial_image_b64": true}
+
+// text returns the decoded value of a leaf, also of an opaque one.
+func (d *document) text(item leaf) string {
+	if !item.opaque || item.value != "" {
+		return item.value
+	}
+	var value string
+	if json.Unmarshal(d.raw[item.start:item.end], &value) != nil {
+		return ""
+	}
+	return value
 }
 
 // object is one JSON object, recorded only with parseOptions.paths.
@@ -83,7 +102,7 @@ func parseDocumentWith(raw []byte, options parseOptions) (*document, error) {
 		p.objects = map[string]object{}
 	}
 	p.space()
-	if err := p.value(false, ""); err != nil {
+	if err := p.value(false, false, ""); err != nil {
 		return nil, err
 	}
 	return &document{raw: raw, leaves: p.leaves, objects: p.objects}, nil
@@ -120,10 +139,10 @@ func (p *parser) child(path, segment string) string {
 
 // value parses one value. The input is already valid JSON, so the parser does
 // not repeat the syntax checks.
-func (p *parser) value(opaque bool, path string) error {
+func (p *parser) value(opaque, binary bool, path string) error {
 	switch p.raw[p.pos] {
 	case '{':
-		return p.object(opaque, path)
+		return p.object(opaque, binary, path)
 	case '[':
 		p.pos++
 		for index := 0; ; index++ {
@@ -132,7 +151,7 @@ func (p *parser) value(opaque bool, path string) error {
 				p.pos++
 				return nil
 			}
-			if err := p.value(opaque, p.child(path, strconv.Itoa(index))); err != nil {
+			if err := p.value(opaque, binary, p.child(path, strconv.Itoa(index))); err != nil {
 				return err
 			}
 			p.space()
@@ -141,14 +160,20 @@ func (p *parser) value(opaque bool, path string) error {
 			}
 		}
 	case '"':
-		value, start, err := p.string()
+		start := p.pos
+		if bytes.HasPrefix(p.raw[start+1:], []byte("data:")) {
+			opaque, binary = true, true
+		}
+		if opaque {
+			p.skipString()
+			p.leaves = append(p.leaves, leaf{start: start, end: p.pos, opaque: true, binary: binary, path: path})
+			return nil
+		}
+		value, _, err := p.string()
 		if err != nil {
 			return err
 		}
-		if !opaque && strings.HasPrefix(value, "data:") {
-			opaque = true
-		}
-		p.leaves = append(p.leaves, leaf{start: start, end: p.pos, value: value, opaque: opaque, path: path})
+		p.leaves = append(p.leaves, leaf{start: start, end: p.pos, value: value, path: path})
 		return nil
 	default:
 		for p.pos < len(p.raw) {
@@ -162,7 +187,7 @@ func (p *parser) value(opaque bool, path string) error {
 	}
 }
 
-func (p *parser) object(opaque bool, path string) error {
+func (p *parser) object(opaque, binary bool, path string) error {
 	open := p.pos
 	p.pos++
 	first := len(p.leaves)
@@ -183,7 +208,7 @@ func (p *parser) object(opaque bool, path string) error {
 		p.pos++ // ':'
 		p.space()
 		valueStart := p.pos
-		if err := p.value(opaque || opaqueKeys[key], p.child(path, key)); err != nil {
+		if err := p.value(opaque || opaqueKeys[key], binary || binaryKeys[key], p.child(path, key)); err != nil {
 			return err
 		}
 		switch key {
@@ -210,6 +235,22 @@ func (p *parser) object(opaque bool, path string) error {
 		p.objects[path] = object{open: open, empty: empty}
 	}
 	return nil
+}
+
+// skipString moves past a string literal without decoding it.
+func (p *parser) skipString() {
+	p.pos++
+	for {
+		c := p.raw[p.pos]
+		if c == '\\' {
+			p.pos += 2
+			continue
+		}
+		p.pos++
+		if c == '"' {
+			return
+		}
+	}
 }
 
 // string reads a string literal at p.pos and returns its decoded value.

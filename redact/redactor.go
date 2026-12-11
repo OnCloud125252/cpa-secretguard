@@ -84,7 +84,9 @@ func New(config Config) (*Redactor, error) {
 
 // RequestResult describes one redacted request.
 type RequestResult struct {
-	Body []byte
+	// Edits turn the request into the redacted request. They are small: each
+	// covers one secret, so the host does not copy the whole body back.
+	Edits []Edit
 	// Mapping restores the response to this request. Drop it when the response
 	// is complete.
 	Mapping *Mapping
@@ -137,25 +139,23 @@ func (r *Redactor) RedactRequest(scope string, body []byte) (result RequestResul
 		ruleCounts[rule]++
 	}
 	if len(placeholders) == 0 {
-		return RequestResult{Body: body, Mapping: mapping, Rules: ruleCounts}, nil
+		return RequestResult{Mapping: mapping, Rules: ruleCounts}, nil
 	}
 	matcher := newMatcher(placeholders)
-	redacted, replaced, err := document.rewrite(func(value string) (string, bool) {
-		out, count := matcher.replace(value)
-		return out, count > 0
-	})
+	edits, replaced, err := document.secretEdits(matcher)
 	if err != nil {
 		return RequestResult{}, fmt.Errorf("%w: %v", ErrInternal, err)
 	}
 	exposures := 0
 	for _, item := range document.leaves {
-		if item.opaque && len(item.value) >= r.config.Detector.MinLength() {
-			if _, count := matcher.replace(item.value); count > 0 {
-				exposures++
-			}
+		if !item.opaque || item.binary || item.end-item.start < r.config.Detector.MinLength() {
+			continue
+		}
+		if len(matcher.spans(document.text(item))) > 0 {
+			exposures++
 		}
 	}
-	return RequestResult{Body: redacted, Mapping: mapping, Replaced: replaced, Rules: ruleCounts, OpaqueExposures: exposures}, nil
+	return RequestResult{Edits: edits, Mapping: mapping, Replaced: replaced, Rules: ruleCounts, OpaqueExposures: exposures}, nil
 }
 
 // assign gives each value its placeholder. A value gets the short placeholder
@@ -189,6 +189,11 @@ func (r *Redactor) assign(scope string, rules map[string]string) (map[string]str
 		}
 	}
 	return placeholders, mapping, nil
+}
+
+// Apply returns the redacted request.
+func (result RequestResult) Apply(body []byte) []byte {
+	return ApplyEdits(body, result.Edits)
 }
 
 // findings returns the secrets in one string value as offsets into it.
