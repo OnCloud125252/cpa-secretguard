@@ -1,0 +1,27 @@
+config-version: 8
+
+server:
+  port: 8317
+
+access:
+  api-keys:
+    - "e2e-client-key"
+
+api-keys:
+  openai-compatibility:
+    - name: "mock"
+      base-url: "http://mock:9999/v1"
+      keys:
+        - api-key: "e2e-upstream-key"
+      models:
+        - name: "mock-model"
+          alias: "mock-model"
+
+plugins:
+  enabled: true
+  dir: "plugins"
+  configs:
+    secretguard:
+      enabled: true
+      priority: 100
+      key_file: /run/secrets/secretguard/key

@@ -1,0 +1,21 @@
+# End-to-end test: CLIProxyAPI with the plugin, in front of a mock model API.
+# run.sh prepares ${E2E_DIR} and starts this file. Use the image digest that
+# home0 runs.
+services:
+  mock:
+    image: python:3.13-slim
+    command: [python3, /app/mock_upstream.py]
+    volumes:
+      - ./mock_upstream.py:/app/mock_upstream.py:ro
+      - ${E2E_DIR}/received:/data
+  cpa:
+    image: eceasy/cli-proxy-api@sha256:070b9b60b93edfb691a80b00335fda5822afd08e99cff5c26bdc36640d745f41
+    platform: linux/amd64
+    command: [./CLIProxyAPI, -config, /CLIProxyAPI/data/config.yaml]
+    depends_on: [mock]
+    ports:
+      - "127.0.0.1:18317:8317"
+    volumes:
+      - ${E2E_DIR}/data:/CLIProxyAPI/data
+      - ${E2E_DIR}/plugins:/CLIProxyAPI/plugins
+      - ${E2E_DIR}/secrets:/run/secrets/secretguard:ro

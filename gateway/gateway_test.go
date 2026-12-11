@@ -57,6 +57,13 @@ func TestRegistration(t *testing.T) {
 	if reply.Metadata.Name != Name || !reply.Capabilities.RequestInterceptor || !reply.Capabilities.StreamChunkInterceptor || !reply.Capabilities.ResponseInterceptor || !reply.Capabilities.RequestLifecyclePlugin {
 		t.Fatalf("registration = %+v", reply)
 	}
+	// CLIProxyAPI v8.1.18 validPlugin() drops a plugin when any of these is empty,
+	// and then sends requests unchanged.
+	for field, value := range map[string]string{"name": reply.Metadata.Name, "version": reply.Metadata.Version, "author": reply.Metadata.Author, "repository": reply.Metadata.GitHubRepository} {
+		if strings.TrimSpace(value) == "" {
+			t.Fatalf("metadata %s is empty", field)
+		}
+	}
 	if reply.SchemaVersion != pluginabi.SchemaVersion {
 		t.Fatalf("schema = %d", reply.SchemaVersion)
 	}
