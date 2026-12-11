@@ -3,6 +3,8 @@ package redact
 import (
 	"bytes"
 	"encoding/json"
+	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -29,12 +31,15 @@ var opaqueKeys = map[string]bool{
 	"previous_response_id": true,
 }
 
-// reasoningTypes mark whole objects as reasoning, such as an Anthropic thinking
-// block or a Responses API reasoning item and its summary.
-var reasoningTypes = map[string]bool{
-	"thinking":          true,
-	"redacted_thinking": true,
-	"reasoning":         true,
+// isReasoningType reports whether an object "type" marks the whole object as
+// reasoning: an Anthropic thinking block, a Responses API reasoning item, or a
+// Responses stream event about reasoning text or its summary.
+func isReasoningType(value string) bool {
+	switch value {
+	case "thinking", "redacted_thinking", "reasoning":
+		return true
+	}
+	return strings.HasPrefix(value, "response.reasoning")
 }
 
 // leaf is one JSON string value.
@@ -42,31 +47,54 @@ type leaf struct {
 	start, end int // literal bytes, quotes included
 	value      string
 	opaque     bool
+	path       string // only with parseOptions.paths
+}
+
+// object is one JSON object, recorded only with parseOptions.paths.
+type object struct {
+	open  int // offset of '{'
+	empty bool
 }
 
 type document struct {
-	raw    []byte
-	leaves []leaf
+	raw     []byte
+	leaves  []leaf
+	objects map[string]object
+}
+
+type parseOptions struct {
+	// paths records the path of each leaf and object, such as
+	// "choices.0.delta.content". It costs allocations, so only stream events use it.
+	paths bool
 }
 
 // parseDocument lists the string values of a JSON document with their byte
 // ranges. Object keys are not values and are never listed.
 func parseDocument(raw []byte) (*document, error) {
+	return parseDocumentWith(raw, parseOptions{})
+}
+
+func parseDocumentWith(raw []byte, options parseOptions) (*document, error) {
 	if !json.Valid(raw) {
 		return nil, ErrMalformedJSON
 	}
-	p := parser{raw: raw}
+	p := parser{raw: raw, paths: options.paths}
+	if p.paths {
+		p.objects = map[string]object{}
+	}
 	p.space()
-	if err := p.value(false); err != nil {
+	if err := p.value(false, ""); err != nil {
 		return nil, err
 	}
-	return &document{raw: raw, leaves: p.leaves}, nil
+	return &document{raw: raw, leaves: p.leaves, objects: p.objects}, nil
 }
 
 type parser struct {
-	raw    []byte
-	pos    int
-	leaves []leaf
+	raw     []byte
+	pos     int
+	leaves  []leaf
+	paths   bool
+	objects map[string]object
 }
 
 func (p *parser) space() {
@@ -80,21 +108,31 @@ func (p *parser) space() {
 	}
 }
 
+func (p *parser) child(path, segment string) string {
+	if !p.paths {
+		return ""
+	}
+	if path == "" {
+		return segment
+	}
+	return path + "." + segment
+}
+
 // value parses one value. The input is already valid JSON, so the parser does
 // not repeat the syntax checks.
-func (p *parser) value(opaque bool) error {
+func (p *parser) value(opaque bool, path string) error {
 	switch p.raw[p.pos] {
 	case '{':
-		return p.object(opaque)
+		return p.object(opaque, path)
 	case '[':
 		p.pos++
-		for {
+		for index := 0; ; index++ {
 			p.space()
 			if p.raw[p.pos] == ']' {
 				p.pos++
 				return nil
 			}
-			if err := p.value(opaque); err != nil {
+			if err := p.value(opaque, p.child(path, strconv.Itoa(index))); err != nil {
 				return err
 			}
 			p.space()
@@ -110,7 +148,7 @@ func (p *parser) value(opaque bool) error {
 		if !opaque && strings.HasPrefix(value, "data:") {
 			opaque = true
 		}
-		p.leaves = append(p.leaves, leaf{start: start, end: p.pos, value: value, opaque: opaque})
+		p.leaves = append(p.leaves, leaf{start: start, end: p.pos, value: value, opaque: opaque, path: path})
 		return nil
 	default:
 		for p.pos < len(p.raw) {
@@ -124,16 +162,19 @@ func (p *parser) value(opaque bool) error {
 	}
 }
 
-func (p *parser) object(opaque bool) error {
+func (p *parser) object(opaque bool, path string) error {
+	open := p.pos
 	p.pos++
 	first := len(p.leaves)
 	reasoning := false
+	empty := true
 	for {
 		p.space()
 		if p.raw[p.pos] == '}' {
 			p.pos++
 			break
 		}
+		empty = false
 		key, _, err := p.string()
 		if err != nil {
 			return err
@@ -142,12 +183,12 @@ func (p *parser) object(opaque bool) error {
 		p.pos++ // ':'
 		p.space()
 		valueStart := p.pos
-		if err := p.value(opaque || opaqueKeys[key]); err != nil {
+		if err := p.value(opaque || opaqueKeys[key], p.child(path, key)); err != nil {
 			return err
 		}
 		switch key {
 		case "type":
-			if p.raw[valueStart] == '"' && reasoningTypes[p.leaves[len(p.leaves)-1].value] {
+			if p.raw[valueStart] == '"' && isReasoningType(p.leaves[len(p.leaves)-1].value) {
 				reasoning = true
 			}
 		case "thought":
@@ -164,6 +205,9 @@ func (p *parser) object(opaque bool) error {
 		for i := first; i < len(p.leaves); i++ {
 			p.leaves[i].opaque = true
 		}
+	}
+	if p.paths {
+		p.objects[path] = object{open: open, empty: empty}
 	}
 	return nil
 }
@@ -196,36 +240,55 @@ func (p *parser) string() (string, int, error) {
 	return value, start, nil
 }
 
+// edit is one change to a document: replace raw[start:end] with text.
+type edit struct {
+	start, end int
+	text       []byte
+}
+
 // rewrite returns the document with changed string values. change reports the
 // new value and whether it differs. Opaque values are never passed to change.
 // Bytes outside changed values stay exactly the same.
 func (d *document) rewrite(change func(value string) (string, bool)) ([]byte, int, error) {
-	var out []byte
-	cursor, changed := 0, 0
+	return d.rewriteLeaves(func(item leaf) (string, bool) { return change(item.value) }, nil)
+}
+
+// rewriteLeaves is rewrite with the whole leaf, plus extra edits such as
+// inserted object members. Edits must not overlap leaves that change.
+func (d *document) rewriteLeaves(change func(item leaf) (string, bool), extra []edit) ([]byte, int, error) {
+	edits := append([]edit(nil), extra...)
+	changed := 0
 	for _, item := range d.leaves {
 		if item.opaque {
 			continue
 		}
-		replaced, ok := change(item.value)
+		replaced, ok := change(item)
 		if !ok {
 			continue
 		}
-		if out == nil {
-			out = make([]byte, 0, len(d.raw)+256)
-		}
-		out = append(out, d.raw[cursor:item.start]...)
 		encoded, err := encodeString(replaced)
 		if err != nil {
 			return nil, 0, err
 		}
-		out = append(out, encoded...)
-		cursor = item.end
+		edits = append(edits, edit{start: item.start, end: item.end, text: encoded})
 		changed++
 	}
-	if out == nil {
+	if len(edits) == 0 {
 		return d.raw, 0, nil
 	}
+	sortEdits(edits)
+	out := make([]byte, 0, len(d.raw)+256)
+	cursor := 0
+	for _, item := range edits {
+		out = append(out, d.raw[cursor:item.start]...)
+		out = append(out, item.text...)
+		cursor = item.end
+	}
 	return append(out, d.raw[cursor:]...), changed, nil
+}
+
+func sortEdits(edits []edit) {
+	sort.SliceStable(edits, func(i, j int) bool { return edits[i].start < edits[j].start })
 }
 
 func encodeString(value string) ([]byte, error) {

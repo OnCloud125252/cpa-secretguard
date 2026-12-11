@@ -1,6 +1,7 @@
 package redact
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 
@@ -87,6 +88,13 @@ func (m *Mapping) restoreValue(value string) (string, int, int) {
 // RestoreText puts the secrets back into plain text, such as one streamed text
 // delta. It returns the text and the restored and unknown placeholder counts.
 func (m *Mapping) RestoreText(text string) (string, int, int) {
+	return m.restore(text, false)
+}
+
+// restore replaces placeholders. With escape, each value is written as the
+// inside of a JSON string literal, for text that is itself a piece of JSON
+// source, such as streamed tool call arguments.
+func (m *Mapping) restore(text string, escape bool) (string, int, int) {
 	if !strings.Contains(text, placeholderPrefix) {
 		return text, 0, 0
 	}
@@ -95,6 +103,12 @@ func (m *Mapping) RestoreText(text string) (string, int, int) {
 		if m != nil {
 			if value, ok := m.tokens[placeholder]; ok {
 				restored++
+				if escape {
+					encoded, err := encodeString(value)
+					if err == nil {
+						return string(encoded[1 : len(encoded)-1])
+					}
+				}
 				return value
 			}
 		}
@@ -102,6 +116,29 @@ func (m *Mapping) RestoreText(text string) (string, int, int) {
 		return placeholder
 	})
 	return out, restored, unknown
+}
+
+// Merge returns a mapping with the secrets of both. One request can be redacted
+// more than once: before and after credential selection, and once per turn on a
+// WebSocket session. A placeholder that stands for two values is an error.
+func (m *Mapping) Merge(other *Mapping) (*Mapping, error) {
+	if other.Len() == 0 {
+		return m, nil
+	}
+	if m.Len() == 0 {
+		return other, nil
+	}
+	merged := &Mapping{tokens: make(map[string]string, len(m.tokens)+len(other.tokens))}
+	for placeholder, value := range m.tokens {
+		merged.tokens[placeholder] = value
+	}
+	for placeholder, value := range other.tokens {
+		if existing, ok := merged.tokens[placeholder]; ok && existing != value {
+			return nil, fmt.Errorf("%w: one placeholder stands for two secrets in one request", ErrInternal)
+		}
+		merged.tokens[placeholder] = value
+	}
+	return merged, nil
 }
 
 // matcher finds a fixed set of values in a text in one pass.
