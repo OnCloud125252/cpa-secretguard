@@ -39,6 +39,32 @@ func TestGitleaksRules(t *testing.T) {
 	}
 }
 
+func TestBuiltinRules(t *testing.T) {
+	set := newTestSet(t, Options{})
+	skKey := "sk-" + "kimi-" + fake.Random(6, 48)
+	jwt := "ey" + "J" + fake.Random(7, 20) + ".ey" + "J" + fake.Random(8, 40) + "." + fake.Random(9, 43)
+	password := fake.Random(10, 16)
+	found := strings.Join(values(set.Detect(strings.Join([]string{
+		"KIMI_KEY=" + skKey,
+		"https://app.test/cb?token=" + jwt + "&next=1",
+		"postgres://app:" + password + "@db:5432/app",
+	}, "\n"))), ",")
+	for name, want := range map[string]string{"sk key": skKey, "jwt in URL": jwt, "URL password": password} {
+		if !strings.Contains(found, want) {
+			t.Errorf("%s not found in %q", name, found)
+		}
+	}
+	for _, text := range []string{
+		"class task-list-item-checkbox-wrapper2",
+		"ssh-keygen -t sk-ssh-ed25519@openssh.com",
+		"postgres://user:password@localhost/app",
+	} {
+		if found := set.Detect(text); len(found) != 0 {
+			t.Errorf("false finding in %q: %v", text, found)
+		}
+	}
+}
+
 func TestPrivateKey(t *testing.T) {
 	set := newTestSet(t, Options{})
 	lines := fake.PrivateKeyLines(3, 4)

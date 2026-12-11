@@ -1,0 +1,794 @@
+// replay sends the requests recorded in pi session logs through the redactor and
+// reports how it would behave. It prints counts and value shapes only, never a
+// detected value.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"secretguard/detect"
+	"secretguard/redact"
+)
+
+func main() {
+	sessions := flag.String("sessions", "", "pi sessions directory")
+	workers := flag.Int("workers", 8, "sessions processed in parallel")
+	every := flag.Int("every", 1, "process every n-th session file, for a spread sample")
+	flag.Parse()
+	if *sessions == "" {
+		fmt.Fprintln(os.Stderr, "usage: replay -sessions <dir>")
+		os.Exit(2)
+	}
+
+	detector, err := redact.NewDetector(detect.Options{})
+	if err != nil {
+		fatal(err)
+	}
+	sessionDetector = detector
+	redactor, err := redact.New(redact.Config{Key: bytes.Repeat([]byte{7}, 32), Detector: detector})
+	if err != nil {
+		fatal(err)
+	}
+
+	var files []string
+	_ = filepath.WalkDir(*sessions, func(path string, entry os.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() && strings.HasSuffix(path, ".jsonl") {
+			files = append(files, path)
+		}
+		return nil
+	})
+	sort.Strings(files)
+	if *every > 1 {
+		sample := files[:0]
+		for i := 0; i < len(files); i += *every {
+			sample = append(sample, files[i])
+		}
+		files = sample
+	}
+
+	heapAfterLoad := liveHeap()
+	total := newReport()
+	jobs := make(chan string)
+	var group sync.WaitGroup
+	var progressMutex sync.Mutex
+	started := time.Now()
+	done := 0
+	for range *workers {
+		group.Go(func() {
+			for path := range jobs {
+				report := newReport()
+				if err := replaySession(path, redactor, report); err != nil {
+					fmt.Fprintln(os.Stderr, "skip", filepath.Base(path), err)
+				}
+				total.merge(report)
+				progressMutex.Lock()
+				done++
+				if done%100 == 0 {
+					fmt.Fprintf(os.Stderr, "%d/%d sessions, %s\n", done, len(files), time.Since(started).Round(time.Second))
+				}
+				progressMutex.Unlock()
+			}
+		})
+	}
+	for _, file := range files {
+		jobs <- file
+	}
+	close(jobs)
+	group.Wait()
+	total.print(time.Since(started))
+	// The cache and the vault are full now, and the request bodies are garbage.
+	fmt.Printf("\nlive heap: after loading rules=%d MiB, after the replay=%d MiB\n", heapAfterLoad>>20, liveHeap()>>20)
+	runtime.KeepAlive(redactor)
+}
+
+func liveHeap() uint64 {
+	runtime.GC()
+	var stats runtime.MemStats
+	runtime.ReadMemStats(&stats)
+	return stats.HeapAlloc
+}
+
+// sessionDetector reports the rule of each finding for the shape statistics.
+var sessionDetector *detect.Set
+
+func fatal(err error) {
+	fmt.Fprintln(os.Stderr, err)
+	os.Exit(1)
+}
+
+// entry is one session entry, converted to an Anthropic Messages message.
+type entry struct {
+	id, parent string
+	assistant  bool
+	compaction bool
+	firstKept  string
+	message    []byte // {"role":...,"content":[...]}
+}
+
+// sent is the request that produced one assistant entry.
+type sent struct {
+	context  []string
+	original []byte
+	redacted []byte
+}
+
+func replaySession(path string, redactor *redact.Redactor, report *report) error {
+	entries, order, err := readSession(path)
+	if err != nil {
+		return err
+	}
+	scope := path
+	requests := map[string]*sent{}
+	var recent []string
+	for _, id := range order {
+		current := entries[id]
+		if !current.assistant || current.parent == "" {
+			continue
+		}
+		context := buildContext(current.parent, entries)
+		if len(context) == 0 {
+			continue
+		}
+		ids := make([]string, len(context))
+		messages := make([][]byte, len(context))
+		for i, item := range context {
+			ids[i] = item.id
+			messages[i] = item.message
+		}
+		body := append(append([]byte(`{"model":"replay","messages":[`), bytes.Join(messages, []byte(","))...), ']', '}')
+
+		start := time.Now()
+		result, err := redactor.RedactRequest(scope, body)
+		elapsed := time.Since(start)
+		report.requests++
+		report.requestBytes += int64(len(body))
+		report.latencies = append(report.latencies, elapsed)
+		if err != nil {
+			report.errors[errorName(err)]++
+			continue
+		}
+		if result.Findings > 0 {
+			report.requestsWithFindings++
+		}
+		if result.Replaced > 0 {
+			report.requestsChanged++
+		}
+
+		// Prompt cache: the upstream cached the previous request of this branch.
+		// It still hits when that request is a byte prefix of this one.
+		if previous := requests[lastAssistant(context)]; previous != nil && isPrefix(previous.context, ids) {
+			cached := len(previous.original) - 2 // without "]}"
+			if commonPrefix(previous.original, body) >= cached {
+				report.cacheComparable++
+				// Placeholders change lengths, so measure on the redacted bytes.
+				cached = len(previous.redacted) - 2
+				report.cacheableBytes += int64(cached)
+				if lost := cached - commonPrefix(previous.redacted, result.Body); lost > 0 {
+					report.cacheBroken++
+					report.cacheLostBytes += int64(lost)
+					report.breakKinds[breakKind(previous.redacted, result.Body, commonPrefix(previous.redacted, result.Body), lost)]++
+				}
+			}
+		}
+		requests[id] = &sent{context: ids, original: body, redacted: result.Body}
+		recent = append(recent, id)
+		if len(recent) > 6 {
+			delete(requests, recent[0])
+			recent = recent[1:]
+		}
+
+		checkRestore(redactor, scope, current, report)
+	}
+	checkEntries(redactor, scope, entries, order, report)
+	return nil
+}
+
+// checkRestore pretends the model wrote placeholders for every known secret in
+// its answer, and checks that restoring gives the original answer back.
+func checkRestore(redactor *redact.Redactor, scope string, answer *entry, report *report) {
+	wrapped := append(append([]byte(`{"answer":`), answer.message...), '}')
+	modelOutput, err := redactor.RedactRequest(scope, wrapped)
+	if err != nil || modelOutput.Replaced == 0 {
+		return
+	}
+	report.restoreChecked++
+	restored, err := redactor.RestoreResponse(scope, modelOutput.Body)
+	if err != nil {
+		report.restoreFailed++
+		return
+	}
+	var want, got any
+	if json.Unmarshal(wrapped, &want) != nil || json.Unmarshal(restored.Body, &got) != nil || !reflect.DeepEqual(want, got) {
+		report.restoreFailed++
+	}
+}
+
+// checkEntries redacts each entry alone with the final stored values, then
+// checks values that independent reference patterns find. A reference value
+// that survives is a miss.
+func checkEntries(redactor *redact.Redactor, scope string, entries map[string]*entry, order []string, report *report) {
+	missed := map[string]map[string]bool{}
+	caught := map[string]map[string]bool{}
+	distinct := map[string]string{}
+	for _, id := range order {
+		item := entries[id]
+		original := texts(item.message)
+		result, err := redactor.RedactRequest(scope, item.message)
+		if err != nil {
+			continue
+		}
+		if result.OpaqueExposures > 0 {
+			report.opaqueEntries++
+		}
+		for rule, count := range result.Rules {
+			report.findingRules[rule] += count
+		}
+		redactedText := texts(result.Body)
+		for _, reference := range references {
+			for _, match := range reference.find(original) {
+				target := caught
+				if strings.Contains(redactedText, match) {
+					target = missed
+				}
+				if target[reference.name] == nil {
+					target[reference.name] = map[string]bool{}
+				}
+				target[reference.name][match] = true
+			}
+		}
+		for _, value := range findingValues(result.Body, item.message) {
+			report.shapes[shape(value)]++
+		}
+		for _, text := range strings.Split(original, "\x00") {
+			for _, finding := range sessionDetector.Detect(text) {
+				distinct[finding.Value] = finding.Rule
+			}
+		}
+	}
+	for value, rule := range distinct {
+		report.distinctValues++
+		report.ruleShapes[rule+" | "+shape(value)]++
+	}
+	for name, values := range caught {
+		for value := range values {
+			if !missed[name][value] {
+				report.referenceCaught[name]++
+			}
+		}
+	}
+	for name, values := range missed {
+		for value := range values {
+			report.referenceMissed[name+" | "+shape(value)+detail(name, value)]++
+		}
+	}
+}
+
+// findingValues returns the original substrings that became placeholders.
+func findingValues(redacted, original []byte) []string {
+	before, after := strings.Split(texts(original), "\x00"), strings.Split(texts(redacted), "\x00")
+	if len(before) != len(after) {
+		return nil
+	}
+	var out []string
+	for i := range before {
+		if before[i] == after[i] {
+			continue
+		}
+		out = append(out, diffValues(before[i], after[i])...)
+	}
+	return out
+}
+
+// diffValues aligns a text with its redacted form and returns each replaced value.
+func diffValues(before, after string) []string {
+	var out []string
+	for {
+		index := redact.PlaceholderPattern.FindStringIndex(after)
+		if index == nil {
+			return out
+		}
+		prefix := after[:index[0]]
+		if !strings.HasPrefix(before, prefix) {
+			return out
+		}
+		before, after = before[len(prefix):], after[index[1]:]
+		next := redact.PlaceholderPattern.FindStringIndex(after)
+		anchor := after
+		if next != nil {
+			anchor = after[:next[0]]
+		}
+		end := len(before) - len(anchor)
+		if anchor != "" {
+			end = strings.Index(before, anchor)
+		}
+		if end <= 0 {
+			return out
+		}
+		out = append(out, before[:end])
+		before = before[end:]
+	}
+}
+
+// texts joins the non-key strings of a JSON document, separated by NUL.
+func texts(raw []byte) string {
+	var decoded any
+	if json.Unmarshal(raw, &decoded) != nil {
+		return ""
+	}
+	var parts []string
+	var walk func(value any)
+	walk = func(value any) {
+		switch typed := value.(type) {
+		case string:
+			parts = append(parts, typed)
+		case []any:
+			for _, item := range typed {
+				walk(item)
+			}
+		case map[string]any:
+			keys := make([]string, 0, len(typed))
+			for key := range typed {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			for _, key := range keys {
+				// Opaque fields are never redacted, so they are out of scope here.
+				if key != "thinking" && key != "signature" && key != "data" {
+					walk(typed[key])
+				}
+			}
+		}
+	}
+	walk(decoded)
+	return strings.Join(parts, "\x00")
+}
+
+type reference struct {
+	name    string
+	pattern *regexp.Regexp
+	group   int
+	exclude *regexp.Regexp
+}
+
+func (r reference) find(text string) []string {
+	var out []string
+	for _, match := range r.pattern.FindAllStringSubmatch(text, -1) {
+		value := match[r.group]
+		if len(value) < redact.DefaultMinLength || (r.exclude != nil && r.exclude.MatchString(value)) {
+			continue
+		}
+		out = append(out, value)
+	}
+	return out
+}
+
+// references are independent of gitleaks. They come from the privacygateway
+// credential rules and common assignment shapes. The assignment references
+// also find names and dummy values, so their misses are not all real misses.
+var references = []reference{
+	{name: "prefix:sk-", pattern: regexp.MustCompile(`sk-[A-Za-z0-9_\-]{20,}`)},
+	{name: "prefix:github", pattern: regexp.MustCompile(`(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,})`)},
+	{name: "prefix:aws", pattern: regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)},
+	{name: "prefix:google", pattern: regexp.MustCompile(`AIza[0-9A-Za-z_\-]{35}`)},
+	{name: "prefix:slack", pattern: regexp.MustCompile(`xox[baprs]-[A-Za-z0-9\-]{10,}`)},
+	{name: "jwt", pattern: regexp.MustCompile(`eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}`)},
+	{name: "pem-body", pattern: regexp.MustCompile(`PRIVATE KEY-----(?:\s|\\n)+([A-Za-z0-9+/=]{40,})`), group: 1},
+	{name: "url-credentials", pattern: regexp.MustCompile(`[a-z][a-z0-9+.-]*://[^\s:/@"'<>]+:([^\s/@"'<>]{8,})@`), group: 1, exclude: placeholderish},
+	{name: "assignment", pattern: regexp.MustCompile(`(?i)\b[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_?KEY)\b["']?\s*[:=]\s*["']?([^\s"',;)}\]]{8,})`), group: 1, exclude: placeholderish},
+}
+
+var placeholderish = regexp.MustCompile(`(?i)^(?:\$|\{\{|<|\[\[SECRET_|process\.env|os\.environ|xxx|your[-_]|example|changeme|placeholder|redacted|\*{3})|^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+[;(]?$|^[A-Za-z_]+\(|^(?:true|false|null|none|undefined|string|str|bool|required|optional)$`)
+
+var (
+	hexPattern    = regexp.MustCompile(`^[0-9a-fA-F]+$`)
+	prefixPattern = regexp.MustCompile(`^[A-Za-z]{2,12}[_-]`)
+	slugPattern   = regexp.MustCompile(`^[A-Za-z]+(?:[-_.][A-Za-z0-9]+){2,}$`)
+	upperPattern  = regexp.MustCompile(`[A-Z]`)
+	lowerPattern  = regexp.MustCompile(`[a-z]`)
+	digitPattern  = regexp.MustCompile(`[0-9]`)
+)
+
+// shape describes a value without revealing it.
+func shape(value string) string {
+	length := len(value)
+	bucket := ">=64"
+	switch {
+	case length < 16:
+		bucket = "<16"
+	case length < 24:
+		bucket = "16-23"
+	case length < 40:
+		bucket = "24-39"
+	case length < 64:
+		bucket = "40-63"
+	}
+	kind := "other"
+	switch {
+	case strings.Contains(value, "PRIVATE KEY"):
+		kind = "pem"
+	case strings.HasPrefix(value, "eyJ"):
+		kind = "jwt"
+	case hexPattern.MatchString(value):
+		kind = fmt.Sprintf("hex%d", length)
+		if length != 32 && length != 40 && length != 64 {
+			kind = "hex"
+		}
+	case slugPattern.MatchString(value):
+		kind = "slug"
+	case prefixPattern.MatchString(value):
+		kind = "prefixed"
+	case upperPattern.MatchString(value) && lowerPattern.MatchString(value) && digitPattern.MatchString(value):
+		kind = "mixed-case-digits"
+	case !digitPattern.MatchString(value):
+		kind = "no-digits"
+	}
+	return kind + ", len " + bucket
+}
+
+func errorName(err error) string {
+	for _, known := range []error{redact.ErrMalformedJSON, redact.ErrTooLarge, redact.ErrCapacity, redact.ErrInternal} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
+	}
+	return err.Error()
+}
+
+func lastAssistant(context []*entry) string {
+	for i := len(context) - 1; i >= 0; i-- {
+		if context[i].assistant {
+			return context[i].id
+		}
+	}
+	return ""
+}
+
+func isPrefix(prefix, ids []string) bool {
+	if len(prefix) > len(ids) {
+		return false
+	}
+	for i := range prefix {
+		if prefix[i] != ids[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func commonPrefix(a, b []byte) int {
+	n := min(len(a), len(b))
+	for i := range n {
+		if a[i] != b[i] {
+			return i
+		}
+	}
+	return n
+}
+
+// buildContext follows pi: the path from the root to leaf, cut at the latest compaction.
+func buildContext(leaf string, entries map[string]*entry) []*entry {
+	var path []*entry
+	for id := leaf; id != ""; {
+		item := entries[id]
+		if item == nil {
+			break
+		}
+		path = append(path, item)
+		id = item.parent
+	}
+	for i, j := 0, len(path)-1; i < j; i, j = i+1, j-1 {
+		path[i], path[j] = path[j], path[i]
+	}
+	compaction := -1
+	for i, item := range path {
+		if item.compaction {
+			compaction = i
+		}
+	}
+	if compaction < 0 {
+		return path
+	}
+	out := []*entry{path[compaction]}
+	for i := 0; i < compaction; i++ {
+		if path[i].id == path[compaction].firstKept {
+			out = append(out, path[i:compaction]...)
+			break
+		}
+	}
+	return append(out, path[compaction+1:]...)
+}
+
+type rawEntry struct {
+	Type             string          `json:"type"`
+	ID               string          `json:"id"`
+	ParentID         *string         `json:"parentId"`
+	Message          json.RawMessage `json:"message"`
+	Summary          string          `json:"summary"`
+	FirstKeptEntryID string          `json:"firstKeptEntryId"`
+	Content          json.RawMessage `json:"content"`
+}
+
+type piMessage struct {
+	Role       string          `json:"role"`
+	Content    json.RawMessage `json:"content"`
+	ToolCallID string          `json:"toolCallId"`
+	IsError    bool            `json:"isError"`
+	Summary    string          `json:"summary"`
+	Command    string          `json:"command"`
+	Output     string          `json:"output"`
+}
+
+type piBlock struct {
+	Type      string          `json:"type"`
+	Text      string          `json:"text"`
+	Thinking  string          `json:"thinking"`
+	Signature string          `json:"thinkingSignature"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+	Data      string          `json:"data"`
+	MimeType  string          `json:"mimeType"`
+}
+
+func readSession(path string) (map[string]*entry, []string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer file.Close()
+	reader := bufio.NewReaderSize(file, 1<<20)
+	entries := map[string]*entry{}
+	var order []string
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		if len(bytes.TrimSpace(line)) > 0 {
+			var raw rawEntry
+			if json.Unmarshal(line, &raw) == nil && raw.ID != "" {
+				item := convert(raw)
+				entries[item.id] = item
+				order = append(order, item.id)
+			}
+		}
+		if readErr != nil {
+			break
+		}
+	}
+	return entries, order, nil
+}
+
+func convert(raw rawEntry) *entry {
+	item := &entry{id: raw.ID, compaction: raw.Type == "compaction", firstKept: raw.FirstKeptEntryID}
+	if raw.ParentID != nil {
+		item.parent = *raw.ParentID
+	}
+	role := "user"
+	var blocks []map[string]any
+	switch raw.Type {
+	case "compaction", "branch_summary":
+		blocks = []map[string]any{{"type": "text", "text": raw.Summary}}
+	case "custom_message":
+		blocks = contentBlocks(raw.Content)
+	case "message":
+		var message piMessage
+		if json.Unmarshal(raw.Message, &message) == nil {
+			switch message.Role {
+			case "assistant":
+				role, item.assistant = "assistant", true
+				blocks = contentBlocks(message.Content)
+			case "toolResult":
+				inner := make([]any, 0)
+				for _, block := range contentBlocks(message.Content) {
+					inner = append(inner, block)
+				}
+				blocks = []map[string]any{{"type": "tool_result", "tool_use_id": message.ToolCallID, "is_error": message.IsError, "content": inner}}
+			case "bashExecution":
+				blocks = []map[string]any{{"type": "text", "text": message.Command + "\n" + message.Output}}
+			default:
+				blocks = contentBlocks(message.Content)
+				if len(blocks) == 0 && message.Summary != "" {
+					blocks = []map[string]any{{"type": "text", "text": message.Summary}}
+				}
+			}
+		}
+	}
+	if blocks == nil {
+		blocks = []map[string]any{}
+	}
+	item.message, _ = json.Marshal(map[string]any{"role": role, "content": blocks})
+	return item
+}
+
+func contentBlocks(raw json.RawMessage) []map[string]any {
+	if len(raw) == 0 {
+		return nil
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return []map[string]any{{"type": "text", "text": text}}
+	}
+	var blocks []piBlock
+	if json.Unmarshal(raw, &blocks) != nil {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(blocks))
+	for _, block := range blocks {
+		switch block.Type {
+		case "text":
+			out = append(out, map[string]any{"type": "text", "text": block.Text})
+		case "thinking":
+			out = append(out, map[string]any{"type": "thinking", "thinking": block.Thinking, "signature": block.Signature})
+		case "toolCall":
+			var input any = map[string]any{}
+			if len(block.Arguments) > 0 {
+				_ = json.Unmarshal(block.Arguments, &input)
+			}
+			out = append(out, map[string]any{"type": "tool_use", "id": block.ID, "name": block.Name, "input": input})
+		case "image":
+			out = append(out, map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": block.MimeType, "data": block.Data}})
+		}
+	}
+	return out
+}
+
+type report struct {
+	mu                   sync.Mutex
+	sessions             int
+	requests             int
+	requestBytes         int64
+	errors               map[string]int
+	requestsWithFindings int
+	requestsChanged      int
+	latencies            []time.Duration
+	cacheComparable      int
+	cacheBroken          int
+	cacheableBytes       int64
+	cacheLostBytes       int64
+	restoreChecked       int
+	restoreFailed        int
+	opaqueEntries        int
+	findingRules         map[string]int
+	shapes               map[string]int
+	referenceCaught      map[string]int
+	referenceMissed      map[string]int
+	breakKinds           map[string]int
+	ruleShapes           map[string]int
+	distinctValues       int
+}
+
+func newReport() *report {
+	return &report{
+		errors:          map[string]int{},
+		findingRules:    map[string]int{},
+		shapes:          map[string]int{},
+		referenceCaught: map[string]int{},
+		referenceMissed: map[string]int{},
+		breakKinds:      map[string]int{},
+		ruleShapes:      map[string]int{},
+	}
+}
+
+func (r *report) merge(other *report) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sessions++
+	r.requests += other.requests
+	r.requestBytes += other.requestBytes
+	r.requestsWithFindings += other.requestsWithFindings
+	r.requestsChanged += other.requestsChanged
+	r.latencies = append(r.latencies, other.latencies...)
+	r.cacheComparable += other.cacheComparable
+	r.cacheBroken += other.cacheBroken
+	r.cacheableBytes += other.cacheableBytes
+	r.cacheLostBytes += other.cacheLostBytes
+	r.restoreChecked += other.restoreChecked
+	r.restoreFailed += other.restoreFailed
+	r.opaqueEntries += other.opaqueEntries
+	r.distinctValues += other.distinctValues
+	for _, pair := range []struct{ to, from map[string]int }{
+		{r.errors, other.errors}, {r.findingRules, other.findingRules}, {r.shapes, other.shapes},
+		{r.referenceCaught, other.referenceCaught}, {r.referenceMissed, other.referenceMissed}, {r.breakKinds, other.breakKinds}, {r.ruleShapes, other.ruleShapes},
+	} {
+		for key, value := range pair.from {
+			pair.to[key] += value
+		}
+	}
+}
+
+func (r *report) print(elapsed time.Duration) {
+	fmt.Printf("# sessions=%d requests=%d requestBytes=%d elapsed=%s\n", r.sessions, r.requests, r.requestBytes, elapsed.Round(time.Second))
+	printCounts("blocked requests by error", r.errors)
+	fmt.Printf("\nrequests with findings=%d changed=%d\n", r.requestsWithFindings, r.requestsChanged)
+	sort.Slice(r.latencies, func(i, j int) bool { return r.latencies[i] < r.latencies[j] })
+	at := func(p float64) time.Duration {
+		if len(r.latencies) == 0 {
+			return 0
+		}
+		return r.latencies[int(float64(len(r.latencies)-1)*p)].Round(time.Microsecond)
+	}
+	fmt.Printf("redact time per request: p50=%s p90=%s p99=%s max=%s\n", at(0.5), at(0.9), at(0.99), at(1))
+	fmt.Printf("\n## prompt cache (requests whose previous request is a byte prefix before redaction)\n")
+	fmt.Printf("comparable=%d brokenByRedaction=%d cacheableBytes=%d lostBytes=%d (%.3f%%)\n",
+		r.cacheComparable, r.cacheBroken, r.cacheableBytes, r.cacheLostBytes, 100*float64(r.cacheLostBytes)/float64(max(r.cacheableBytes, 1)))
+	printCounts("cache breaks: what changed at the first differing byte", r.breakKinds)
+	fmt.Printf("\n## restore round trip of assistant answers\nchecked=%d failed=%d\n", r.restoreChecked, r.restoreFailed)
+	fmt.Printf("\n## entries with a known secret in thinking or other opaque fields=%d\n", r.opaqueEntries)
+	printCounts("findings by rule (distinct per entry)", r.findingRules)
+	printCounts("replaced values by shape (per entry)", r.shapes)
+	fmt.Printf("\ndistinct detected values (per session)=%d\n", r.distinctValues)
+	printCounts("distinct detected values: rule | shape (per session)", r.ruleShapes)
+	printCounts("reference values caught (distinct per session)", r.referenceCaught)
+	printCounts("reference values missed: reference | shape (distinct per session)", r.referenceMissed)
+}
+
+func printCounts(title string, counts map[string]int) {
+	keys := make([]string, 0, len(counts))
+	for key := range counts {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool { return counts[keys[i]] > counts[keys[j]] })
+	fmt.Printf("\n## %s\n", title)
+	for _, key := range keys {
+		fmt.Printf("%9d  %s\n", counts[key], key)
+	}
+}
+
+// breakKind says, without values, what differs at the first changed byte.
+func breakKind(before, after []byte, at, lost int) string {
+	window := func(body []byte) string {
+		return string(body[max(at-PlaceholderWindow, 0):min(at+PlaceholderWindow, len(body))])
+	}
+	beforeHas := strings.Contains(window(before), "[[SECRET_")
+	afterHas := strings.Contains(window(after), "[[SECRET_")
+	kind := "raw -> raw"
+	switch {
+	case beforeHas && afterHas:
+		kind = "placeholder -> placeholder"
+	case afterHas:
+		kind = "raw -> placeholder"
+	case beforeHas:
+		kind = "placeholder -> raw"
+	}
+	size := "lost <1KiB"
+	switch {
+	case lost >= 1<<20:
+		size = "lost >=1MiB"
+	case lost >= 64<<10:
+		size = "lost 64KiB-1MiB"
+	case lost >= 1<<10:
+		size = "lost 1-64KiB"
+	}
+	return kind + ", " + size
+}
+
+// PlaceholderWindow is how far around a change breakKind looks for placeholders.
+const PlaceholderWindow = 80
+
+var skFamily = regexp.MustCompile(`^sk-(?:[a-z]{2,8}-(?:v[0-9]+-|api[0-9]+-)?)?`)
+
+// detail adds a value family that is safe to print: a public key prefix or a
+// flag, never part of the secret itself.
+func detail(reference, value string) string {
+	switch reference {
+	case "prefix:sk-":
+		return " | family " + skFamily.FindString(value)
+	case "prefix:aws":
+		return fmt.Sprintf(" | ends with EXAMPLE: %v", strings.HasSuffix(value, "EXAMPLE"))
+	case "jwt":
+		return fmt.Sprintf(" | parts %d, has = or /: %v", strings.Count(value, ".")+1, strings.ContainsAny(value, "=/"))
+	}
+	return ""
+}
