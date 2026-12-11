@@ -28,7 +28,18 @@ func main() {
 	sessions := flag.String("sessions", "", "pi sessions directory")
 	workers := flag.Int("workers", 8, "sessions processed in parallel")
 	every := flag.Int("every", 1, "process every n-th session file, for a spread sample")
+	export := flag.String("export", "", "write recorded requests near these sizes in MiB (for example 1,4,16) to -export-dir, and skip the replay")
+	exportDir := flag.String("export-dir", "", "directory for -export")
 	flag.Parse()
+	if *export != "" {
+		if *exportDir == "" {
+			fatal(fmt.Errorf("-export needs -export-dir"))
+		}
+		var err error
+		if exporter, err = newRequestExporter(*export); err != nil {
+			fatal(err)
+		}
+	}
 	if *sessions == "" {
 		fmt.Fprintln(os.Stderr, "usage: replay -sessions <dir>")
 		os.Exit(2)
@@ -89,6 +100,12 @@ func main() {
 	}
 	close(jobs)
 	group.Wait()
+	if exporter != nil {
+		if err := exporter.write(*exportDir); err != nil {
+			fatal(err)
+		}
+		return
+	}
 	total.print(time.Since(started))
 	// The cache and the vault are full now, and the request bodies are garbage.
 	fmt.Printf("\nlive heap: after loading rules=%d MiB, after the replay=%d MiB\n", heapAfterLoad>>20, liveHeap()>>20)
@@ -116,6 +133,7 @@ type entry struct {
 	assistant  bool
 	compaction bool
 	firstKept  string
+	model      string // the model that wrote an assistant entry
 	message    []byte // {"role":...,"content":[...]}
 }
 
@@ -151,6 +169,10 @@ func replaySession(path string, redactor *redact.Redactor, report *report) error
 			messages[i] = item.message
 		}
 		body := append(append([]byte(`{"model":"replay","messages":[`), bytes.Join(messages, []byte(","))...), ']', '}')
+		if exporter != nil {
+			exporter.consider(current.model, body)
+			continue
+		}
 
 		start := time.Now()
 		result, err := redactor.RedactRequest(scope, body)
@@ -199,6 +221,9 @@ func replaySession(path string, redactor *redact.Redactor, report *report) error
 		}
 
 		checkRestore(redactor, scope, current, report)
+	}
+	if exporter != nil {
+		return nil
 	}
 	checkEntries(redactor, scope, entries, order, report)
 	leaks.report(report)
@@ -578,6 +603,7 @@ type rawEntry struct {
 
 type piMessage struct {
 	Role       string          `json:"role"`
+	Model      string          `json:"model"`
 	Content    json.RawMessage `json:"content"`
 	ToolCallID string          `json:"toolCallId"`
 	IsError    bool            `json:"isError"`
@@ -641,7 +667,7 @@ func convert(raw rawEntry) *entry {
 		if json.Unmarshal(raw.Message, &message) == nil {
 			switch message.Role {
 			case "assistant":
-				role, item.assistant = "assistant", true
+				role, item.assistant, item.model = "assistant", true, message.Model
 				blocks = contentBlocks(message.Content)
 			case "toolResult":
 				inner := make([]any, 0)
