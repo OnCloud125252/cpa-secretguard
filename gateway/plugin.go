@@ -146,8 +146,7 @@ func (p *Plugin) registration() registration {
 			Name:    Name,
 			Version: Version,
 			Author:  "OnCloud",
-			// CLIProxyAPI rejects a registration without a repository. The
-			// project has no public repository, so this names the local one.
+			// CLIProxyAPI rejects a registration without a repository.
 			GitHubRepository: Repository,
 			ConfigFields: []pluginapi.ConfigField{
 				{Name: "key_file", Type: pluginapi.ConfigFieldTypeString, Description: "File with the placeholder key: 64 or more hex characters. Requests are blocked while it cannot be read."},
