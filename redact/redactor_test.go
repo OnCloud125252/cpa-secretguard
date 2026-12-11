@@ -1,0 +1,258 @@
+package redact
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"secretguard/detect"
+	"secretguard/internal/fake"
+)
+
+var testKey = []byte("0123456789abcdef0123456789abcdef")
+
+func newTestRedactor(t *testing.T) *Redactor {
+	t.Helper()
+	detector, err := NewDetector(detect.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	redactor, err := New(Config{Key: testKey, Detector: detector})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return redactor
+}
+
+func mustJSON(t *testing.T, value any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func claudeRequest(t *testing.T, secret string) []byte {
+	return mustJSON(t, map[string]any{
+		"model": "claude",
+		"messages": []any{
+			map[string]any{"role": "user", "content": "my token is " + secret},
+			map[string]any{"role": "assistant", "content": []any{
+				map[string]any{"type": "thinking", "thinking": "the user token " + secret, "signature": "sig"},
+				map[string]any{"type": "tool_use", "id": "t1", "name": "Bash", "input": map[string]any{"command": "gh auth login --with-token " + secret}},
+			}},
+			map[string]any{"role": "user", "content": []any{
+				map[string]any{"type": "tool_result", "tool_use_id": "t1", "content": "logged in with " + secret},
+			}},
+		},
+	})
+}
+
+func TestRedactClaudeRequest(t *testing.T) {
+	redactor := newTestRedactor(t)
+	secret := fake.GitHubToken(10)
+	result, err := redactor.RedactRequest("caller", claudeRequest(t, secret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(result.Body)
+	if strings.Count(body, secret) != 1 || !strings.Contains(body, `"thinking":"the user token `+secret) {
+		t.Fatalf("secret must stay only in the signed thinking text:\n%s", body)
+	}
+	if result.Replaced != 3 || result.Findings != 1 || result.OpaqueExposures != 1 {
+		t.Fatalf("result = %+v", result)
+	}
+	placeholder := placeholderFor(testKey, "caller", secret)
+	if strings.Count(body, placeholder) != 3 {
+		t.Fatalf("want 3 placeholders %s:\n%s", placeholder, body)
+	}
+}
+
+func TestPlaceholdersAreStable(t *testing.T) {
+	secret := fake.GitHubToken(11)
+	body := claudeRequest(t, secret)
+	first, err := newTestRedactor(t).RedactRequest("caller", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := newTestRedactor(t).RedactRequest("caller", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(first.Body, restarted.Body) {
+		t.Fatal("a restart must give the same bytes")
+	}
+	other, err := newTestRedactor(t).RedactRequest("other caller", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(first.Body, other.Body) {
+		t.Fatal("another scope must give other placeholders")
+	}
+	again, err := newTestRedactor(t).RedactRequest("caller", first.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(first.Body, again.Body) {
+		t.Fatalf("redacting twice must change nothing:\n%s\n%s", first.Body, again.Body)
+	}
+}
+
+func TestStoredValuesAreReplacedLater(t *testing.T) {
+	redactor := newTestRedactor(t)
+	secret := fake.GitHubToken(12)
+	if _, err := redactor.RedactRequest("caller", claudeRequest(t, secret)); err != nil {
+		t.Fatal(err)
+	}
+	// Without a prefix no rule matches the bare value, but the vault knows it.
+	bare := strings.TrimPrefix(secret, "ghp_")
+	known, err := redactor.RedactRequest("caller", mustJSON(t, map[string]any{"messages": []any{map[string]any{"role": "user", "content": "again " + secret}}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(known.Body), bare) {
+		t.Fatalf("stored value leaked: %s", known.Body)
+	}
+	other, err := redactor.RedactRequest("other caller", mustJSON(t, map[string]any{"messages": []any{map[string]any{"role": "user", "content": "bare " + bare}}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.Replaced != 0 {
+		t.Fatalf("another scope must not use these values: %s", other.Body)
+	}
+}
+
+func TestUnchangedBytesStay(t *testing.T) {
+	redactor := newTestRedactor(t)
+	secret := fake.GitHubToken(13)
+	body := []byte(`{"a" : "x \u003c y",  "b":[1, 2.5e3, true, null], "c":"token ` + secret + `"}`)
+	result, err := redactor.RedactRequest("caller", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"a" : "x \u003c y",  "b":[1, 2.5e3, true, null], "c":"token ` + placeholderFor(testKey, "caller", secret) + `"}`
+	if string(result.Body) != want {
+		t.Fatalf("got  %s\nwant %s", result.Body, want)
+	}
+}
+
+func TestRestoreResponse(t *testing.T) {
+	redactor := newTestRedactor(t)
+	token := fake.GitHubToken(14)
+	key := strings.Join(fake.PrivateKeyLines(15, 3), "\n")
+	request := mustJSON(t, map[string]any{"messages": []any{map[string]any{"role": "user", "content": "token " + token + "\nkey:\n" + key}}})
+	if _, err := redactor.RedactRequest("caller", request); err != nil {
+		t.Fatal(err)
+	}
+	tokenPlaceholder := placeholderFor(testKey, "caller", token)
+	keyPlaceholder := placeholderFor(testKey, "caller", key)
+	arguments := string(mustJSON(t, map[string]any{"path": "id_rsa", "content": keyPlaceholder}))
+	response := mustJSON(t, map[string]any{
+		"choices": []any{map[string]any{"message": map[string]any{
+			"content":           "use " + tokenPlaceholder + " and [[SECRET_AAAAAAAAAAAA]]",
+			"reasoning_content": "thought about " + tokenPlaceholder,
+			"tool_calls":        []any{map[string]any{"function": map[string]any{"name": "write", "arguments": arguments}}},
+		}}},
+	})
+	result, err := redactor.RestoreResponse("caller", response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Restored != 2 || result.Unknown != 1 {
+		t.Fatalf("result = %+v", result)
+	}
+	var decoded struct {
+		Choices []struct {
+			Message struct {
+				Content          string `json:"content"`
+				ReasoningContent string `json:"reasoning_content"`
+				ToolCalls        []struct {
+					Function struct {
+						Arguments string `json:"arguments"`
+					} `json:"function"`
+				} `json:"tool_calls"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(result.Body, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	message := decoded.Choices[0].Message
+	if message.Content != "use "+token+" and [[SECRET_AAAAAAAAAAAA]]" {
+		t.Fatalf("content = %q", message.Content)
+	}
+	if !strings.Contains(message.ReasoningContent, tokenPlaceholder) {
+		t.Fatalf("reasoning must keep the placeholder: %q", message.ReasoningContent)
+	}
+	var inner map[string]string
+	if err := json.Unmarshal([]byte(message.ToolCalls[0].Function.Arguments), &inner); err != nil {
+		t.Fatalf("arguments must stay valid JSON: %v", err)
+	}
+	if inner["content"] != key {
+		t.Fatal("private key not restored with its line breaks")
+	}
+	if _, err := redactor.RestoreResponse("other caller", response); err != nil {
+		t.Fatal(err)
+	}
+	if text, restored, _ := redactor.RestoreText("other caller", tokenPlaceholder); restored != 0 || text != tokenPlaceholder {
+		t.Fatal("another scope must not restore these placeholders")
+	}
+}
+
+func TestGeminiThoughtsAreOpaque(t *testing.T) {
+	redactor := newTestRedactor(t)
+	secret := fake.GitHubToken(16)
+	body := mustJSON(t, map[string]any{"contents": []any{map[string]any{"role": "model", "parts": []any{
+		map[string]any{"text": "thinking about " + secret, "thought": true},
+		map[string]any{"text": "answer " + secret},
+	}}}})
+	result, err := redactor.RedactRequest("caller", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(result.Body), secret) != 1 || result.Replaced != 1 || result.OpaqueExposures != 1 {
+		t.Fatalf("result = %+v\n%s", result, result.Body)
+	}
+}
+
+func TestBlockingErrors(t *testing.T) {
+	detector, err := NewDetector(detect.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	redactor, err := New(Config{Key: testKey, Detector: detector, MaxBodyBytes: 128, MaxValuesPerScope: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := redactor.RedactRequest("caller", []byte(`{"a":`)); !errors.Is(err, ErrMalformedJSON) {
+		t.Fatalf("malformed: %v", err)
+	}
+	if _, err := redactor.RedactRequest("caller", bytes.Repeat([]byte(" "), 129)); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("too large: %v", err)
+	}
+	two := `{"a":"` + fake.GitHubToken(17) + ` ` + fake.GitHubToken(18) + `"}`
+	if _, err := redactor.RedactRequest("caller", []byte(two)); !errors.Is(err, ErrCapacity) {
+		t.Fatalf("capacity: %v", err)
+	}
+}
+
+func TestFailureBodies(t *testing.T) {
+	for _, format := range []string{"claude", "openai", "openai-response", "codex", "gemini", "antigravity"} {
+		for _, cause := range []error{ErrMalformedJSON, ErrTooLarge, ErrCapacity, ErrInternal} {
+			failure := NewFailure(format, cause)
+			var decoded map[string]any
+			if err := json.Unmarshal(failure.Body, &decoded); err != nil {
+				t.Fatalf("%s: %v", format, err)
+			}
+			if failure.Status < 400 || !strings.Contains(string(failure.Body), "secretguard blocked this request") {
+				t.Fatalf("%s %v: %d %s", format, cause, failure.Status, failure.Body)
+			}
+		}
+	}
+	if NewFailure("claude", ErrMalformedJSON).Status != 400 || NewFailure("openai", ErrInternal).Status != 500 {
+		t.Fatal("unexpected status")
+	}
+}
