@@ -20,7 +20,11 @@ func (m *Mapping) Len() int {
 	if m == nil {
 		return 0
 	}
-	return len(m.tokens)
+	values := make(map[string]bool, len(m.tokens))
+	for _, value := range m.tokens {
+		values[value] = true
+	}
+	return len(values)
 }
 
 // RestoreResult describes one restored response.

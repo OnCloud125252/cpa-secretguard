@@ -52,6 +52,9 @@ type span struct {
 type Redactor struct {
 	config Config
 	cache  *lru.Cache[[sha256.Size]byte, []span]
+	// ids returns the short and long placeholder of a value. Tests replace it to
+	// force collisions.
+	ids func(scope, value string) (short, long string)
 }
 
 // New returns a Redactor.
@@ -72,7 +75,11 @@ func New(config Config) (*Redactor, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Redactor{config: config, cache: cache}, nil
+	redactor := &Redactor{config: config, cache: cache}
+	redactor.ids = func(scope, value string) (string, string) {
+		return placeholderIDs(config.Key, scope, value)
+	}
+	return redactor, nil
 }
 
 // RequestResult describes one redacted request.
@@ -121,13 +128,12 @@ func (r *Redactor) RedactRequest(scope string, body []byte) (result RequestResul
 			}
 		}
 	}
-	mapping := &Mapping{tokens: make(map[string]string, len(rules))}
-	placeholders := make(map[string]string, len(rules))
+	placeholders, mapping, err := r.assign(scope, rules)
+	if err != nil {
+		return RequestResult{}, err
+	}
 	ruleCounts := map[string]int{}
-	for value, rule := range rules {
-		placeholder := placeholderFor(r.config.Key, scope, value)
-		placeholders[value] = placeholder
-		mapping.tokens[placeholder] = value
+	for _, rule := range rules {
 		ruleCounts[rule]++
 	}
 	if len(placeholders) == 0 {
@@ -150,6 +156,39 @@ func (r *Redactor) RedactRequest(scope string, body []byte) (result RequestResul
 		}
 	}
 	return RequestResult{Body: redacted, Mapping: mapping, Replaced: replaced, Rules: ruleCounts, OpaqueExposures: exposures}, nil
+}
+
+// assign gives each value its placeholder. A value gets the short placeholder
+// unless another value of this request has the same short ID. Then all values
+// with that short ID get their long placeholder, whatever the order, so the
+// result stays deterministic. Placeholders already in the request body are
+// treated as the same value: a different value would match with a chance of
+// about 1 in 2^40, while the same value is common, because thinking text keeps
+// the placeholders of earlier answers.
+func (r *Redactor) assign(scope string, rules map[string]string) (map[string]string, *Mapping, error) {
+	type ids struct{ short, long string }
+	byValue := make(map[string]ids, len(rules))
+	shortCount := map[string]int{}
+	for value := range rules {
+		short, long := r.ids(scope, value)
+		byValue[value] = ids{short, long}
+		shortCount[short]++
+	}
+	placeholders := make(map[string]string, len(rules))
+	mapping := &Mapping{tokens: make(map[string]string, 2*len(rules))}
+	for value, id := range byValue {
+		if existing, ok := mapping.tokens[id.long]; ok && existing != value {
+			return nil, nil, fmt.Errorf("%w: two secrets share a %d-character placeholder ID", ErrInternal, longIDLen)
+		}
+		// The long form always restores, also when an earlier request used it.
+		mapping.tokens[id.long] = value
+		placeholders[value] = id.long
+		if shortCount[id.short] == 1 {
+			placeholders[value] = id.short
+			mapping.tokens[id.short] = value
+		}
+	}
+	return placeholders, mapping, nil
 }
 
 // findings returns the secrets in one string value as offsets into it.

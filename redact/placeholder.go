@@ -10,25 +10,34 @@ import (
 const (
 	placeholderPrefix = "[[SECRET_"
 	placeholderSuffix = "]]"
-	placeholderIDLen  = 12
-	// PlaceholderMaxLen is the length of every placeholder.
-	PlaceholderMaxLen = len(placeholderPrefix) + placeholderIDLen + len(placeholderSuffix)
+	// shortIDLen is 40 bits. Short placeholders keep prompts small. Two values of
+	// one request share a short ID with a chance of about 1 in 2^41 per pair.
+	shortIDLen = 8
+	// longIDLen is 120 bits. Values whose short IDs collide in a request use it.
+	longIDLen = 24
+	// PlaceholderMaxLen is the length of the longest placeholder.
+	PlaceholderMaxLen = len(placeholderPrefix) + longIDLen + len(placeholderSuffix)
 )
 
-// PlaceholderPattern matches one placeholder.
-var PlaceholderPattern = regexp.MustCompile(`\[\[SECRET_[A-Z2-7]{12}\]\]`)
+// PlaceholderPattern matches one placeholder of either length.
+var PlaceholderPattern = regexp.MustCompile(`\[\[SECRET_(?:[A-Z2-7]{24}|[A-Z2-7]{8})\]\]`)
 
-// placeholderFor depends only on the key, the scope and the value. The same value
+var idEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
+
+// placeholderIDs depends only on the key, the scope and the value. The same value
 // always gets the same placeholder, also after a restart, so the redacted prompt
 // stays byte-identical and the upstream prompt cache keeps working. The scope is
 // part of the input, so one caller cannot learn whether another caller sent the
-// same value.
-func placeholderFor(key []byte, scope, value string) string {
+// same value. The short ID is a prefix of the long ID.
+func placeholderIDs(key []byte, scope, value string) (short, long string) {
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(scope))
 	mac.Write([]byte{0})
 	mac.Write([]byte(value))
-	sum := mac.Sum(nil)
-	id := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:8])[:placeholderIDLen]
+	id := idEncoding.EncodeToString(mac.Sum(nil))
+	return wrapID(id[:shortIDLen]), wrapID(id[:longIDLen])
+}
+
+func wrapID(id string) string {
 	return placeholderPrefix + id + placeholderSuffix
 }

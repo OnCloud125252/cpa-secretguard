@@ -26,6 +26,11 @@ func newTestRedactor(t *testing.T) *Redactor {
 	return redactor
 }
 
+func shortPlaceholder(scope, value string) string {
+	short, _ := placeholderIDs(testKey, scope, value)
+	return short
+}
+
 func mustJSON(t *testing.T, value any) []byte {
 	t.Helper()
 	raw, err := json.Marshal(value)
@@ -65,7 +70,7 @@ func TestRedactClaudeRequest(t *testing.T) {
 	if result.Replaced != 3 || result.Mapping.Len() != 1 || result.OpaqueExposures != 1 {
 		t.Fatalf("result = %+v", result)
 	}
-	placeholder := placeholderFor(testKey, "caller", secret)
+	placeholder := shortPlaceholder("caller", secret)
 	if strings.Count(body, placeholder) != 3 {
 		t.Fatalf("want 3 placeholders %s:\n%s", placeholder, body)
 	}
@@ -108,7 +113,7 @@ func TestNothingCarriesOverBetweenRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	placeholder := placeholderFor(testKey, "caller", secret)
+	placeholder := shortPlaceholder("caller", secret)
 	// The bare value matches no rule. Only the request that held the full token
 	// may replace it.
 	bare := strings.TrimPrefix(secret, "ghp_")
@@ -135,7 +140,7 @@ func TestUnchangedBytesStay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"a" : "x \u003c y",  "b":[1, 2.5e3, true, null], "c":"token ` + placeholderFor(testKey, "caller", secret) + `"}`
+	want := `{"a" : "x \u003c y",  "b":[1, 2.5e3, true, null], "c":"token ` + shortPlaceholder("caller", secret) + `"}`
 	if string(result.Body) != want {
 		t.Fatalf("got  %s\nwant %s", result.Body, want)
 	}
@@ -151,12 +156,12 @@ func TestRestoreResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	mapping := redacted.Mapping
-	tokenPlaceholder := placeholderFor(testKey, "caller", token)
-	keyPlaceholder := placeholderFor(testKey, "caller", key)
+	tokenPlaceholder := shortPlaceholder("caller", token)
+	keyPlaceholder := shortPlaceholder("caller", key)
 	arguments := string(mustJSON(t, map[string]any{"path": "id_rsa", "content": keyPlaceholder}))
 	response := mustJSON(t, map[string]any{
 		"choices": []any{map[string]any{"message": map[string]any{
-			"content":           "use " + tokenPlaceholder + " and [[SECRET_AAAAAAAAAAAA]]",
+			"content":           "use " + tokenPlaceholder + " and [[SECRET_AAAAAAAA]]",
 			"reasoning_content": "thought about " + tokenPlaceholder,
 			"tool_calls":        []any{map[string]any{"function": map[string]any{"name": "write", "arguments": arguments}}},
 		}}},
@@ -185,7 +190,7 @@ func TestRestoreResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	message := decoded.Choices[0].Message
-	if message.Content != "use "+token+" and [[SECRET_AAAAAAAAAAAA]]" {
+	if message.Content != "use "+token+" and [[SECRET_AAAAAAAA]]" {
 		t.Fatalf("content = %q", message.Content)
 	}
 	if !strings.Contains(message.ReasoningContent, tokenPlaceholder) {
@@ -258,5 +263,98 @@ func TestFailureBodies(t *testing.T) {
 	}
 	if NewFailure("claude", ErrMalformedJSON).Status != 400 || NewFailure("openai", ErrInternal).Status != 500 {
 		t.Fatal("unexpected status")
+	}
+}
+
+func TestPlaceholderPattern(t *testing.T) {
+	short, long := placeholderIDs(testKey, "caller", "value")
+	if len(short) != 19 || len(long) != PlaceholderMaxLen || !strings.HasPrefix(long, short[:len(short)-2]) {
+		t.Fatalf("short %q, long %q", short, long)
+	}
+	for _, text := range []string{short, long} {
+		if PlaceholderPattern.FindString("x"+text+"y") != text {
+			t.Fatalf("pattern misses %q", text)
+		}
+	}
+	if PlaceholderPattern.MatchString("[[SECRET_ABCDEFGHIJ]]") {
+		t.Fatal("pattern must accept only the two lengths")
+	}
+}
+
+// collidingRedactor gives the first two values the same short ID.
+func collidingRedactor(t *testing.T, first, second string) *Redactor {
+	redactor := newTestRedactor(t)
+	redactor.ids = func(scope, value string) (string, string) {
+		short, long := placeholderIDs(testKey, scope, value)
+		if value == first || value == second {
+			short = wrapID("COLLIDE2")
+		}
+		return short, long
+	}
+	return redactor
+}
+
+func TestShortIDCollision(t *testing.T) {
+	first, second, other := fake.GitHubToken(30), fake.GitHubToken(31), fake.GitHubToken(32)
+	for _, order := range [][]string{{first, second, other}, {other, second, first}} {
+		redactor := collidingRedactor(t, first, second)
+		body := mustJSON(t, map[string]any{"messages": []any{map[string]any{"role": "user", "content": strings.Join(order, " ")}}})
+		result, err := redactor.RedactRequest("caller", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, firstLong := placeholderIDs(testKey, "caller", first)
+		_, secondLong := placeholderIDs(testKey, "caller", second)
+		text := string(result.Body)
+		if !strings.Contains(text, firstLong) || !strings.Contains(text, secondLong) || !strings.Contains(text, shortPlaceholder("caller", other)) {
+			t.Fatalf("colliding values must use long IDs, others short:\n%s", text)
+		}
+		if strings.Contains(text, wrapID("COLLIDE2")) {
+			t.Fatal("the shared short ID must not be used")
+		}
+		if restored, _, unknown := result.Mapping.RestoreText(wrapID("COLLIDE2")); unknown != 1 || restored != wrapID("COLLIDE2") {
+			t.Fatal("an ambiguous short ID must not restore")
+		}
+		if got, _, _ := result.Mapping.RestoreText(firstLong + secondLong); got != first+second {
+			t.Fatal("long IDs must restore")
+		}
+	}
+}
+
+func TestLongIDCollisionBlocks(t *testing.T) {
+	first, second := fake.GitHubToken(33), fake.GitHubToken(34)
+	redactor := newTestRedactor(t)
+	redactor.ids = func(scope, value string) (string, string) {
+		if value == first || value == second {
+			return wrapID("COLLIDE2"), wrapID(strings.Repeat("A", longIDLen))
+		}
+		return placeholderIDs(testKey, scope, value)
+	}
+	body := mustJSON(t, map[string]any{"messages": []any{map[string]any{"role": "user", "content": first + " " + second}}})
+	if _, err := redactor.RedactRequest("caller", body); !errors.Is(err, ErrInternal) {
+		t.Fatalf("want ErrInternal, got %v", err)
+	}
+}
+
+func TestPlaceholderInThinkingIsSameValue(t *testing.T) {
+	redactor := newTestRedactor(t)
+	secret := fake.GitHubToken(35)
+	short := shortPlaceholder("caller", secret)
+	_, long := placeholderIDs(testKey, "caller", secret)
+	body := mustJSON(t, map[string]any{"messages": []any{
+		map[string]any{"role": "assistant", "content": []any{
+			map[string]any{"type": "thinking", "thinking": "I will use " + short, "signature": "sig"},
+			map[string]any{"type": "text", "text": "ran it with " + secret},
+		}},
+	}})
+	result, err := redactor.RedactRequest("caller", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(result.Body), short) != 2 || strings.Contains(string(result.Body), long) {
+		t.Fatalf("the raw value must use the short ID that thinking already holds:\n%s", result.Body)
+	}
+	if got, _, _ := result.Mapping.RestoreText(short + long); got != secret+secret {
+		t.Fatal("both forms must restore")
 	}
 }

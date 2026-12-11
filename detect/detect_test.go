@@ -102,9 +102,9 @@ func TestFilters(t *testing.T) {
 		}
 	})
 	t.Run("skip placeholder", func(t *testing.T) {
-		skip := regexp.MustCompile(`\[\[SECRET_[A-Z2-7]{12}\]\]`)
+		skip := regexp.MustCompile(`\[\[SECRET_[A-Z2-7]{8}\]\]`)
 		set := newTestSet(t, Options{Skip: skip, ExtraRules: []Rule{{ID: "anything-upper", Regex: `[A-Z0-9_]{12,}`}}})
-		if found := set.Detect("value [[SECRET_ABCDEFGHIJKL]] here"); len(found) != 0 {
+		if found := set.Detect("value [[SECRET_ABCDEFGH]] here"); len(found) != 0 {
 			t.Fatalf("placeholder detected: %v", found)
 		}
 	})
