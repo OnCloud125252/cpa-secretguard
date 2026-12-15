@@ -1,6 +1,6 @@
 # End-to-end test: CLIProxyAPI with the plugin, in front of a mock model API.
-# run.sh prepares ${E2E_DIR} and starts this file. Use the image digest that
-# home0 runs.
+# run.sh prepares ${E2E_DIR} and starts this file. CLIProxyAPI v8.1.27 is the
+# first version with plugin schema 13.
 services:
   mock:
     image: python:3.13-slim
@@ -9,7 +9,7 @@ services:
       - ./mock_upstream.py:/app/mock_upstream.py:ro
       - ${E2E_DIR}/received:/data
   cpa:
-    image: eceasy/cli-proxy-api@sha256:070b9b60b93edfb691a80b00335fda5822afd08e99cff5c26bdc36640d745f41
+    image: eceasy/cli-proxy-api@sha256:e3f99bc030c78a8300dfa2ec0e408a3c7afd8e4d94ab8c0ee7f0012802089663
     platform: linux/amd64
     command: [./CLIProxyAPI, -config, /CLIProxyAPI/data/config.yaml]
     depends_on: [mock]

@@ -12,7 +12,7 @@ import (
 
 // Version is the plugin version. The library file name must match it:
 // secretguard-v<Version>.so.
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 // Repository is shown in the CLIProxyAPI plugin list.
 const Repository = "https://github.com/OnCloud125252/cpa-secretguard"
@@ -59,7 +59,7 @@ type registration struct {
 
 type capabilities struct {
 	RequestInterceptor bool `json:"request_interceptor"`
-	// The after-auth call gets no body. Every CLIProxyAPI v8.1.18 path calls the
+	// The after-auth call gets no body. Every CLIProxyAPI v8.1.18 to v8.1.27 path calls the
 	// before-auth hook first on the same body, so the body is already redacted,
 	// and sending it again would cost several copies of it. This holds while no
 	// other plugin rewrites requests after credential selection.
@@ -67,6 +67,13 @@ type capabilities struct {
 	RequestLifecyclePlugin          bool `json:"request_lifecycle_plugin"`
 	ResponseInterceptor             bool `json:"response_interceptor"`
 	StreamChunkInterceptor          bool `json:"response_stream_interceptor"`
+	// The restore hooks need the response only. Without these, CLIProxyAPI copies
+	// the whole request twice for each accepted response and sends both copies as
+	// JSON and base64, which is most of the plugin's memory cost. Both need
+	// schema 13 (CLIProxyAPI v8.1.27). An older host rejects this registration and
+	// then runs without the plugin.
+	ResponseInterceptorOmitRequestBodies     bool `json:"response_interceptor_omit_request_bodies"`
+	StreamChunkOmitRequestBodiesOnHeaderInit bool `json:"stream_chunk_omit_request_bodies_on_header_init"`
 }
 
 // Handle answers one RPC call. It returns the envelope and whether the call
@@ -161,11 +168,13 @@ func (p *Plugin) registration() registration {
 			},
 		},
 		Capabilities: capabilities{
-			RequestInterceptor:              true,
-			RequestInterceptorOmitBodyAfter: true,
-			RequestLifecyclePlugin:          true,
-			ResponseInterceptor:             true,
-			StreamChunkInterceptor:          true,
+			RequestInterceptor:                       true,
+			RequestInterceptorOmitBodyAfter:          true,
+			RequestLifecyclePlugin:                   true,
+			ResponseInterceptor:                      true,
+			StreamChunkInterceptor:                   true,
+			ResponseInterceptorOmitRequestBodies:     true,
+			StreamChunkOmitRequestBodiesOnHeaderInit: true,
 		},
 	}
 }

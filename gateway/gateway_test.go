@@ -65,6 +65,12 @@ func TestRegistration(t *testing.T) {
 			t.Fatalf("metadata %s is empty", field)
 		}
 	}
+	if !reply.Capabilities.RequestInterceptorOmitBodyAfter || !reply.Capabilities.ResponseInterceptorOmitRequestBodies || !reply.Capabilities.StreamChunkOmitRequestBodiesOnHeaderInit {
+		t.Fatalf("the plugin must not receive request bodies it does not read: %+v", reply.Capabilities)
+	}
+	if reply.SchemaVersion < 13 {
+		t.Fatalf("the omit flags need schema 13, got %d", reply.SchemaVersion)
+	}
 	if reply.SchemaVersion != pluginabi.SchemaVersion {
 		t.Fatalf("schema = %d", reply.SchemaVersion)
 	}

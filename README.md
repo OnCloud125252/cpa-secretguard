@@ -19,13 +19,13 @@ Your client gets the real values back in answers and tool calls, so the commands
 - **Restored answers.** The plugin puts the real values back in JSON responses and in streamed chunks, also when a placeholder is split across 2 chunks. Tool call arguments stay valid JSON.
 - **Fail closed.** When the plugin cannot check a JSON request, it stops the request and does not send it. The client gets an error in its own API format. See [Blocked requests](#blocked-requests).
 - **Short-lived secrets.** The plugin keeps the secrets of a request in memory only until that request completes. Its scan cache keeps offsets, not values.
-- **End-to-end tested.** 22 checks run the plugin in CLIProxyAPI v8.1.18 with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming.
+- **End-to-end tested.** 22 checks run the plugin in CLIProxyAPI v8.1.27 with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming.
 
 ## Installation
 
 You need:
 
-- CLIProxyAPI v8 in Docker. The plugin uses the plugin SDK of CLIProxyAPI v8.1.18.
+- CLIProxyAPI v8.1.27 or later in Docker. The plugin uses plugin schema 13 of the CLIProxyAPI v8.1.27 SDK. An older CLIProxyAPI rejects the plugin and sends requests without it.
 - Docker on the machine that builds the plugin.
 
 There are no prebuilt releases yet.
@@ -39,7 +39,7 @@ Run these steps in the directory that holds your CLIProxyAPI `docker-compose.yml
    docker build --platform linux/amd64 --output plugins/linux/amd64 cpa-secretguard
    ```
 
-   The build writes `plugins/linux/amd64/secretguard-v0.1.0.so` and a `SHA256SUMS` file.
+   The build writes `plugins/linux/amd64/secretguard-v0.2.0.so` and a `SHA256SUMS` file.
 
 2. Make the placeholder key: 32 random bytes as hex.
    Keep this key private.
@@ -82,7 +82,7 @@ Run these steps in the directory that holds your CLIProxyAPI `docker-compose.yml
    The output must be this line:
 
    ```text
-   plugin registered plugin_id=secretguard plugin_name=secretguard version=0.1.0
+   plugin registered plugin_id=secretguard plugin_name=secretguard version=0.2.0
    ```
 
    If the line is not there, CLIProxyAPI sends requests without the plugin.
@@ -105,7 +105,7 @@ For CLIProxyAPI on macOS without Docker, install Go 1.26.10 or later, then build
 mkdir -p "plugins/darwin/$(go env GOARCH)"
 cd cpa-secretguard
 CGO_ENABLED=1 go build -trimpath -buildmode=c-shared \
-  -o "../plugins/darwin/$(go env GOARCH)/secretguard-v0.1.0.dylib" ./cmd/secretguard
+  -o "../plugins/darwin/$(go env GOARCH)/secretguard-v0.2.0.dylib" ./cmd/secretguard
 ```
 
 The file name must be `secretguard-v<version>` with the library extension of the platform.
@@ -224,7 +224,7 @@ This is the message when the key file is missing:
 - **Reasoning text keeps placeholders.** The plugin does not restore reasoning text in answers. Your client sees placeholders there, and the real values never go back into signed fields.
 - **The model cannot use the value.** The model sees only the placeholder. For example, it cannot decode a JWT or check the strength of a password.
 - **JSON bodies only.** Other bodies, such as multipart audio uploads for transcription, pass unchanged.
-- **Other request plugins.** The plugin scans the request body before credential selection only. In CLIProxyAPI v8.1.18, the body after credential selection is the same body. This is safe only if no other plugin changes the request body after credential selection.
+- **Other request plugins.** The plugin scans the request body before credential selection only. In CLIProxyAPI v8.1.18 to v8.1.27, the body after credential selection is the same body. This is safe only if no other plugin changes the request body after credential selection.
 - **Memory use.** A scan holds about 3 copies of the request body. Set `max_body_bytes` below one third of the memory that is free for CLIProxyAPI.
 
 ## Contributing
