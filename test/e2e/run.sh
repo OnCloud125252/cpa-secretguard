@@ -17,6 +17,8 @@ compose=(docker compose -f "$here/compose.yaml" -p secretguard-e2e)
 cleanup() {
   "${compose[@]}" logs cpa > "$E2E_DIR/cpa.log" 2>&1 || true
   "${compose[@]}" down -v > /dev/null 2>&1 || true
+  # Keep the log only: the rest holds test keys and recorded requests.
+  trash "$E2E_DIR/data" "$E2E_DIR/received" "$E2E_DIR/secrets" "$E2E_DIR/plugins" 2> /dev/null || true
   echo "logs: $E2E_DIR/cpa.log"
 }
 trap cleanup EXIT
