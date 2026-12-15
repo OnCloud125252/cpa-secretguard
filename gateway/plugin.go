@@ -156,7 +156,7 @@ func (p *Plugin) registration() registration {
 			// CLIProxyAPI rejects a registration without a repository.
 			GitHubRepository: Repository,
 			ConfigFields: []pluginapi.ConfigField{
-				{Name: "key_file", Type: pluginapi.ConfigFieldTypeString, Description: "File with the placeholder key: 64 or more hex characters. Requests are blocked while it cannot be read."},
+				{Name: "key_file", Type: pluginapi.ConfigFieldTypeString, Description: "File with the placeholder key: 64 or more hex characters. When it is not set, the plugin makes its own key in <plugins dir>/data/secretguard/key. Requests are blocked while the key cannot be read."},
 				{Name: "max_body_bytes", Type: pluginapi.ConfigFieldTypeInteger, Description: "Largest request body to scan. Larger requests are blocked. Default 1 GiB."},
 				{Name: "min_length", Type: pluginapi.ConfigFieldTypeInteger, Description: "Shortest secret to replace. Default 8."},
 				{Name: "allow", Type: pluginapi.ConfigFieldTypeArray, Description: "Regular expressions for values that are never replaced."},

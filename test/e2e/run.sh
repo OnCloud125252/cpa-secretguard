@@ -53,4 +53,17 @@ trash "$E2E_DIR/secrets/key"
 wait_ready
 python3 "$here/check.py" broken-key || status=1
 
+# Without key_file, as after a plugin store install, the plugin makes its own key
+# in the plugin data directory and keeps it across restarts.
+echo "--- restart without key_file"
+"${compose[@]}" stop cpa > /dev/null
+sed -i.bak '/key_file:/d' "$E2E_DIR/data/config.yaml"
+"${compose[@]}" start cpa > /dev/null
+wait_ready
+python3 "$here/check.py" own-key || status=1
+echo "--- restart with the same own key"
+"${compose[@]}" restart cpa > /dev/null
+wait_ready
+python3 "$here/check.py" own-key-again || status=1
+
 exit "$status"

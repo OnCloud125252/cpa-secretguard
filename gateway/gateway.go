@@ -27,6 +27,8 @@ import (
 type Config struct {
 	// KeyFile holds the placeholder key as hex, 64 characters or more. Mount it
 	// as a file. An environment variable would show in /proc and child processes.
+	// Without it, the plugin makes its own key under the CLIProxyAPI plugin
+	// directory, see loadKey.
 	KeyFile string `yaml:"key_file"`
 	// MaxBodyBytes defaults to redact.DefaultMaxBodyBytes.
 	MaxBodyBytes int `yaml:"max_body_bytes"`
@@ -100,7 +102,7 @@ func build(raw []byte) (*redact.Redactor, time.Duration, error) {
 	if err := yaml.Unmarshal(raw, &config); err != nil {
 		return nil, 0, fmt.Errorf("configuration is not valid YAML: %w", err)
 	}
-	key, err := readKey(config.KeyFile)
+	key, err := loadKey(config.KeyFile)
 	if err != nil {
 		return nil, 0, err
 	}

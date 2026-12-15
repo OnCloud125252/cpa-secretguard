@@ -19,46 +19,48 @@ Your client gets the real values back in answers and tool calls, so the commands
 - **Restored answers.** The plugin puts the real values back in JSON responses and in streamed chunks, also when a placeholder is split across 2 chunks. Tool call arguments stay valid JSON.
 - **Fail closed.** When the plugin cannot check a JSON request, it stops the request and does not send it. The client gets an error in its own API format. See [Blocked requests](#blocked-requests).
 - **Short-lived secrets.** The plugin keeps the secrets of a request in memory only until that request completes. Its scan cache keeps offsets, not values.
-- **End-to-end tested.** 22 checks run the plugin in CLIProxyAPI v8.1.27 with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming.
+- **End-to-end tested.** 41 checks run the plugin in CLIProxyAPI v8.1.27 with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, a missing key file, and the key that the plugin makes itself.
+- **Ready for the plugin store.** Each release has the zip file and checksums that the CLIProxyAPI plugin store installs, with build provenance.
 
 ## Installation
 
-You need:
+You need CLIProxyAPI v8.1.27 or later on linux/amd64, for example the CLIProxyAPI Docker image.
+The plugin uses plugin schema 13, and an older CLIProxyAPI rejects it and sends requests without it.
 
-- CLIProxyAPI v8.1.27 or later in Docker. The plugin uses plugin schema 13 of the CLIProxyAPI v8.1.27 SDK. An older CLIProxyAPI rejects the plugin and sends requests without it.
-- Docker on the machine that builds the plugin.
+The plugin directory of CLIProxyAPI must be on storage that persists, for example a Docker volume.
+The plugin keeps its placeholder key there.
+See [The placeholder key](#the-placeholder-key).
 
-There are no prebuilt releases yet.
+### From a release
+
 Run these steps in the directory that holds your CLIProxyAPI `docker-compose.yml`.
+The `plugins` directory there is the plugin directory of CLIProxyAPI.
 
-1. Build the plugin into the plugin directory of CLIProxyAPI.
-   The build runs the unit tests first.
-
-   ```sh
-   git clone https://github.com/OnCloud125252/cpa-secretguard.git
-   docker build --platform linux/amd64 --output plugins/linux/amd64 cpa-secretguard
-   ```
-
-   The build writes `plugins/linux/amd64/secretguard-v0.2.0.so` and a `SHA256SUMS` file.
-
-2. Make the placeholder key: 32 random bytes as hex.
-   Keep this key private.
-   Do not change it later: a new key changes every placeholder, and the prompt cache of the model API misses once.
+1. Download the plugin and check its checksum.
 
    ```sh
-   mkdir -p secrets/secretguard
-   openssl rand -hex 32 > secrets/secretguard/key
-   chmod 600 secrets/secretguard/key
+   latest=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/OnCloud125252/cpa-secretguard/releases/latest)
+   version=${latest##*/v}
+   base=https://github.com/OnCloud125252/cpa-secretguard/releases/download/v$version
+   curl -fsSLO "$base/secretguard_${version}_linux_amd64.zip"
+   curl -fsSLO "$base/checksums.txt"
+   sha256sum -c --ignore-missing checksums.txt
    ```
 
-3. Add this line to the `volumes` list of the `cli-proxy-api` service in `docker-compose.yml`.
-   The plugin reads the key from a file, because an environment variable shows in `/proc` and in child processes.
+   The last command must print `secretguard_<version>_linux_amd64.zip: OK`.
 
-   ```yaml
-   - ./secrets/secretguard:/run/secrets/secretguard:ro
+2. Put the plugin in the plugin directory.
+   The file name must be `secretguard-v<version>.so`, because CLIProxyAPI reads the plugin version from the file name.
+
+   ```sh
+   mkdir -p plugins/linux/amd64
+   unzip -p "secretguard_${version}_linux_amd64.zip" secretguard.so > "plugins/linux/amd64/secretguard-v$version.so"
    ```
 
-4. Turn on the plugin in the CLIProxyAPI `config.yaml`.
+   Remove older `secretguard-v*.so` files from the directory.
+   When there are several, CLIProxyAPI loads the highest version.
+
+3. Turn on the plugin in the CLIProxyAPI `config.yaml`.
    `enabled` and `priority` are CLIProxyAPI plugin settings.
 
    ```yaml
@@ -69,47 +71,107 @@ Run these steps in the directory that holds your CLIProxyAPI `docker-compose.yml
        secretguard:
          enabled: true
          priority: 100
-         key_file: /run/secrets/secretguard/key
    ```
 
-5. Start CLIProxyAPI again and check that the plugin is registered.
+4. Start CLIProxyAPI again, and check that the plugin is registered.
 
    ```sh
    docker compose up -d
    docker compose logs cli-proxy-api | grep -o "plugin registered plugin_id=secretguard.*version=[0-9.]*"
    ```
 
-   The output must be this line:
+   The output must be this line, with the version that you installed:
 
    ```text
-   plugin registered plugin_id=secretguard plugin_name=secretguard version=0.2.0
+   plugin registered plugin_id=secretguard plugin_name=secretguard version=<version>
    ```
 
    If the line is not there, CLIProxyAPI sends requests without the plugin.
    See [Limitations](#limitations).
 
-### Other platforms
+5. Send one request through CLIProxyAPI, as in [Usage](#usage).
+   The plugin makes its key at the first start, at `plugins/data/secretguard/key`.
+
+### From the plugin store
+
+The plugin is not in the CLIProxyAPI plugin store yet.
+The release files have the format of the store, so the store can install the latest release when the plugin is listed.
+The store turns on the plugin, and the plugin makes its own key, so no more setup is necessary.
+After a store install, do step 4 above to check that the plugin is registered.
+
+### From source
+
+The build needs Docker.
+It runs the unit tests first.
+
+```sh
+git clone https://github.com/OnCloud125252/cpa-secretguard.git
+docker build --platform linux/amd64 --target dist --output plugins/linux/amd64 cpa-secretguard
+```
+
+The build writes `plugins/linux/amd64/secretguard-v<version>.so` and a `SHA256SUMS` file.
+Then do steps 3 to 5 of [From a release](#from-a-release).
 
 The end-to-end test uses only linux/amd64.
-These builds complete, but they are not tested in CLIProxyAPI.
+These builds complete, but they are not tested in CLIProxyAPI:
 
-For Linux arm64, change the platform and the output directory:
+- Linux arm64: `docker build --platform linux/arm64 --target dist --output plugins/linux/arm64 cpa-secretguard`
+- macOS, with Go 1.26.10 or later:
 
-```sh
-docker build --platform linux/arm64 --output plugins/linux/arm64 cpa-secretguard
-```
+  ```sh
+  version=$(sed -n 's/^const Version = "\(.*\)"$/\1/p' cpa-secretguard/gateway/plugin.go)
+  mkdir -p "plugins/darwin/$(go env GOARCH)"
+  cd cpa-secretguard
+  CGO_ENABLED=1 go build -trimpath -buildmode=c-shared \
+    -o "../plugins/darwin/$(go env GOARCH)/secretguard-v$version.dylib" ./cmd/secretguard
+  ```
 
-For CLIProxyAPI on macOS without Docker, install Go 1.26.10 or later, then build the library with Go:
+### The placeholder key
 
-```sh
-mkdir -p "plugins/darwin/$(go env GOARCH)"
-cd cpa-secretguard
-CGO_ENABLED=1 go build -trimpath -buildmode=c-shared \
-  -o "../plugins/darwin/$(go env GOARCH)/secretguard-v0.2.0.dylib" ./cmd/secretguard
-```
+The plugin makes each placeholder from a secret key, so that the model API cannot guess which value a placeholder stands for.
+Keep the key private.
+A person with the key can test a guessed value against a placeholder.
 
-The file name must be `secretguard-v<version>` with the library extension of the platform.
-CLIProxyAPI reads the plugin ID and the version from the file name.
+By default, the plugin makes its own key:
+
+- At the first start, it writes 32 random bytes as hex to `<plugins.dir>/data/secretguard/key`, with mode 0600 in a directory with mode 0700.
+- `<plugins.dir>` is `plugins.dir` from the CLIProxyAPI `config.yaml`. A relative directory is relative to the working directory of CLIProxyAPI.
+- At each later start, it reads the same file. It never replaces a file that is there.
+
+If the key is lost, the plugin makes a new one.
+No secret is exposed, but every placeholder changes, and the prompt cache of the model API misses once.
+
+Use your own key file instead when one of these is true:
+
+- You keep secrets in a secret store, such as Infisical, Vault, or Kubernetes secrets.
+- Several CLIProxyAPI instances must make the same placeholders.
+- The plugin directory is not on storage that persists.
+
+To use your own key:
+
+1. Make the key: 32 random bytes as hex.
+
+   ```sh
+   mkdir -p secrets/secretguard
+   openssl rand -hex 32 > secrets/secretguard/key
+   chmod 600 secrets/secretguard/key
+   ```
+
+2. Add this line to the `volumes` list of the `cli-proxy-api` service in `docker-compose.yml`.
+   Use a file, not an environment variable: the plugin runs inside the CLIProxyAPI process, and an environment variable shows in `/proc` and in child processes.
+
+   ```yaml
+   - ./secrets/secretguard:/run/secrets/secretguard:ro
+   ```
+
+3. Set `key_file` under `plugins.configs.secretguard` in `config.yaml`, and start CLIProxyAPI again.
+
+   ```yaml
+   key_file: /run/secrets/secretguard/key
+   ```
+
+When the plugin cannot read its key, or cannot make one, it blocks every request.
+See [Blocked requests](#blocked-requests).
 
 ## Usage
 
@@ -149,11 +211,11 @@ By default, values shorter than 8 characters are not replaced, because a short v
 ## Configuration
 
 Put these keys under `plugins.configs.secretguard` in the CLIProxyAPI `config.yaml`.
-Only `key_file` is required.
+All keys are optional.
 
 | Key | Default | Description |
 |---|---|---|
-| `key_file` | none | File with the placeholder key: 64 or more hex characters. |
+| `key_file` | none | File with the placeholder key: 64 or more hex characters. Without it, the plugin makes its own key. See [The placeholder key](#the-placeholder-key). |
 | `max_body_bytes` | 1 GiB | Largest request body to scan, in bytes. The plugin blocks larger requests. |
 | `min_length` | 8 | Shortest secret to replace, in characters. |
 | `allow` | none | List of regular expressions. Values that fully match one are never replaced. |
@@ -171,7 +233,6 @@ This example allows test keys, turns off one gitleaks rule, and adds a rule for 
 ```yaml
 secretguard:
   enabled: true
-  key_file: /run/secrets/secretguard.key
   allow:
     - "sk-test-[A-Za-z0-9]+"
   disabled_rules:
@@ -206,18 +267,18 @@ It stops the request with one of these errors:
 |---|---|---|
 | `secretguard_malformed_json` | 400 | The request body is not valid JSON. |
 | `secretguard_body_too_large` | 413 | The request body is larger than `max_body_bytes`. |
-| `secretguard_internal` | 500 | The configuration is broken, for example the key file is missing, or the plugin had an internal error. |
+| `secretguard_internal` | 500 | The configuration is broken, for example the plugin cannot read or make its key, or the plugin had an internal error. |
 
 The error body uses the API format of the client: OpenAI, Claude, or Gemini.
 In the OpenAI format, `error.code` holds the code.
 In every format, the message says why the plugin blocked the request.
-This is the message when the key file is missing:
+This is the message when `key_file` names a file that is not there:
 
 > secretguard blocked this request: internal error: secretguard is not configured: cannot read key_file /run/secrets/secretguard/key: no such file or directory
 
 ## Limitations
 
-- **No protection when the plugin is not loaded.** If `plugins.enabled` is false, or the file is in the wrong directory, CLIProxyAPI sends requests without the plugin. Check the `plugin registered` log line after each change.
+- **No protection when the plugin is not loaded.** If `plugins.enabled` is false, the file is in the wrong directory, or CLIProxyAPI is older than v8.1.27, CLIProxyAPI sends requests without the plugin. Check the `plugin registered` log line after each change, also after a CLIProxyAPI update.
 - **Pattern-based detection.** A secret that no rule matches goes to the model API unchanged. Add `extra_rules` for your own formats.
 - **Signed fields stay unchanged.** Thinking text, signatures, and encrypted reasoning go to the model API as they are, because the provider checks their signatures. A secret in these fields usually comes from history that was sent before you installed the plugin. Start a new session to remove it.
 - **Base64 data is not scanned.** Images and other base64 data go to the model API as they are.

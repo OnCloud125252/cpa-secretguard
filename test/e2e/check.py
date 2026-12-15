@@ -151,6 +151,21 @@ def test_blocked(expect_message):
         check("blocked: Claude error format", False)
 
 
+def test_own_key(again):
+    key = os.path.join(os.environ["E2E_DIR"], "plugins", "data", "secretguard", "key")
+    first = os.path.join(os.environ["E2E_DIR"], "own-key-first.json")
+    check("own key: the plugin made a key file", os.path.isfile(key))
+    if os.path.isfile(key):
+        check("own key: the key file has mode 0600", oct(os.stat(key).st_mode & 0o777) == "0o600")
+    test_openai()
+    upstream = received()
+    if not again:
+        with open(first, "wb") as out:
+            out.write(upstream[0])
+    else:
+        check("own key: placeholders stay the same after a restart", open(first, "rb").read() == upstream[0])
+
+
 if __name__ == "__main__":
     mode = sys.argv[1]
     if mode == "normal":
@@ -160,4 +175,6 @@ if __name__ == "__main__":
         test_responses()
     elif mode == "broken-key":
         test_blocked("secretguard is not configured")
+    elif mode in ("own-key", "own-key-again"):
+        test_own_key(again=mode == "own-key-again")
     sys.exit(1 if failures else 0)

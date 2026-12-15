@@ -77,6 +77,8 @@ func TestRegistration(t *testing.T) {
 }
 
 func TestBlocksUntilConfigured(t *testing.T) {
+	// No CLIProxyAPI config, so the plugin cannot make its own key either.
+	fakeHost(t, t.TempDir(), "-config", "missing.yaml")
 	for name, config := range map[string]string{
 		"no config":    "",
 		"no key file":  "min_length: 8",
