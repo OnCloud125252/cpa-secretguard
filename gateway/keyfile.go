@@ -106,15 +106,19 @@ func hostConfigPath(args []string, workDir string) string {
 // is written to a temporary file first and then linked into place, so a reader
 // never sees a half-written key and two writers cannot both win.
 func loadOrCreateKey(path string) ([]byte, error) {
-	if key, err := readKey(path); err == nil {
+	key, err := readKey(path)
+	if err == nil {
 		return key, nil
-	} else if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
+	}
+	// Only a missing file is made here. Decide on the error of this read, not on
+	// a later check: another caller can make the file in between.
+	if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, errors.Unwrap(err)
 	}
-	key := make([]byte, 32)
+	key = make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		return nil, err
 	}
