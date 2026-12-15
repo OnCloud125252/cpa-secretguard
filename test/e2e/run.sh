@@ -5,7 +5,12 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-plugin=$(ls "$root"/dist/secretguard-v*.so)
+version=$(sed -n 's/^const Version = "\(.*\)"$/\1/p' "$root/gateway/plugin.go")
+plugin="$root/dist/secretguard-v$version.so"
+if [ ! -f "$plugin" ]; then
+  echo "$plugin is missing. Build first: docker build --platform linux/amd64 --output dist ." >&2
+  exit 1
+fi
 
 E2E_DIR=$(mktemp -d)
 export E2E_DIR
@@ -18,7 +23,7 @@ cleanup() {
   "${compose[@]}" logs cpa > "$E2E_DIR/cpa.log" 2>&1 || true
   "${compose[@]}" down -v > /dev/null 2>&1 || true
   # Keep the log only: the rest holds test keys and recorded requests.
-  trash "$E2E_DIR/data" "$E2E_DIR/received" "$E2E_DIR/secrets" "$E2E_DIR/plugins" 2> /dev/null || true
+  trash "$E2E_DIR/data" "$E2E_DIR/received" "$E2E_DIR/secrets" "$E2E_DIR/plugins" "$E2E_DIR/own-key-first.json" 2> /dev/null || true
   echo "logs: $E2E_DIR/cpa.log"
 }
 trap cleanup EXIT
