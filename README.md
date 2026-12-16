@@ -142,6 +142,7 @@ CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=12.0 go build -trimpath -buildmode=c-shar
 ```
 
 On Windows, run the same `go build` in Git Bash, without `MACOSX_DEPLOYMENT_TARGET`, with the output `../plugins/windows/<arch>/secretguard-v<version>.dll`.
+On Windows arm64, set `CC` to `aarch64-w64-mingw32-clang.exe` from [llvm-mingw](https://github.com/mstorsjo/llvm-mingw), because a MinGW GCC makes x86-64 code only.
 The build also writes a `.h` file next to the library, which CLIProxyAPI does not use.
 
 ### The placeholder key
