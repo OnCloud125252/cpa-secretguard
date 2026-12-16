@@ -26,17 +26,20 @@ const (
 	shownShare = 8
 )
 
-// Finding is one secret of one request.
+// Finding is one secret of one request. ExposedIn lists the opaque fields
+// that held it and went upstream unchanged.
 type Finding struct {
 	ID          string
 	Placeholder string
 	Rule        string
 	Value       string
-	Exposed     bool
+	ExposedIn   []string
 }
 
 // Item is one secret in the list. ID is the long placeholder, which names the
 // value of one caller. Placeholder is the one that went upstream last.
+// ExposedIn lists every opaque field, such as thinking, that held the value
+// and went upstream unchanged.
 type Item struct {
 	ID          string     `json:"id"`
 	Placeholder string     `json:"placeholder"`
@@ -49,6 +52,7 @@ type Item struct {
 	LastSeen    time.Time  `json:"last_seen"`
 	Exposed     bool       `json:"exposed"`
 	ExposedAt   *time.Time `json:"exposed_at"`
+	ExposedIn   []string   `json:"exposed_in"`
 }
 
 // Summary counts the list without its items.
@@ -101,17 +105,23 @@ func (s *Store) Record(findings []Finding) {
 				s.evict()
 			}
 			head, tail, length := Mask(found.Value, found.Rule)
-			item = &Item{ID: found.ID, Rule: found.Rule, Head: head, Tail: tail, Length: length, FirstSeen: now}
+			item = &Item{ID: found.ID, Rule: found.Rule, Head: head, Tail: tail, Length: length, FirstSeen: now, ExposedIn: []string{}}
 			s.items[found.ID] = item
 		}
 		item.Placeholder = found.Placeholder
 		item.Rule = found.Rule
 		item.Requests++
 		item.LastSeen = now
-		if found.Exposed && !item.Exposed {
+		if len(found.ExposedIn) > 0 && !item.Exposed {
 			exposedAt := now
 			item.Exposed, item.ExposedAt = true, &exposedAt
 		}
+		for _, field := range found.ExposedIn {
+			if !slices.Contains(item.ExposedIn, field) {
+				item.ExposedIn = append(item.ExposedIn, field)
+			}
+		}
+		slices.Sort(item.ExposedIn)
 	}
 }
 
@@ -123,7 +133,9 @@ func (s *Store) Items() []Item {
 	s.expire(s.now())
 	items := make([]Item, 0, len(s.items))
 	for _, item := range s.items {
-		items = append(items, *item)
+		copied := *item
+		copied.ExposedIn = slices.Clone(item.ExposedIn)
+		items = append(items, copied)
 	}
 	slices.SortFunc(items, func(left, right Item) int {
 		if left.Exposed != right.Exposed {

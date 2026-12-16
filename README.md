@@ -21,7 +21,7 @@ Your client gets the real values back in answers and tool calls, so the commands
 - **Short-lived secrets.** The plugin keeps the secrets of a request in memory only until that request completes. Its scan cache keeps offsets, not values. The optional list of [recent secrets](#recent-secrets) keeps only the first and last characters of each value.
 - **Status page.** A page in the CLIProxyAPI management center shows what the plugin replaced, blocked, and restored, with trends for the last 24 hours. It also shows what happened to open requests when CLIProxyAPI stopped, and it edits and tests the settings. See [Status page](#status-page).
 - **Recent secrets.** When you turn it on, the status page lists the secrets of the last hour with their first and last characters, so you can check a detection, find the value behind a placeholder, and see which secrets went to the model API unchanged. See [Recent secrets](#recent-secrets).
-- **End-to-end tested on 6 platforms.** On Linux, macOS, and Windows, each on amd64 and arm64, 76 checks run the release build of the plugin in the CLIProxyAPI v8.1.27 release with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, a missing key file, the key that the plugin makes itself, the status page, the list of recent secrets, a settings change, and a kill of CLIProxyAPI.
+- **End-to-end tested on 6 platforms.** On Linux, macOS, and Windows, each on amd64 and arm64, 77 checks run the release build of the plugin in the CLIProxyAPI v8.1.27 release with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, a missing key file, the key that the plugin makes itself, the status page, the list of recent secrets, a settings change, and a kill of CLIProxyAPI.
 - **Ready for the plugin store.** Each release has the zip files and checksums that the CLIProxyAPI plugin store installs, for all 6 platforms, with build provenance.
 
 ## Installation
@@ -270,7 +270,7 @@ Use the list to:
 - Check that the plugin replaced a secret that you sent: you can see its first and last characters.
 - Find the value behind a placeholder: paste `[[SECRET_<ID>]]` from an answer or from reasoning text in the search box.
 - Find a false detection, such as a commit hash that a rule took for a key: **Turn off rule** opens the Settings tab with that rule turned off, and you save the change there.
-- Find the secrets that went to the model API unchanged in a signed field, such as thinking text: the page marks them **Sent unchanged** and tells you to rotate them.
+- Find the secrets that went to the model API unchanged in a signed field, such as thinking text: the page marks them **Sent unchanged** and tells you to rotate them. Point at the mark, or move the keyboard focus to it, to see which fields held the secret, why the plugin cannot change those fields, and how the secret got there.
 
 Each row holds the rule, the placeholder, the first and last characters, the length, the number of requests that held the value, and when the plugin saw it first and last.
 The plugin keeps one row per value and client key: each client key gets its own placeholders.

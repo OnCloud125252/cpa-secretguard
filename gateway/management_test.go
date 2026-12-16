@@ -340,7 +340,7 @@ func TestRecentSecrets(t *testing.T) {
 		}
 	}
 	top := list.Items[0]
-	if !top.Exposed || top.Rule != "github-pat" || top.Head != exposed[:4] || top.Tail != exposed[36:] || top.Length != 40 || top.Requests != 2 {
+	if !top.Exposed || strings.Join(top.ExposedIn, ",") != "thinking" || top.Rule != "github-pat" || top.Head != exposed[:4] || top.Tail != exposed[36:] || top.Length != 40 || top.Requests != 2 {
 		t.Fatalf("exposed item = %+v", top)
 	}
 	if !strings.HasPrefix(top.ID, "[[SECRET_") || !strings.HasPrefix(top.ID, strings.TrimSuffix(top.Placeholder, "]]")) {

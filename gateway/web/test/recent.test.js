@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { filterItems, maskedValue, searchQuery } from '../js/recent-model.js';
+import { exposure, filterItems, maskedValue, searchQuery } from '../js/recent-model.js';
 
 const items = [
   { id: '[[SECRET_ABCD2345EFGH6723IJKLMNOP]]', rule: 'github-pat', head: 'ghp_', tail: 'x9Q2', length: 40 },
@@ -41,5 +41,22 @@ describe('maskedValue', () => {
     assert.deepEqual(maskedValue(items[0]), { shown: true, text: 'ghp_…x9Q2' });
     assert.deepEqual(maskedValue(items[2]), { shown: false, text: 'Private key' });
     assert.deepEqual(maskedValue({ rule: 'jwt', head: '', tail: '', length: 7 }), { shown: false, text: 'Too short to show' });
+  });
+});
+
+describe('exposure', () => {
+  it('names the fields and why they cannot change', () => {
+    const result = exposure({ exposed_in: ['reasoning_content', 'thinking', 'reasoning'] });
+    assert.equal(result.where, 'In reasoning text and thinking text of an earlier answer');
+    assert.deepEqual(result.fields.map((field) => [field.label, field.names]), [
+      ['reasoning text', ['reasoning_content', 'reasoning']],
+      ['thinking text', ['thinking']],
+    ]);
+    assert.match(result.fields[1].why, /signs/);
+  });
+
+  it('handles an unknown field and an old answer without fields', () => {
+    assert.equal(exposure({ exposed_in: ['custom'] }).fields[0].label, 'the custom field');
+    assert.equal(exposure({}).where, 'In a signed field of an earlier answer');
   });
 });

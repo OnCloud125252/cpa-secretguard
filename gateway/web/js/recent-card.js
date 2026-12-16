@@ -1,6 +1,7 @@
 import { alert, badge, cardHeader, element, replaceContent } from './dom.js';
 import { formatDuration, formatNumber, formatTime } from './format.js';
-import { filterItems, maskedValue, searchQuery } from './recent-model.js';
+import { exposure, filterItems, maskedValue, searchQuery } from './recent-model.js';
+import { withTooltip } from './tooltip.js';
 
 const COLUMNS = 6;
 
@@ -299,16 +300,42 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule }) {
 
 function stateCell(item) {
   if (!item.exposed) return badge('success', 'Replaced');
-  return element(
-    'div',
-    { class: 'recent__state' },
-    element(
-      'span',
-      { title: 'A signed field, such as thinking text, held this secret. The provider checks the signature, so the plugin cannot change the field.' },
-      badge('error', 'Sent unchanged'),
-    ),
-    element('span', { class: 'recent__advice' }, `Rotate this secret. Since ${formatTime(item.exposed_at)}.`),
+  const explained = exposure(item);
+  const trigger = withTooltip(
+    element('button', { class: 'recent__why', type: 'button' }, badge('error', 'Sent unchanged'), element('span', { class: 'recent__why-mark', 'aria-hidden': 'true' }, '?')),
+    () => exposureDetails(item, explained),
   );
+  return element('div', { class: 'recent__state' }, trigger, element('span', { class: 'recent__advice' }, `${explained.where}. Rotate this secret.`));
+}
+
+function exposureDetails(item, explained) {
+  return [
+    element('p', { class: 'tooltip__title' }, 'Why the model API got this secret'),
+    element(
+      'dl',
+      { class: 'tooltip__rows' },
+      element('dt', null, 'Where'),
+      element(
+        'dd',
+        null,
+        explained.fields.length
+          ? explained.fields.map((field, index) => [index ? ', ' : '', field.label, ' (', field.names.map((name, nameIndex) => [nameIndex ? ', ' : '', element('code', null, name)]), ')'])
+          : 'A signed field',
+        ', which the client sent back as history.',
+      ),
+      element('dt', null, 'Why unchanged'),
+      element('dd', null, explained.fields.length ? explained.fields.map((field) => field.why).join(' ') : 'The provider checks this field, so the plugin cannot change it.'),
+      element('dt', null, 'How it got there'),
+      element(
+        'dd',
+        null,
+        'The model saw the whole value in an earlier turn, before the plugin replaced it: before the plugin was installed, while it was not loaded, or while no rule matched the value.',
+      ),
+      element('dt', null, 'First sent'),
+      element('dd', null, formatTime(item.exposed_at)),
+    ),
+    element('p', { class: 'tooltip__action' }, 'Rotate this secret. Then start a new session, so the client stops sending the old text, and forget this row.'),
+  ];
 }
 
 function emptyRow(text) {

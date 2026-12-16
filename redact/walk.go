@@ -31,15 +31,19 @@ var opaqueKeys = map[string]bool{
 	"previous_response_id": true,
 }
 
-// isReasoningType reports whether an object "type" marks the whole object as
-// reasoning: an Anthropic thinking block, a Responses API reasoning item, or a
-// Responses stream event about reasoning text or its summary.
-func isReasoningType(value string) bool {
+// reasoningField returns the field name that an object "type" gives the whole
+// object when it marks it as reasoning: an Anthropic thinking block, a
+// Responses API reasoning item, or a Responses stream event about reasoning
+// text or its summary. It returns "" for other types.
+func reasoningField(value string) string {
 	switch value {
 	case "thinking", "redacted_thinking", "reasoning":
-		return true
+		return value
 	}
-	return strings.HasPrefix(value, "response.reasoning")
+	if strings.HasPrefix(value, "response.reasoning") {
+		return "reasoning"
+	}
+	return ""
 }
 
 // leaf is one JSON string value.
@@ -49,6 +53,9 @@ type leaf struct {
 	// would copy images and other large data. document.text decodes on demand.
 	value  string
 	opaque bool
+	// field names why a leaf is opaque: the opaque key that holds it, such as
+	// thinking or reasoning_content, or the reasoning object around it.
+	field string
 	// binary marks base64 data and data URLs, which never hold text.
 	binary bool
 	path   string // only with parseOptions.paths
@@ -102,7 +109,7 @@ func parseDocumentWith(raw []byte, options parseOptions) (*document, error) {
 		p.objects = map[string]object{}
 	}
 	p.space()
-	if err := p.value(false, false, ""); err != nil {
+	if err := p.value("", false, ""); err != nil {
 		return nil, err
 	}
 	return &document{raw: raw, leaves: p.leaves, objects: p.objects}, nil
@@ -137,12 +144,13 @@ func (p *parser) child(path, segment string) string {
 	return path + "." + segment
 }
 
-// value parses one value. The input is already valid JSON, so the parser does
-// not repeat the syntax checks.
-func (p *parser) value(opaque, binary bool, path string) error {
+// value parses one value. field is the opaque field that holds the value, or
+// empty. The input is already valid JSON, so the parser does not repeat the
+// syntax checks.
+func (p *parser) value(field string, binary bool, path string) error {
 	switch p.raw[p.pos] {
 	case '{':
-		return p.object(opaque, binary, path)
+		return p.object(field, binary, path)
 	case '[':
 		p.pos++
 		for index := 0; ; index++ {
@@ -151,7 +159,7 @@ func (p *parser) value(opaque, binary bool, path string) error {
 				p.pos++
 				return nil
 			}
-			if err := p.value(opaque, binary, p.child(path, strconv.Itoa(index))); err != nil {
+			if err := p.value(field, binary, p.child(path, strconv.Itoa(index))); err != nil {
 				return err
 			}
 			p.space()
@@ -162,11 +170,14 @@ func (p *parser) value(opaque, binary bool, path string) error {
 	case '"':
 		start := p.pos
 		if bytes.HasPrefix(p.raw[start+1:], []byte("data:")) {
-			opaque, binary = true, true
+			binary = true
+			if field == "" {
+				field = "data"
+			}
 		}
-		if opaque {
+		if field != "" {
 			p.skipString()
-			p.leaves = append(p.leaves, leaf{start: start, end: p.pos, opaque: true, binary: binary, path: path})
+			p.leaves = append(p.leaves, leaf{start: start, end: p.pos, opaque: true, field: field, binary: binary, path: path})
 			return nil
 		}
 		value, _, err := p.string()
@@ -187,11 +198,11 @@ func (p *parser) value(opaque, binary bool, path string) error {
 	}
 }
 
-func (p *parser) object(opaque, binary bool, path string) error {
+func (p *parser) object(field string, binary bool, path string) error {
 	open := p.pos
 	p.pos++
 	first := len(p.leaves)
-	reasoning := false
+	reasoning := ""
 	empty := true
 	for {
 		p.space()
@@ -208,17 +219,23 @@ func (p *parser) object(opaque, binary bool, path string) error {
 		p.pos++ // ':'
 		p.space()
 		valueStart := p.pos
-		if err := p.value(opaque || opaqueKeys[key], binary || binaryKeys[key], p.child(path, key)); err != nil {
+		childField := field
+		if childField == "" && opaqueKeys[key] {
+			childField = key
+		}
+		if err := p.value(childField, binary || binaryKeys[key], p.child(path, key)); err != nil {
 			return err
 		}
 		switch key {
 		case "type":
-			if p.raw[valueStart] == '"' && isReasoningType(p.leaves[len(p.leaves)-1].value) {
-				reasoning = true
+			if p.raw[valueStart] == '"' {
+				if found := reasoningField(p.leaves[len(p.leaves)-1].value); found != "" {
+					reasoning = found
+				}
 			}
 		case "thought":
 			if bytes.Equal(p.raw[valueStart:p.pos], []byte("true")) {
-				reasoning = true
+				reasoning = "thought"
 			}
 		}
 		p.space()
@@ -226,9 +243,12 @@ func (p *parser) object(opaque, binary bool, path string) error {
 			p.pos++
 		}
 	}
-	if reasoning {
+	if reasoning != "" {
 		for i := first; i < len(p.leaves); i++ {
 			p.leaves[i].opaque = true
+			if p.leaves[i].field == "" {
+				p.leaves[i].field = reasoning
+			}
 		}
 	}
 	if p.paths {

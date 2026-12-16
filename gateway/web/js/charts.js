@@ -123,6 +123,11 @@ class TrendChart {
       ),
       this.plotHost,
     );
+    // While the pointer is on a chart, the time axis shows only the time under
+    // it, in this label, and the header drops its time.
+    this.cursorTime = element('div', { class: 'trend__cursor-time', 'aria-hidden': 'true' });
+    this.cursorTime.hidden = true;
+    this.hovering = false;
     this.build = build;
     this.describe = describe;
     this.plot = null;
@@ -141,9 +146,43 @@ class TrendChart {
       swatch.style.setProperty('--swatch', colors[swatch.dataset.series]);
     }
     const options = this.build(colors, Math.max(240, this.plotHost.clientWidth));
-    options.hooks = { setLegend: [(plot) => this.showLegend(plot.cursor.idx)] };
+    const timeAxis = options.axes[0];
+    timeAxis.values = (plot, splits) => (this.hovering ? splits.map(() => '') : timeAxisValues(plot, splits));
+    options.hooks = {
+      setLegend: [(plot) => this.showLegend(plot.cursor.idx)],
+      setCursor: [(plot) => this.showCursorTime(plot)],
+    };
+    this.hovering = false;
     this.plot = new uPlot(options, this.data ?? [[]], this.plotHost);
+    // The label sits in the plot's own box, so it lines up with the time axis.
+    this.plot.over.parentElement.append(this.cursorTime);
     if (this.data) this.setData(this.data, this.xRange);
+  }
+
+  hoveredIndex(cursorIndex) {
+    const points = this.data?.[0]?.length ?? 0;
+    // After a range change the cursor can point past the new data.
+    return Number.isInteger(cursorIndex) && cursorIndex >= 0 && cursorIndex < points ? cursorIndex : null;
+  }
+
+  showCursorTime(plot) {
+    const index = this.hoveredIndex(plot.cursor.idx);
+    const hovering = index !== null && plot.cursor.left >= 0;
+    if (hovering !== this.hovering) {
+      this.hovering = hovering;
+      // Draws the time axis again, without its labels or with them.
+      plot.redraw(false, true);
+    }
+    this.cursorTime.hidden = !hovering;
+    if (!hovering) return;
+    this.cursorTime.textContent = pointFormat.format(new Date(this.data[0][index] * 1000));
+    const over = plot.over;
+    const x = over.offsetLeft + plot.valToPos(this.data[0][index], 'x');
+    const width = this.cursorTime.offsetWidth;
+    const left = Math.min(Math.max(x - width / 2, over.offsetLeft), over.offsetLeft + over.offsetWidth - width);
+    // Set through CSSOM: the page's Content Security Policy blocks style attributes.
+    this.cursorTime.style.left = `${Math.round(left)}px`;
+    this.cursorTime.style.top = `${over.offsetTop + over.offsetHeight + 4}px`;
   }
 
   setData(data, xRange) {
@@ -163,9 +202,9 @@ class TrendChart {
 
   showLegend(cursorIndex) {
     const points = this.data?.[0]?.length ?? 0;
-    // After a range change the cursor can point past the new data.
-    const hovering = Number.isInteger(cursorIndex) && cursorIndex >= 0 && cursorIndex < points;
-    const index = hovering ? cursorIndex : points - 1;
+    const hovered = this.hoveredIndex(cursorIndex);
+    const hovering = hovered !== null;
+    const index = hovering ? hovered : points - 1;
     if (index < 0) {
       for (const item of this.legendItems) item.value.textContent = '-';
       this.time.textContent = '';
@@ -174,8 +213,10 @@ class TrendChart {
     for (const item of this.legendItems) {
       item.value.textContent = item.format(this.data[item.column][index] ?? null);
     }
-    const time = pointFormat.format(new Date(this.data[0][index] * 1000));
-    this.time.textContent = hovering ? time : `Latest: ${time}`;
+    // While hovering, the label on the time axis shows the time. The header
+    // keeps its height, so the legend does not move.
+    this.time.classList.toggle('trend__time--hidden', hovering);
+    if (!hovering) this.time.textContent = `Latest: ${pointFormat.format(new Date(this.data[0][index] * 1000))}`;
   }
 }
 

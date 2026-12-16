@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -135,9 +136,10 @@ type Secret struct {
 	// placeholder, which names the value of this caller in every request.
 	Placeholder string
 	ID          string
-	// Exposed tells that an opaque value of the request held this secret, so it
-	// went upstream unchanged.
-	Exposed bool
+	// ExposedIn lists the opaque fields of the request that held this secret,
+	// such as thinking or reasoning_content, sorted. Those fields go upstream
+	// unchanged, so the secret did too.
+	ExposedIn []string
 }
 
 // RedactRequest replaces every secret in body. A secret found in one field is
@@ -190,7 +192,7 @@ func (r *Redactor) RedactRequest(scope string, body []byte) (result RequestResul
 		return RequestResult{}, fmt.Errorf("%w: %v", ErrInternal, err)
 	}
 	exposures := 0
-	exposed := map[string]bool{}
+	exposed := map[string]map[string]bool{}
 	for _, item := range document.leaves {
 		if !item.opaque || item.binary || item.end-item.start < r.config.Detector.MinLength() {
 			continue
@@ -200,13 +202,22 @@ func (r *Redactor) RedactRequest(scope string, body []byte) (result RequestResul
 			exposures++
 		}
 		for _, found := range spans {
-			exposed[matcher.values[found.index]] = true
+			value := matcher.values[found.index]
+			if exposed[value] == nil {
+				exposed[value] = map[string]bool{}
+			}
+			exposed[value][item.field] = true
 		}
 	}
 	secrets := make([]Secret, 0, len(rules))
 	for value, rule := range rules {
 		ids := assigned[value]
-		secrets = append(secrets, Secret{Value: value, Rule: rule, Placeholder: ids.placeholder, ID: ids.long, Exposed: exposed[value]})
+		var fields []string
+		for field := range exposed[value] {
+			fields = append(fields, field)
+		}
+		slices.Sort(fields)
+		secrets = append(secrets, Secret{Value: value, Rule: rule, Placeholder: ids.placeholder, ID: ids.long, ExposedIn: fields})
 	}
 	return RequestResult{Edits: edits, Mapping: mapping, Replaced: replaced, Rules: ruleCounts, OpaqueExposures: exposures, Secrets: secrets}, nil
 }

@@ -19,7 +19,11 @@ func newStore(t *testing.T) (*Store, *clock) {
 }
 
 func finding(id, value string, exposed bool) Finding {
-	return Finding{ID: "[[SECRET_" + id + "]]", Placeholder: "[[SECRET_" + id[:8] + "]]", Rule: "rule", Value: value, Exposed: exposed}
+	found := Finding{ID: "[[SECRET_" + id + "]]", Placeholder: "[[SECRET_" + id[:8] + "]]", Rule: "rule", Value: value}
+	if exposed {
+		found.ExposedIn = []string{"thinking"}
+	}
+	return found
 }
 
 func TestMask(t *testing.T) {
@@ -83,8 +87,14 @@ func TestRecordMergesRepeatsAndKeepsNoValue(t *testing.T) {
 	if item.Requests != 2 || !item.FirstSeen.Equal(first) || !item.LastSeen.Equal(c.at) {
 		t.Fatalf("item = %+v", item)
 	}
-	if !item.Exposed || item.ExposedAt == nil || !item.ExposedAt.Equal(c.at) {
-		t.Fatalf("exposure = %v %v", item.Exposed, item.ExposedAt)
+	if !item.Exposed || item.ExposedAt == nil || !item.ExposedAt.Equal(c.at) || strings.Join(item.ExposedIn, ",") != "thinking" {
+		t.Fatalf("exposure = %v %v %v", item.Exposed, item.ExposedAt, item.ExposedIn)
+	}
+	later := finding("AAAAAAAAAAAAAAAAAAAAAAAA", value, false)
+	later.ExposedIn = []string{"reasoning_content", "thinking"}
+	store.Record([]Finding{later})
+	if got := strings.Join(store.Items()[0].ExposedIn, ","); got != "reasoning_content,thinking" {
+		t.Fatalf("exposed in = %s, want both fields once", got)
 	}
 	if item.Head != "ghp_" || item.Tail != "tail" || item.Length != 40 {
 		t.Fatalf("mask = %q %q %d", item.Head, item.Tail, item.Length)

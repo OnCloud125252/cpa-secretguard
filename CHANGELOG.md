@@ -15,10 +15,12 @@ The newest release is at the top.
   - Search by placeholder to find the value behind `[[SECRET_<ID>]]`.
   - Turn off the rule of a false detection from its row.
   - Secrets that went to the model API unchanged in a signed field are marked, with an alert to rotate them, and stay in the list until you forget them.
+    The mark names the fields that held the secret, such as `thinking` or `reasoning_content`, and explains why the plugin cannot change them.
   - The list is in the plugin memory only. It is cleared when the setting is off, when the settings break, and when CLIProxyAPI restarts.
 
 ### Changed
 
+- When you point at a trend chart, the time axis shows only the time under the pointer.
 - The Linux build needs glibc 2.17 or later, as the CLIProxyAPI Linux release does. Before, it was built on Debian bookworm, and older systems could not load it.
 - The macOS build needs macOS 12 or later.
 

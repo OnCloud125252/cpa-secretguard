@@ -33,3 +33,56 @@ export function maskedValue(item) {
   if (item.rule === 'private-key') return { shown: false, text: 'Private key' };
   return { shown: false, text: 'Too short to show' };
 }
+
+// The opaque fields, grouped by what they hold. why tells why the plugin
+// cannot change the field.
+const FIELD_KINDS = [
+  {
+    fields: ['thinking', 'redacted_thinking'],
+    label: 'thinking text',
+    why: 'Claude signs its thinking text, and the model API rejects a request in which that text changed.',
+  },
+  {
+    fields: ['reasoning', 'reasoning_content', 'reasoning_text', 'reasoning_details'],
+    label: 'reasoning text',
+    why: 'Providers check reasoning text against the answer that made it, so the plugin never changes it.',
+  },
+  {
+    fields: ['thought'],
+    label: 'a thought part',
+    why: 'Gemini checks thought parts with a thought signature, and rejects a request in which they changed.',
+  },
+  {
+    fields: ['signature', 'thinkingSignature', 'thoughtSignature', 'thought_signature'],
+    label: 'a signature',
+    why: 'The model API checks signatures, so the plugin never changes them.',
+  },
+  {
+    fields: ['encrypted_content'],
+    label: 'encrypted reasoning',
+    why: 'Only the provider can read and check encrypted reasoning, so the plugin never changes it.',
+  },
+];
+
+function fieldKind(field) {
+  return FIELD_KINDS.find((kind) => kind.fields.includes(field)) ?? { label: `the ${field} field`, why: 'The plugin never changes this field.' };
+}
+
+// exposure explains a secret that went upstream unchanged. where is short,
+// for the row. fields lists each field with its JSON name and why the plugin
+// cannot change it.
+export function exposure(item) {
+  const kinds = [];
+  for (const field of item.exposed_in ?? []) {
+    const kind = fieldKind(field);
+    const known = kinds.find((entry) => entry.kind === kind);
+    if (known) known.names.push(field);
+    else kinds.push({ kind, names: [field] });
+  }
+  const labels = kinds.map((entry) => entry.kind.label);
+  const where = labels.length ? `In ${labels.join(' and ')} of an earlier answer` : 'In a signed field of an earlier answer';
+  return {
+    where,
+    fields: kinds.map((entry) => ({ label: entry.kind.label, names: entry.names, why: entry.kind.why })),
+  };
+}

@@ -1016,8 +1016,28 @@ code,
   border-radius: 50%;
 }
 
+.trend__time--hidden {
+  visibility: hidden;
+}
+
 .trend__plot {
   min-width: 0;
+}
+
+/* The time under the pointer, on the time axis. */
+.trend__cursor-time {
+  position: absolute;
+  z-index: 1;
+  padding: 1px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 .trend-empty {
@@ -1185,7 +1205,9 @@ code,
 }
 
 .recent__advice {
+  max-width: 240px;
   color: var(--error-text);
+  white-space: normal;
 }
 
 .recent__link {
@@ -1252,6 +1274,82 @@ code,
 
 .recent-setting .alert {
   margin-bottom: 0;
+}
+
+/* Tooltip, see js/tooltip.js */
+
+.tooltip {
+  position: fixed;
+  z-index: 10;
+  width: max-content;
+  max-width: min(380px, calc(100vw - 16px));
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-card);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: normal;
+}
+
+.tooltip__title {
+  margin: 0 0 6px;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.tooltip__rows {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+}
+
+.tooltip__rows dt {
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.tooltip__rows dd {
+  margin: 0;
+}
+
+.tooltip__rows code {
+  font-size: 12px;
+}
+
+.tooltip__action {
+  margin: 8px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  color: var(--error-text);
+  font-weight: 500;
+}
+
+.recent__why {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  cursor: help;
+}
+
+.recent__why-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--error-border);
+  border-radius: 50%;
+  color: var(--error-text);
+  font-size: 11px;
+  font-weight: 600;
 }
 
 /* Narrow screens: keep the columns that answer the main question. */

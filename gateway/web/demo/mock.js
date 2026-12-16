@@ -194,13 +194,13 @@
   function sampleRecent() {
     const MINUTE = 60 * 1000;
     const samples = [
-      { rule: 'github-pat', head: 'gh' + 'p_', tail: 'x9Q2', length: 40, requests: 37, first: 48, last: 0.2, exposed: 46 },
+      { rule: 'github-pat', head: 'gh' + 'p_', tail: 'x9Q2', length: 40, requests: 37, first: 48, last: 0.2, exposed: 46, exposedIn: ['thinking'] },
       { rule: 'sk-prefixed-key', head: 'sk-p', tail: 'u8Zq', length: 164, requests: 212, first: 55, last: 0.1 },
       { rule: 'url-credentials', head: 'pg', tail: 'w0', length: 18, requests: 64, first: 31, last: 1.5 },
       { rule: 'aws-access-token', head: 'AK', tail: 'Q7', length: 20, requests: 12, first: 22, last: 6 },
       { rule: 'generic-api-key', head: '9f3a', tail: 'c21e', length: 40, requests: 5, first: 14, last: 9 },
       { rule: 'private-key', head: '', tail: '', length: 1704, requests: 3, first: 12, last: 11 },
-      { rule: 'jwt-any-boundary', head: 'eyJh', tail: 'Qssw', length: 212, requests: 8, first: 40, last: 27 },
+      { rule: 'jwt-any-boundary', head: 'eyJh', tail: 'Qssw', length: 212, requests: 8, first: 40, last: 27, exposed: 39, exposedIn: ['reasoning_content', 'thinking'] },
     ];
     return samples.map((sample, index) => {
       const id = placeholderID(index + 1);
@@ -216,6 +216,7 @@
         last_seen: new Date(Date.now() - sample.last * MINUTE).toISOString(),
         exposed: Boolean(sample.exposed),
         exposed_at: sample.exposed ? new Date(Date.now() - sample.exposed * MINUTE).toISOString() : null,
+        exposed_in: sample.exposedIn ?? [],
       };
     });
   }

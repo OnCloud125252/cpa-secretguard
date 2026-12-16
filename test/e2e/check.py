@@ -262,6 +262,7 @@ def test_recent_secrets():
     check("recent: shows the ends only", github.get("head") == GITHUB[:4] and github.get("tail") == GITHUB[-4:] and github.get("length") == 40)
     check("recent: counts the requests", github.get("requests") == 2)
     check("recent: marks the secret in a signed field", github.get("exposed") is True and aws.get("exposed") is False)
+    check("recent: names the signed field", github.get("exposed_in") == ["thinking"] and aws.get("exposed_in") == [])
     summary = (status() or {}).get("recent_secrets", {})
     check("recent: the status counts the list", summary == {"enabled": True, "count": 2, "exposed": 1})
 

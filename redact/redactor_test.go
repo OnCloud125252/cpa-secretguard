@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -401,8 +402,37 @@ func TestSecretsNameEachValueAndItsExposure(t *testing.T) {
 		if secret.Placeholder != short || secret.ID != long {
 			t.Fatalf("%s: placeholder %s id %s, want %s %s", secret.Rule, secret.Placeholder, secret.ID, short, long)
 		}
-		if secret.Exposed != (secret.Value == exposed) {
-			t.Fatalf("%s: exposed = %v", secret.Rule, secret.Exposed)
+		want := []string(nil)
+		if secret.Value == exposed {
+			want = []string{"thinking"}
 		}
+		if !slices.Equal(secret.ExposedIn, want) {
+			t.Fatalf("%s: exposed in %v, want %v", secret.Rule, secret.ExposedIn, want)
+		}
+	}
+}
+
+func TestExposedInNamesTheOpaqueField(t *testing.T) {
+	redactor := newTestRedactor(t)
+	secret := fake.GitHubToken(32)
+	body := mustJSON(t, map[string]any{
+		"messages": []any{
+			map[string]any{"role": "user", "content": "token " + secret},
+			map[string]any{"role": "assistant", "reasoning_content": "the token " + secret, "content": "ok"},
+			map[string]any{"role": "assistant", "content": []any{
+				map[string]any{"type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": "uses " + secret}}},
+			}},
+			map[string]any{"role": "model", "parts": []any{map[string]any{"thought": true, "text": "the token " + secret}}},
+		},
+	})
+	result, err := redactTest(redactor, "caller", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Secrets) != 1 {
+		t.Fatalf("secrets = %d, want 1", len(result.Secrets))
+	}
+	if want := []string{"reasoning", "reasoning_content", "thought"}; !slices.Equal(result.Secrets[0].ExposedIn, want) {
+		t.Fatalf("exposed in %v, want %v", result.Secrets[0].ExposedIn, want)
 	}
 }
