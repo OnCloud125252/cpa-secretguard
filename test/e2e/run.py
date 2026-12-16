@@ -251,8 +251,11 @@ def main():
         print(f"logs: {kept}")
     if not ok:
         with open(kept, errors="replace") as file:
-            print("--- last lines of the CLIProxyAPI log")
-            print("".join(file.readlines()[-40:]))
+            lines = file.readlines()
+        print("--- plugin lines of the CLIProxyAPI log")
+        print("".join(line for line in lines if "pluginhost" in line)[-8000:])
+        print("--- last lines of the CLIProxyAPI log")
+        print("".join(lines[-20:]))
     sys.exit(0 if ok else 1)
 
 
