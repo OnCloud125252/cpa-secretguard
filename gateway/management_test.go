@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -95,7 +96,7 @@ func TestEveryLinkedAssetIsServed(t *testing.T) {
 			if strings.HasPrefix(target, "data") {
 				continue
 			}
-			resolved := filepath.Join(filepath.Dir(base), target)
+			resolved := path.Join(path.Dir(base), target)
 			if _, ok := assets[resolved]; !ok {
 				t.Errorf("%s links %s, which is not served", route, resolved)
 			}
@@ -195,14 +196,14 @@ func TestValidate(t *testing.T) {
 		field    string
 	}{
 		"bad key file":          {`{"key_file":"/nonexistent/key"}`, "key_file"},
-		"negative number":       {`{"key_file":"` + key + `","min_length":-1}`, "min_length"},
-		"bad allow pattern":     {`{"key_file":"` + key + `","allow":["ok","("]}`, "allow.1"},
-		"unknown rule":          {`{"key_file":"` + key + `","disabled_rules":["github-pat","no-such-rule"]}`, "disabled_rules.1"},
-		"bad group":             {`{"key_file":"` + key + `","extra_rules":[{"id":"x","regex":"a(b)","secret_group":2}]}`, "extra_rules.0.secret_group"},
-		"entropy above 8":       {`{"key_file":"` + key + `","extra_rules":[{"id":"x","regex":"a","entropy":9}]}`, "extra_rules.0.entropy"},
-		"existing rule ID":      {`{"key_file":"` + key + `","extra_rules":[{"id":"github-pat","regex":"a"}]}`, "extra_rules.0.id"},
-		"duplicate extra ID":    {`{"key_file":"` + key + `","extra_rules":[{"id":"x","regex":"a"},{"id":"x","regex":"b"}]}`, "extra_rules.1.id"},
-		"extra rule turned off": {`{"key_file":"` + key + `","disabled_rules":["x"],"extra_rules":[{"id":"x","regex":"a"}]}`, "disabled_rules.0"},
+		"negative number":       {`{"key_file":` + quote(key) + `,"min_length":-1}`, "min_length"},
+		"bad allow pattern":     {`{"key_file":` + quote(key) + `,"allow":["ok","("]}`, "allow.1"},
+		"unknown rule":          {`{"key_file":` + quote(key) + `,"disabled_rules":["github-pat","no-such-rule"]}`, "disabled_rules.1"},
+		"bad group":             {`{"key_file":` + quote(key) + `,"extra_rules":[{"id":"x","regex":"a(b)","secret_group":2}]}`, "extra_rules.0.secret_group"},
+		"entropy above 8":       {`{"key_file":` + quote(key) + `,"extra_rules":[{"id":"x","regex":"a","entropy":9}]}`, "extra_rules.0.entropy"},
+		"existing rule ID":      {`{"key_file":` + quote(key) + `,"extra_rules":[{"id":"github-pat","regex":"a"}]}`, "extra_rules.0.id"},
+		"duplicate extra ID":    {`{"key_file":` + quote(key) + `,"extra_rules":[{"id":"x","regex":"a"},{"id":"x","regex":"b"}]}`, "extra_rules.1.id"},
+		"extra rule turned off": {`{"key_file":` + quote(key) + `,"disabled_rules":["x"],"extra_rules":[{"id":"x","regex":"a"}]}`, "disabled_rules.0"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			result := Validate([]byte(test.settings))
@@ -211,7 +212,7 @@ func TestValidate(t *testing.T) {
 			}
 		})
 	}
-	ok := Validate([]byte(`{"enabled":true,"priority":100,"key_file":"` + key + `","min_length":12,"allow":["(?i)sk-test-[a-z0-9]+"],` +
+	ok := Validate([]byte(`{"enabled":true,"priority":100,"key_file":` + quote(key) + `,"min_length":12,"allow":["(?i)sk-test-[a-z0-9]+"],` +
 		`"disabled_rules":["generic-api-key","sk-prefixed-key","private-key"],` +
 		`"extra_rules":[{"id":"internal-token","regex":"\\b(itk_[A-Za-z0-9]{32})\\b","secret_group":1,"keywords":["itk_"],"entropy":3}]}`))
 	if !ok.OK {
@@ -224,7 +225,7 @@ func TestTestEndpoint(t *testing.T) {
 	key := writeKey(t, strings.Repeat("0f", 32))
 	token := fake.GitHubToken(90)
 	allowed := "itk_" + fake.Random(91, 32)
-	settings := json.RawMessage(`{"key_file":"` + key + `","min_length":45,` +
+	settings := json.RawMessage(`{"key_file":` + quote(key) + `,"min_length":45,` +
 		`"allow":["itk_.*"],"extra_rules":[{"id":"internal-token","regex":"itk_[A-Za-z0-9]{32}","keywords":["itk_"]}]}`)
 	result := decodeJSON[TestResult](t, manage(t, plugin, http.MethodPost, testPath, TestRequest{Settings: settings, Value: "a " + token + " b " + allowed}, nil))
 	if !result.OK || len(result.Findings) != 2 {

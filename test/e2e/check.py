@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Client side of the end-to-end test. See run.sh.
+"""Client side of the end-to-end test. See run.py.
 
 Secrets are made at run time, so this file holds nothing a scanner would report.
 It never prints a secret: failures name the check only.
 """
+import collections
+import concurrent.futures
 import json
 import os
 import random
@@ -162,6 +164,22 @@ def test_responses():
     check("responses: answer restored", all(secret.encode() in body for secret in SECRETS))
 
 
+def test_concurrent():
+    # Many host threads call the plugin at once. On darwin/amd64 this checks the
+    # goroutine switch of cmd/secretguard/bridge_darwin_amd64.c on each thread.
+    clear_received()
+
+    def one(index):
+        status, body = post("/v1/chat/completions", openai_request(index % 2 == 0))
+        return status if status != 200 or all(secret.encode() in body for secret in SECRETS) else "not restored"
+
+    with concurrent.futures.ThreadPoolExecutor(32) as pool:
+        results = collections.Counter(pool.map(one, range(256)))
+    print(f"concurrent: results {dict(results)}")
+    check("concurrent: 256 requests on 32 threads restored", results == {200: 256})
+    check("concurrent: upstream saw no secret", all(no_secret(raw) for raw in received()))
+
+
 def test_page():
     code, headers, body = management("GET", PAGE, key=None)
     check("page: served without a key", code == 200 and b"js/main.js" in body)
@@ -243,7 +261,8 @@ def test_own_key(again):
     key = os.path.join(os.environ["E2E_DIR"], "plugins", "data", "secretguard", "key")
     first = os.path.join(os.environ["E2E_DIR"], "own-key-first.json")
     check("own key: the plugin made a key file", os.path.isfile(key))
-    if os.path.isfile(key):
+    # Windows has no Unix modes: the key file gets the access list of its directory.
+    if os.path.isfile(key) and os.name != "nt":
         check("own key: the key file has mode 0600", oct(os.stat(key).st_mode & 0o777) == "0o600")
     test_openai()
     upstream = received()
@@ -261,6 +280,7 @@ if __name__ == "__main__":
         test_openai_stream()
         test_claude_stream()
         test_responses()
+        test_concurrent()
         test_page()
         test_status()
         test_save_applies()

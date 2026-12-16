@@ -3,6 +3,20 @@
 All releases of cpa-secretguard are in this file.
 The newest release is at the top.
 
+## [0.5.0] - 2026-12-16
+
+### Added
+
+- Each release has a plugin store zip for Linux, macOS, and Windows, each on amd64 and arm64, and `checksums.txt` covers all 6.
+  Each zip holds only `secretguard.so`, `secretguard.dylib`, or `secretguard.dll`.
+  The end-to-end test runs on each platform, in the CLIProxyAPI release for that platform.
+
+### Changed
+
+- The Linux build needs glibc 2.17 or later, as the CLIProxyAPI Linux release does. Before, it was built on Debian bookworm, and older systems could not load it.
+- The macOS build needs macOS 13 or later.
+  On macOS amd64 (Intel), CLIProxyAPI can load the plugin. The details are in CONTRIBUTING.md.
+
 ## [0.4.0] - 2026-12-16
 
 ### Added
@@ -69,6 +83,7 @@ The newest release is at the top.
 - When the plugin cannot check a JSON request, it blocks the request with an error in the API format of the client.
 - The settings `key_file`, `max_body_bytes`, `min_length`, `allow`, `disabled_rules`, `extra_rules`, `scan_cache_entries`, `memory_limit_mib`, and `request_ttl_seconds`.
 
+[0.5.0]: https://github.com/OnCloud125252/cpa-secretguard/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/OnCloud125252/cpa-secretguard/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/OnCloud125252/cpa-secretguard/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/OnCloud125252/cpa-secretguard/compare/v0.1.0...v0.2.0

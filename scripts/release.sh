@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Cut a release: set the plugin version, commit, tag v<version>, and push.
-# The push of the tag starts .github/workflows/release.yaml.
+# The push of the tag starts the release job of .github/workflows/build.yaml.
 #
 # Usage:
 #   scripts/release.sh <version> [--dry-run]
@@ -123,4 +123,4 @@ if ! git push --quiet origin "$BRANCH" "$TAG"; then
   exit 1
 fi
 
-echo "Pushed ${TAG}. .github/workflows/release.yaml takes over from here."
+echo "Pushed ${TAG}. The release job of .github/workflows/build.yaml takes over from here."

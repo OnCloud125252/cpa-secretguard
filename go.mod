@@ -4,6 +4,7 @@ go 1.26.10
 
 require (
 	github.com/BobuSumisu/aho-corasick v1.0.3
+	github.com/gofrs/flock v0.13.2
 	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/router-for-me/CLIProxyAPI/v8 v8.1.27
 	github.com/rs/zerolog v1.35.1

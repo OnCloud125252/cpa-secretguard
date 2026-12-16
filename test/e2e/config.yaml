@@ -1,23 +1,27 @@
 config-version: 8
 
+# run.py fills in the names that start with a dollar sign and writes the
+# result to the test directory.
 server:
-  port: 8317
+  host: "127.0.0.1"
+  port: 18317
 
 access:
   api-keys:
     - "e2e-client-key"
 
-# The test reaches CLIProxyAPI through the Docker port mapping, which is not
-# localhost. The key exists only in this test.
+# The key exists only in this test.
 management:
-  allow-remote: true
   secret-key: "e2e-management-key"
   disable-control-panel: true
+
+oauth:
+  auth-dir: "$auth_dir"
 
 api-keys:
   openai-compatibility:
     - name: "mock"
-      base-url: "http://mock:9999/v1"
+      base-url: "http://127.0.0.1:19999/v1"
       keys:
         - api-key: "e2e-upstream-key"
       models:
@@ -31,4 +35,4 @@ plugins:
     secretguard:
       enabled: true
       priority: 100
-      key_file: /run/secrets/secretguard/key
+      key_file: "$key_file"

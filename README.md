@@ -20,22 +20,43 @@ Your client gets the real values back in answers and tool calls, so the commands
 - **Fail closed.** When the plugin cannot check a JSON request, it stops the request and does not send it. The client gets an error in its own API format. See [Blocked requests](#blocked-requests).
 - **Short-lived secrets.** The plugin keeps the secrets of a request in memory only until that request completes. Its scan cache keeps offsets, not values.
 - **Status page.** A page in the CLIProxyAPI management center shows what the plugin replaced, blocked, and restored, with trends for the last 24 hours. It also shows what happened to open requests when CLIProxyAPI stopped, and it edits and tests the settings. See [Status page](#status-page).
-- **End-to-end tested.** 66 checks run the plugin in CLIProxyAPI v8.1.27 with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, a missing key file, the key that the plugin makes itself, the status page, a settings change, and a kill of CLIProxyAPI.
-- **Ready for the plugin store.** Each release has the zip file and checksums that the CLIProxyAPI plugin store installs, with build provenance.
+- **End-to-end tested on 6 platforms.** On Linux, macOS, and Windows, each on amd64 and arm64, 68 checks run the release build of the plugin in the CLIProxyAPI v8.1.27 release with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, 256 requests at once, a missing key file, the key that the plugin makes itself, the status page, a settings change, and a kill of CLIProxyAPI.
+- **Ready for the plugin store.** Each release has the zip files and checksums that the CLIProxyAPI plugin store installs, for all 6 platforms, with build provenance.
 
 ## Installation
 
-You need CLIProxyAPI v8.1.27 or later on linux/amd64, for example the CLIProxyAPI Docker image.
+You need CLIProxyAPI v8.1.27 or later, with plugin support.
 The plugin uses plugin schema 13, and an older CLIProxyAPI rejects it and sends requests without it.
+Each release has a build for these platforms:
+
+| Platform | Release file | Install as |
+|---|---|---|
+| Linux, amd64 or arm64 | `secretguard_<version>_linux_<arch>.zip` | `plugins/linux/<arch>/secretguard-v<version>.so` |
+| macOS, amd64 or arm64 | `secretguard_<version>_darwin_<arch>.zip` | `plugins/darwin/<arch>/secretguard-v<version>.dylib` |
+| Windows, amd64 or arm64 | `secretguard_<version>_windows_<arch>.zip` | `plugins\windows\<arch>\secretguard-v<version>.dll` |
+
+The Linux build needs glibc 2.17 or later, as the CLIProxyAPI Linux release does.
+It also loads in the CLIProxyAPI Docker image.
+The `_no-plugin` builds of CLIProxyAPI cannot load plugins.
+The macOS build needs macOS 13 or later.
 
 The plugin directory of CLIProxyAPI must be on storage that persists, for example a Docker volume.
 The plugin keeps its placeholder key and its stop history there.
 See [The placeholder key](#the-placeholder-key).
 
+### From the plugin store
+
+The plugin is not in the CLIProxyAPI plugin store yet.
+The release files have the format of the store, so the store can install the latest release when the plugin is listed.
+The store picks the file for your platform, turns on the plugin, and the plugin makes its own key, so no more setup is necessary.
+After a store install, do step 4 of [From a release](#from-a-release) to check that the plugin is registered.
+
 ### From a release
 
-Run these steps in the directory that holds your CLIProxyAPI `docker-compose.yml`.
+These steps are for the CLIProxyAPI Docker image on Linux amd64.
+Run them in the directory that holds your CLIProxyAPI `docker-compose.yml`.
 The `plugins` directory there is the plugin directory of CLIProxyAPI.
+For another platform, replace `linux_amd64` and `plugins/linux/amd64` with the release file and the path from the table above.
 
 1. Download the plugin and check its checksum.
 
@@ -49,16 +70,18 @@ The `plugins` directory there is the plugin directory of CLIProxyAPI.
    ```
 
    The last command must print `secretguard_<version>_linux_amd64.zip: OK`.
+   On macOS, use `shasum -a 256 -c --ignore-missing checksums.txt`.
+   On Windows, run `(Get-FileHash <zip>).Hash.ToLower()` in PowerShell, and compare the output with the line in `checksums.txt`.
 
 2. Put the plugin in the plugin directory.
-   The file name must be `secretguard-v<version>.so`, because CLIProxyAPI reads the plugin version from the file name.
+   The file name must be `secretguard-v<version>` with the extension of the platform, because CLIProxyAPI reads the plugin version from the file name.
 
    ```sh
    mkdir -p plugins/linux/amd64
    unzip -p "secretguard_${version}_linux_amd64.zip" secretguard.so > "plugins/linux/amd64/secretguard-v$version.so"
    ```
 
-   Remove older `secretguard-v*.so` files from the directory.
+   Remove older `secretguard-v*` files from the directory.
    When there are several, CLIProxyAPI loads the highest version.
 
 3. Turn on the plugin in the CLIProxyAPI `config.yaml`.
@@ -87,23 +110,17 @@ The `plugins` directory there is the plugin directory of CLIProxyAPI.
    plugin registered plugin_id=secretguard plugin_name=secretguard version=<version>
    ```
 
+   Without Docker, look for the same line in the output of CLIProxyAPI.
    If the line is not there, CLIProxyAPI sends requests without the plugin.
    See [Limitations](#limitations).
 
 5. Send one request through CLIProxyAPI, as in [Usage](#usage).
    The plugin makes its key at the first start, at `plugins/data/secretguard/key`.
 
-### From the plugin store
-
-The plugin is not in the CLIProxyAPI plugin store yet.
-The release files have the format of the store, so the store can install the latest release when the plugin is listed.
-The store turns on the plugin, and the plugin makes its own key, so no more setup is necessary.
-After a store install, do step 4 above to check that the plugin is registered.
-
 ### From source
 
-The build needs Docker.
-It runs the unit tests first.
+On Linux, the build needs Docker, and it builds on manylinux2014 for the glibc 2.17 baseline.
+Use `linux/arm64` in both places for arm64.
 
 ```sh
 git clone https://github.com/OnCloud125252/cpa-secretguard.git
@@ -113,19 +130,20 @@ docker build --platform linux/amd64 --target dist --output plugins/linux/amd64 c
 The build writes `plugins/linux/amd64/secretguard-v<version>.so` and a `SHA256SUMS` file.
 Then do steps 3 to 5 of [From a release](#from-a-release).
 
-The end-to-end test uses only linux/amd64.
-These builds complete, but they are not tested in CLIProxyAPI:
+On macOS and Windows, the build needs Go 1.26.10 or later and a C compiler, and it runs on the platform that it builds for.
+This is the macOS build:
 
-- Linux arm64: `docker build --platform linux/arm64 --target dist --output plugins/linux/arm64 cpa-secretguard`
-- macOS, with Go 1.26.10 or later:
+```sh
+cd cpa-secretguard
+version=$(sed -n 's/^const Version = "\(.*\)"$/\1/p' gateway/plugin.go)
+mkdir -p "../plugins/darwin/$(go env GOARCH)"
+CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=13.0 go build -trimpath -buildmode=c-shared -ldflags='-s -w' \
+  -o "../plugins/darwin/$(go env GOARCH)/secretguard-v$version.dylib" ./cmd/secretguard
+```
 
-  ```sh
-  version=$(sed -n 's/^const Version = "\(.*\)"$/\1/p' cpa-secretguard/gateway/plugin.go)
-  mkdir -p "plugins/darwin/$(go env GOARCH)"
-  cd cpa-secretguard
-  CGO_ENABLED=1 go build -trimpath -buildmode=c-shared \
-    -o "../plugins/darwin/$(go env GOARCH)/secretguard-v$version.dylib" ./cmd/secretguard
-  ```
+On Windows, run the same commands in Git Bash, without `MACOSX_DEPLOYMENT_TARGET`, with `windows` in place of `darwin` and the output `secretguard-v$version.dll`.
+On Windows arm64, set `CC` to the full path of `bin/aarch64-w64-mingw32-clang.exe` in [llvm-mingw](https://github.com/mstorsjo/llvm-mingw), because a MinGW GCC makes x86-64 code only.
+The build also writes a `.h` file next to the library, which CLIProxyAPI does not use.
 
 ### The placeholder key
 
@@ -135,7 +153,7 @@ A person with the key can test a guessed value against a placeholder.
 
 By default, the plugin makes its own key:
 
-- At the first start, it writes 32 random bytes as hex to `<plugins.dir>/data/secretguard/key`, with mode 0600 in a directory with mode 0700.
+- At the first start, it writes 32 random bytes as hex to `<plugins.dir>/data/secretguard/key`, with mode 0600 in a directory with mode 0700. Windows has no file modes: there, the key file gets the access list of the plugin directory, so keep that directory private.
 - `<plugins.dir>` is `plugins.dir` from the CLIProxyAPI `config.yaml`. A relative directory is relative to the working directory of CLIProxyAPI.
 - At each later start, it reads the same file. It never replaces a file that is there.
 

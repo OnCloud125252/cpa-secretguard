@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 """Mock model API for the end-to-end test.
 
-It saves each request body it receives to /data/received-<n>.json, so the test
+It saves each request body it receives to <dir>/received-<n>.json, so the test
 can check what left CLIProxyAPI. It answers in the OpenAI Chat Completions
 format. The answer repeats every placeholder found in the request, so the test
 can check that the plugin restores them. Streamed answers are cut into 3-byte
 pieces, so placeholders are split across chunks.
+
+Usage: mock_upstream.py <dir>
 """
 import json
 import os
 import re
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+RECEIVED = sys.argv[1]
+PORT = 19999
 PLACEHOLDER = re.compile(r"\[\[SECRET_(?:[A-Z2-7]{24}|[A-Z2-7]{8})\]\]")
 counter = 0
 
@@ -40,7 +45,7 @@ class Handler(BaseHTTPRequestHandler):
         global counter
         raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         counter += 1
-        with open(f"/data/received-{counter}.json", "wb") as out:
+        with open(os.path.join(RECEIVED, f"received-{counter}.json"), "wb") as out:
             out.write(raw)
         request = json.loads(raw)
         model = request.get("model", "mock-model")
@@ -72,5 +77,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
 
-os.makedirs("/data", exist_ok=True)
-ThreadingHTTPServer(("0.0.0.0", 9999), Handler).serve_forever()
+os.makedirs(RECEIVED, exist_ok=True)
+# The default backlog of 5 makes Windows refuse connections when the test sends
+# many requests at once.
+ThreadingHTTPServer.request_queue_size = 128
+ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
