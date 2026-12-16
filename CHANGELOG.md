@@ -17,7 +17,10 @@ The newest release is at the top.
   - Secrets that went to the model API unchanged in a signed field are marked, with an alert to rotate them, and stay in the list until you forget them.
     The mark names the fields that held the secret, such as `thinking` or `reasoning_content`, and explains why the plugin cannot change them.
   - The list is in the plugin memory only. It is cleared when the setting is off, when the settings break, and when CLIProxyAPI restarts.
+- The trends and the rule counts keep the last 48 hours, and both have a 48 h range.
+  The page asks the status only for the history that it shows, with `?range=<seconds>`.
 - Click a trend chart to pin one minute, or drag across it to pin a range. The Rules table and the recent secrets show that time only, until you clear it.
+- Click a legend item to show only that item on its chart, or ⌘ or Ctrl and click to add or remove one. The scale fits the shown items.
 - Pinch, or Ctrl or ⌘ and scroll, to zoom the charts. Swipe or Shift and scroll to move. Double-click or **Reset zoom** to show the whole range.
 - A strip under the requests chart marks the minutes in which a request sent a secret unchanged in a signed field. A darker mark means more requests.
 - The memory chart splits the memory of the plugin by what it is for: plugin data, the scan cache, the work on requests, free heap, and the Go runtime.
@@ -28,6 +31,7 @@ The newest release is at the top.
 - **Sent unchanged** on the status page counts requests, not signed values. One request with a secret in 3 thinking blocks counts once.
 - The Requests, Memory, and Plugin cards are now one compact Details card below the Rules table, so the recent secrets come right after the requests chart. The memory chart is in the Details card, with the parts of the memory. The version and the start time are in the page header only.
 - The memory chart scales to the memory of the plugin, not to the memory limit. The limit line shows, with its value, when the memory comes near it.
+  A few peaks far above the rest are cut at the top and marked with ▲ and their total.
 - Plugin stops are at the bottom of the Overview tab.
 - The Linux build needs glibc 2.17 or later, as the CLIProxyAPI Linux release does. Before, it was built on Debian bookworm, and older systems could not load it.
 - The macOS build needs macOS 12 or later.

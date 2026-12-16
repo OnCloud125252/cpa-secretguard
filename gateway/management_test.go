@@ -3,9 +3,11 @@ package gateway
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +16,8 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 
 	"secretguard/internal/fake"
+
+	stats "secretguard/metrics"
 )
 
 func manage(t *testing.T, plugin *Plugin, method, path string, body any, headers http.Header) pluginapi.ManagementResponse {
@@ -379,5 +383,24 @@ func TestRecentSecrets(t *testing.T) {
 	reconfigure(t, plugin, "key_file: /nonexistent/key\nshow_recent_secrets: true\n")
 	if list, _ := recentList(t, plugin); list.Enabled || len(list.Items) != 0 {
 		t.Fatalf("broken settings must turn the list off: %+v", list)
+	}
+}
+
+func TestStatusRange(t *testing.T) {
+	plugin := configured(t)
+	ask := func(value string) pluginapi.ManagementResponse {
+		return call[pluginapi.ManagementResponse](t, plugin, pluginabi.MethodManagementHandle, pluginapi.ManagementRequest{
+			Method: http.MethodGet, Path: statusPath, Query: url.Values{"range": {value}},
+		})
+	}
+	for _, value := range []string{"3600", "0", strconv.Itoa(stats.HistoryMinutes * 60)} {
+		if response := ask(value); response.StatusCode != http.StatusOK {
+			t.Errorf("range=%s: status %d", value, response.StatusCode)
+		}
+	}
+	for _, value := range []string{"-1", "1.5", "day", strconv.Itoa(stats.HistoryMinutes*60 + 1)} {
+		if response := ask(value); response.StatusCode != http.StatusBadRequest {
+			t.Errorf("range=%s: status %d, want 400", value, response.StatusCode)
+		}
 	}
 }

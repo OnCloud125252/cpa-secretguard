@@ -12,7 +12,7 @@ const BLOCK_CODES = [
 
 // createOverview returns the Overview tab. Every part is made once and updated
 // in place, so a refresh keeps focus, scroll positions and chart state.
-export function createOverview({ client, onOpenSettings, onToggleRule, onTurnOffRule }) {
+export function createOverview({ client, onOpenSettings, onToggleRule, onTurnOffRule, onRangeChange }) {
   const alerts = element('div', { class: 'stack' });
   const notices = element('div', { class: 'stack' });
   const exposedAlert = createExposedAlert(() => recent.show());
@@ -26,12 +26,12 @@ export function createOverview({ client, onOpenSettings, onToggleRule, onTurnOff
     recent.setPinned(pinned);
   };
   const clearPin = () => setPinned(null);
-  const trends = createTrends({ onPick: setPinned });
+  const trends = createTrends({ onPick: setPinned, onRangeChange });
   const requestsBody = element('div');
   const cacheBody = element('div');
   const pluginBody = element('div');
   const stops = createStopsCard();
-  const rules = createRulesCard({ onToggle: onToggleRule, onOpenSettings, onClearPin: clearPin });
+  const rules = createRulesCard({ onToggle: onToggleRule, onOpenSettings, onClearPin: clearPin, onRangeChange });
   const recent = createRecentCard({ client, onOpenSettings, onTurnOffRule, onClearPin: clearPin });
   const loading = element('p', { class: 'loading' }, 'Loading…');
   const content = element(
@@ -92,7 +92,14 @@ export function createOverview({ client, onOpenSettings, onToggleRule, onTurnOff
     recent.update(status);
   }
 
-  return { element: panel, update, setTheme: () => trends.setTheme(), setRulesDraft: (draft) => rules.setDraft(draft) };
+  return {
+    element: panel,
+    update,
+    // historySeconds is the minute history that the cards show now.
+    historySeconds: () => Math.max(trends.rangeSeconds(), rules.rangeSeconds()),
+    setTheme: () => trends.setTheme(),
+    setRulesDraft: (draft) => rules.setDraft(draft),
+  };
 }
 
 function createExposedAlert(onShow) {

@@ -38,6 +38,7 @@ const overview = createOverview({
     settings.setRuleDisabled(id, true);
     selectTab('settings', { focus: true });
   },
+  onRangeChange: () => refreshStatus(),
 });
 const settings = createSettings({
   client,
@@ -152,7 +153,7 @@ function selectTab(name, { focus = false } = {}) {
 
 async function refreshStatus() {
   try {
-    state.status = await client.status();
+    state.status = await client.status(overview.historySeconds());
     state.statusError = '';
   } catch (error) {
     state.statusError = error.message;

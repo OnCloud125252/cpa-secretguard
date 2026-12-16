@@ -5,6 +5,7 @@ const PREVIEW_COUNT = 12;
 const SOURCES = { gitleaks: 'gitleaks', builtin: 'Built-in', extra: 'Extra rule', removed: 'Removed' };
 const RANGES = [
   { key: 'start', label: 'Since start', seconds: null, description: 'since the plugin started' },
+  { key: '48h', label: '48 h', seconds: 48 * 3600, description: 'in the last 48 hours' },
   { key: '24h', label: '24 h', seconds: 24 * 3600, description: 'in the last 24 hours' },
   { key: '6h', label: '6 h', seconds: 6 * 3600, description: 'in the last 6 hours' },
   { key: '1h', label: '1 h', seconds: 3600, description: 'in the last hour' },
@@ -34,7 +35,7 @@ export function hitsBetween(history, from, to) {
 // refreshes, so typing and focus are not lost: only the rows change. A switch
 // changes the draft on the Settings tab; nothing changes until it is saved.
 // A time pinned on the charts replaces the range until it is cleared.
-export function createRulesCard({ onToggle, onOpenSettings, onClearPin }) {
+export function createRulesCard({ onToggle, onOpenSettings, onClearPin, onRangeChange }) {
   let status = null;
   let draft = null;
   let pinned = null;
@@ -77,6 +78,8 @@ export function createRulesCard({ onToggle, onOpenSettings, onClearPin }) {
           range = option;
           if (pinned) onClearPin();
           render();
+          // The status holds only the history of the range it was asked for.
+          onRangeChange();
         },
       },
       option.label,
@@ -193,6 +196,9 @@ export function createRulesCard({ onToggle, onOpenSettings, onClearPin }) {
 
   return {
     element: cardElement,
+    // rangeSeconds is the history that the counts need. Since start uses the
+    // totals, without history.
+    rangeSeconds: () => range.seconds ?? 0,
     update(nextStatus) {
       status = nextStatus;
       render();

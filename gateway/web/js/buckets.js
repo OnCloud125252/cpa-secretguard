@@ -1,6 +1,6 @@
 // rebucket groups the minute history of the status into buckets of step
 // seconds for the last rangeSeconds. It sums the counts and keeps the highest
-// memory sample of each bucket with its parts, so a 24-hour chart has fewer
+// memory sample of each bucket with its parts, so a 48-hour chart has fewer
 // points than pixels. A bucket with missing minutes, at the start or the end
 // of the history, would show a false drop, so it is left out.
 // The parts of each memory sample, as the history names them memory_<part>_bytes.

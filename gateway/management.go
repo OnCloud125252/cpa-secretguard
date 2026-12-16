@@ -5,12 +5,16 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
+
+	stats "secretguard/metrics"
 )
 
 // The page and its assets. The demo, the tests and package.json stay out of
@@ -121,7 +125,11 @@ func managementRoutes() managementRegistration {
 func (g *Gateway) handleManagement(request pluginapi.ManagementRequest) pluginapi.ManagementResponse {
 	switch request.Method + " " + request.Path {
 	case http.MethodGet + " " + statusPath:
-		return jsonResponse(http.StatusOK, g.Status())
+		seconds, ok := historyRange(request.Query.Get("range"))
+		if !ok {
+			return jsonResponse(http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("range must be whole seconds from 0 to %d", stats.HistoryMinutes*60)})
+		}
+		return jsonResponse(http.StatusOK, g.Status(seconds))
 	case http.MethodPost + " " + validatePath:
 		return jsonResponse(http.StatusOK, Validate(request.Body))
 	case http.MethodPost + " " + testPath:
@@ -139,6 +147,21 @@ func (g *Gateway) handleManagement(request pluginapi.ManagementRequest) pluginap
 		return assetResponse(file, request.Headers)
 	}
 	return jsonResponse(http.StatusNotFound, map[string]string{"error": "not_found"})
+}
+
+// historyRange reads the range query of the status: the seconds of minute
+// history that the page shows. The page refreshes the status every few
+// seconds, so it asks only for the time it shows. Without range, the status
+// holds the whole history.
+func historyRange(text string) (int, bool) {
+	if text == "" {
+		return stats.HistoryMinutes * 60, true
+	}
+	seconds, err := strconv.Atoi(text)
+	if err != nil || seconds < 0 || seconds > stats.HistoryMinutes*60 {
+		return 0, false
+	}
+	return seconds, true
 }
 
 func jsonResponse(status int, value any) pluginapi.ManagementResponse {

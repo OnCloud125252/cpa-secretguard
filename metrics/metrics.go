@@ -8,8 +8,9 @@ import (
 	"time"
 )
 
-// HistoryMinutes is the length of the minute history.
-const HistoryMinutes = 24 * 60
+// HistoryMinutes is the length of the minute history: 2 days, so a day can be
+// compared with the day before.
+const HistoryMinutes = 48 * 60
 
 // Totals are counts since the plugin started.
 type Totals struct {
@@ -205,9 +206,10 @@ func (r *Recorder) Memory(sample MemorySample) {
 	}
 }
 
-// Snapshot returns a copy of the counts. The history ends with the last
+// Snapshot returns a copy of the counts, with the last historyMinutes of the
+// minute history, at most HistoryMinutes. The history ends with the last
 // complete minute: the current minute would look like a drop.
-func (r *Recorder) Snapshot() Snapshot {
+func (r *Recorder) Snapshot(historyMinutes int) Snapshot {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	totals := r.totals
@@ -221,7 +223,7 @@ func (r *Recorder) Snapshot() Snapshot {
 	}
 
 	last := unixMinute(r.now()) - 1
-	first := max(r.started, last-HistoryMinutes+1)
+	first := max(r.started, last-int64(min(max(historyMinutes, 0), HistoryMinutes))+1)
 	history := History{IntervalSeconds: 60, Start: first * 60, RuleHits: map[string][][2]int64{}}
 	count := max(0, int(last-first+1))
 	history.RequestsScanned = make([]uint64, count)

@@ -27,7 +27,7 @@ func TestTotals(t *testing.T) {
 	recorder.Restored(0, true)
 	recorder.Canceled()
 	recorder.Expired(2)
-	totals := recorder.Snapshot().Totals
+	totals := recorder.Snapshot(HistoryMinutes).Totals
 	want := Totals{
 		RequestsScanned: 2, RequestsWithSecrets: 1, SecretsReplaced: 3, RequestsExposed: 1,
 		RestoredResponse: 3, RestoredStream: 4, Canceled: 1, Expired: 2,
@@ -45,7 +45,7 @@ func TestRuleHitsAddUpToSecretsReplaced(t *testing.T) {
 	recorder, _ := newRecorder(t)
 	recorder.Scanned(map[string]int{"a": 2, "b": 1}, false)
 	recorder.Scanned(map[string]int{"a": 1}, false)
-	snapshot := recorder.Snapshot()
+	snapshot := recorder.Snapshot(HistoryMinutes)
 	var sum uint64
 	for _, hits := range snapshot.RuleHits {
 		sum += hits
@@ -61,7 +61,7 @@ func TestHistoryHasCompleteMinutesOnly(t *testing.T) {
 	recorder.Scanned(map[string]int{"a": 1}, true)
 	recorder.Memory(MemorySample{Requests: 40, Cache: 15, Data: 5, Free: 30, Runtime: 10})
 	recorder.Memory(MemorySample{Requests: 5, Cache: 15, Data: 5, Free: 20, Runtime: 10})
-	if history := recorder.Snapshot().History; len(history.RequestsScanned) != 0 {
+	if history := recorder.Snapshot(HistoryMinutes).History; len(history.RequestsScanned) != 0 {
 		t.Fatalf("the current minute is not complete: %+v", history)
 	}
 
@@ -69,7 +69,7 @@ func TestHistoryHasCompleteMinutesOnly(t *testing.T) {
 	c.at = start.Add(2*time.Minute + 10*time.Second)
 	recorder.Blocked("secretguard_internal")
 	c.at = start.Add(3*time.Minute + 10*time.Second)
-	history := recorder.Snapshot().History
+	history := recorder.Snapshot(HistoryMinutes).History
 	if history.Start != start.Unix() || history.IntervalSeconds != 60 {
 		t.Fatalf("start = %d", history.Start)
 	}
@@ -102,7 +102,7 @@ func TestHistoryKeepsTheLastDay(t *testing.T) {
 	c.at = start.Add((HistoryMinutes + 5) * time.Minute)
 	recorder.Scanned(nil, false)
 	c.at = c.at.Add(time.Minute)
-	history := recorder.Snapshot().History
+	history := recorder.Snapshot(HistoryMinutes).History
 	if len(history.RequestsScanned) != HistoryMinutes {
 		t.Fatalf("history has %d minutes", len(history.RequestsScanned))
 	}
@@ -112,5 +112,26 @@ func TestHistoryKeepsTheLastDay(t *testing.T) {
 	}
 	if total != 1 || history.RequestsScanned[HistoryMinutes-1] != 1 {
 		t.Fatalf("only the recent request stays: total %d", total)
+	}
+}
+
+func TestSnapshotKeepsTheAskedMinutes(t *testing.T) {
+	recorder, c := newRecorder(t)
+	start := c.at.Truncate(time.Minute)
+	c.at = start.Add(10*time.Minute + 10*time.Second)
+	recorder.Scanned(map[string]int{"a": 1}, false)
+	c.at = c.at.Add(time.Minute)
+	for _, test := range []struct{ minutes, want int }{{3, 3}, {0, 0}, {-5, 0}, {HistoryMinutes * 2, 11}} {
+		history := recorder.Snapshot(test.minutes).History
+		if len(history.RequestsScanned) != test.want {
+			t.Fatalf("%d minutes: %d in the history, want %d", test.minutes, len(history.RequestsScanned), test.want)
+		}
+	}
+	history := recorder.Snapshot(3).History
+	if history.Start != start.Add(8*time.Minute).Unix() || history.RequestsScanned[2] != 1 {
+		t.Fatalf("the history must end with the last complete minute: start %d, %v", history.Start, history.RequestsScanned)
+	}
+	if got := history.RuleHits["a"]; len(got) != 1 || got[0] != [2]int64{2, 1} {
+		t.Fatalf("rule hits = %v", got)
 	}
 }

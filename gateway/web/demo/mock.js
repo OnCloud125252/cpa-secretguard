@@ -18,8 +18,9 @@
   }
 
   const HOUR = 3600 * 1000;
-  const STARTED_AT = Date.now() - (30 * HOUR + 12 * 60 * 1000);
-  const HISTORY_MINUTES = 24 * 60;
+  // More than 48 hours ago, so every range of the charts is full.
+  const STARTED_AT = Date.now() - (50 * HOUR + 12 * 60 * 1000);
+  const HISTORY_MINUTES = 48 * 60;
   const APPLY_DELAY_MS = 1500;
   const DEFAULTS = { max_body_bytes: 1073741824, min_length: 8, scan_cache_entries: 200000, memory_limit_mib: 256, request_ttl_seconds: 3600 };
   // The rule IDs of gitleaks v8.30.1, which the plugin uses.
@@ -312,8 +313,10 @@
     return minutes;
   }
 
-  function history() {
-    const minutes = completeMinutes().slice(-HISTORY_MINUTES);
+  // history keeps the last seconds of the minute history, as the plugin does
+  // for the range query of the status.
+  function history(seconds) {
+    const minutes = completeMinutes().slice(-Math.min(HISTORY_MINUTES, Math.ceil(seconds / 60)));
     const buckets = minutes.map(minuteBucket);
     const ruleHits = {};
     buckets.forEach((bucket, offset) => {
@@ -352,12 +355,12 @@
   const cache = { entries: 61250, hits: 412904, misses: 65311 };
   const iso = (millisecondsAgo) => new Date(Date.now() - millisecondsAgo).toISOString();
   const stops = [
-    { started_at: iso(30.2 * HOUR + 26 * HOUR), stopped_at: iso(30.21 * HOUR), clean: true, requests_cut: 3, requests_cut_with_secrets: 1 },
+    { started_at: iso(50.2 * HOUR + 6 * HOUR), stopped_at: iso(50.21 * HOUR), clean: true, requests_cut: 3, requests_cut_with_secrets: 1 },
     { started_at: iso(56.5 * HOUR + 50 * HOUR), stopped_at: iso(56.5 * HOUR), clean: false, requests_cut: 5, requests_cut_with_secrets: 2 },
     { started_at: iso(107 * HOUR + 2 * HOUR), stopped_at: iso(107 * HOUR), clean: true, requests_cut: 0, requests_cut_with_secrets: 0 },
   ];
 
-  function status() {
+  function status(historySeconds) {
     const sums = totals();
     const secretsReplaced = Object.values(sums.rules).reduce((total, count) => total + count, 0);
     cache.hits += Math.floor(Math.random() * 40);
@@ -401,7 +404,7 @@
         memory_limit_bytes: limit,
         cache: { ...cache, capacity: effective?.scan_cache_entries ?? 200000, bytes: cache.entries * 176 },
       },
-      history: history(),
+      history: history(historySeconds),
       rules,
       stops: { error: '', items: stops },
       recent_secrets: {
@@ -459,7 +462,10 @@
     const headers = new Headers(options.headers);
     const key = headers.get('Authorization')?.replace(/^Bearer /, '') ?? '';
     if (key === 'wrong') return json({ error: 'invalid management key' }, { status: 401 });
-    if (path === '/v0/management/secretguard/status') return json(status());
+    if (path === '/v0/management/secretguard/status') {
+      const range = new URL(String(input), 'http://demo.invalid').searchParams.get('range');
+      return json(status(range === null ? HISTORY_MINUTES * 60 : Number(range)));
+    }
     if (path === '/v0/management/secretguard/validate' && method === 'POST') {
       const errors = validateConfig(JSON.parse(options.body));
       return json({ ok: errors.length === 0, errors });

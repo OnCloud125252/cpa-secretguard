@@ -19,9 +19,9 @@ Your client gets the real values back in answers and tool calls, so the commands
 - **Restored answers.** The plugin puts the real values back in JSON responses and in streamed chunks, also when a placeholder is split across 2 chunks. Tool call arguments stay valid JSON.
 - **Fail closed.** When the plugin cannot check a JSON request, it stops the request and does not send it. The client gets an error in its own API format. See [Blocked requests](#blocked-requests).
 - **Short-lived secrets.** The plugin keeps the secrets of a request in memory only until that request completes. Its scan cache keeps offsets, not values. The optional list of [recent secrets](#recent-secrets) keeps only the first and last characters of each value.
-- **Status page.** A page in the CLIProxyAPI management center shows what the plugin replaced, blocked, and restored, with trends for the last 24 hours. It also shows what happened to open requests when CLIProxyAPI stopped, and it edits and tests the settings. See [Status page](#status-page).
+- **Status page.** A page in the CLIProxyAPI management center shows what the plugin replaced, blocked, and restored, with trends for the last 48 hours. It also shows what happened to open requests when CLIProxyAPI stopped, and it edits and tests the settings. See [Status page](#status-page).
 - **Recent secrets.** When you turn it on, the status page lists the secrets of the last hour with their first and last characters, so you can check a detection, find the value behind a placeholder, and see which secrets went to the model API unchanged. See [Recent secrets](#recent-secrets).
-- **End-to-end tested on 6 platforms.** On Linux, macOS, and Windows, each on amd64 and arm64, 79 checks run the release build of the plugin in the CLIProxyAPI v8.1.27 release with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, a missing key file, the key that the plugin makes itself, the status page, the list of recent secrets, a settings change, and a kill of CLIProxyAPI.
+- **End-to-end tested on 6 platforms.** On Linux, macOS, and Windows, each on amd64 and arm64, 81 checks run the release build of the plugin in the CLIProxyAPI v8.1.27 release with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, a missing key file, the key that the plugin makes itself, the status page, the list of recent secrets, a settings change, and a kill of CLIProxyAPI.
 - **Ready for the plugin store.** Each release has the zip files and checksums that the CLIProxyAPI plugin store installs, for all 6 platforms, with build provenance.
 
 ## Installation
@@ -241,10 +241,11 @@ The **Overview** tab shows:
 
 - Whether the plugin protects requests now, or blocks every request because of a configuration error.
 - Counts since the plugin started: scanned requests, requests with secrets, replaced secrets, blocked requests, and requests that sent a secret to the model API unchanged in a signed field.
-- Requests per minute for the last hour, 6 hours, or 24 hours: scanned, with secrets, and blocked. A strip under the chart marks the minutes in which a request sent a secret unchanged: the more requests, the darker the mark.
-- In the Details card, the memory of the plugin for the same time, by what it is for: plugin data such as the compiled rules, the scan cache, the work on requests, free heap that the Go runtime keeps for the next requests, and the Go runtime. The scan cache is an estimate of about 176 bytes per entry. The plugin measures its own data when it applies its settings, with one garbage collection. The memory limit shows as a labeled line when the memory comes near it.
+- Requests per minute for the last hour, 6 hours, 24 hours, or 48 hours: scanned, with secrets, and blocked. A strip under the chart marks the minutes in which a request sent a secret unchanged: the more requests, the darker the mark.
+- In the Details card, the memory of the plugin for the same time, by what it is for: plugin data such as the compiled rules, the scan cache, the work on requests, free heap that the Go runtime keeps for the next requests, and the Go runtime. The scan cache is an estimate of about 176 bytes per entry. The plugin measures its own data when it applies its settings, with one garbage collection. The memory limit shows as a labeled line when the memory comes near it. When a few peaks are much higher than the rest, the chart cuts them at the top and marks each with ▲ and its total.
 - Click a chart to pin one minute, or drag across it to pin a range: the rules and the recent secrets then show that time only. Click the same point again, or the × on the time, to show all again.
-- Pinch, or hold Ctrl or ⌘ and scroll, to zoom a chart around the pointer. A zoom of 6 hours or less shows one point per minute, also in the 24-hour range. Swipe sideways, or hold Shift and scroll, to move along the time. Double-click a chart or click **Reset zoom** to show the whole range. A plain scroll still scrolls the page.
+- Pinch, or hold Ctrl or ⌘ and scroll, to zoom a chart around the pointer. A zoom of 6 hours or less shows one point per minute, also in the 24-hour and 48-hour ranges. Swipe sideways, or hold Shift and scroll, to move along the time. Double-click a chart or click **Reset zoom** to show the whole range. A plain scroll still scrolls the page.
+- Click an item of a chart legend to show only that item, and click it again to show all. Hold ⌘ or Ctrl and click to add or remove one item. The scale fits the items that the chart shows. On the memory chart, the shown parts stack from 0.
 - The [recent secrets](#recent-secrets), when you turn them on.
 - Each rule with the secrets that it replaced, with a switch to turn the rule off.
 - Details: the memory chart, open requests, restored placeholders, blocked requests by cause, the scan cache, and the placeholder key.
@@ -260,7 +261,8 @@ The page saves to `config.yaml` through the Management API, and the plugin uses 
 If someone else changed `config.yaml` after the page read it, the page does not save, and it names the changed keys.
 **Test a value** shows which rules find a secret in a text, and whether the plugin would replace it, with the settings in the form.
 
-The counts and trends start again at each start of the plugin.
+The counts and trends start again at each start of the plugin, and the trends keep the last 48 hours.
+The page asks only for the history of the time ranges that it shows, so a refresh every 5 seconds stays small.
 The stop history keeps the last 20 stops, in `<plugins.dir>/data/secretguard/runs/`.
 When CLIProxyAPI ends without a shutdown, for example after a kill, the next start records the stop.
 Its counts come from the last checkpoint, which the plugin writes every 10 seconds while the number of open requests changes.

@@ -185,6 +185,11 @@ def test_status():
     check("status: rule hits add up to secrets replaced", hits == counters.get("secrets_replaced") and hits > 0)
     check("status: counted restored placeholders", counters.get("restored_response", 0) > 0 and counters.get("restored_stream", 0) > 0)
     check("status: holds no secret", no_secret(raw))
+    code, _, raw = management("GET", STATUS + "?range=120")
+    short = json.loads(raw) if code == 200 else {}
+    check("status: range limits the history", code == 200 and len(short.get("history", {}).get("requests_scanned", [])) <= 2)
+    code, _, _ = management("GET", STATUS + "?range=day")
+    check("status: a bad range is refused", code == 400)
     check("status: memory and limit", current.get("memory", {}).get("memory_bytes", 0) > 0 and current["memory"].get("memory_limit_bytes") == 256 << 20)
 
     code, _, raw = management("POST", "/v0/management/secretguard/validate", {"allow": ["("], "disabled_rules": ["no-such-rule"]})

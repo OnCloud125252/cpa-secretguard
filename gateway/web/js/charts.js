@@ -12,6 +12,7 @@ const RANGES = [
   { key: '1h', label: '1 h', description: 'the last hour', seconds: 3600, step: 60 },
   { key: '6h', label: '6 h', description: 'the last 6 hours', seconds: 6 * 3600, step: 60 },
   { key: '24h', label: '24 h', description: 'the last 24 hours', seconds: 24 * 3600, step: 300 },
+  { key: '48h', label: '48 h', description: 'the last 48 hours', seconds: 48 * 3600, step: 600 },
 ];
 const CHART_HEIGHT = 200;
 // The strip under the requests plot that marks the minutes in which a secret
@@ -24,6 +25,22 @@ const STRIP_LIGHTEST = 0.35;
 const MIB = 1024 * 1024;
 // A press and release this many pixels apart or more is a drag, not a click.
 const DRAG_DISTANCE = 5;
+
+// zoomKeyHeld tells that a person holds Ctrl or ⌘. A trackpad pinch sets
+// ctrlKey on its wheel events without a key press, so this tells the two
+// apart.
+let zoomKeyHeld = false;
+const trackZoomKey = (event) => {
+  zoomKeyHeld = event.ctrlKey || event.metaKey;
+};
+// The tests load this module in Node, which has no window.
+if (typeof window !== 'undefined') {
+  window.addEventListener('keydown', trackZoomKey);
+  window.addEventListener('keyup', trackZoomKey);
+  window.addEventListener('blur', () => {
+    zoomKeyHeld = false;
+  });
+}
 
 const clockFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 const dayFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
@@ -57,11 +74,11 @@ function withAreaColors(colors) {
     ...colors,
     // A hue per part, so stacked parts stay apart. The total line is in the
     // text color, so it does not merge with the requests part below it.
-    memoryData: withAlpha(colors.limit, 0.5),
-    memoryCache: withAlpha(colors.cache, 0.65),
-    memoryRequests: withAlpha(colors.memory, 0.8),
-    memoryFree: withAlpha(colors.free, 0.35),
-    memoryRuntime: withAlpha(colors.runtime, 0.45),
+    memoryData: withAlpha(colors.limit, 0.7),
+    memoryCache: withAlpha(colors.cache, 0.8),
+    memoryRequests: withAlpha(colors.memory, 0.85),
+    memoryFree: withAlpha(colors.free, 0.75),
+    memoryRuntime: withAlpha(colors.runtime, 0.75),
   };
 }
 
@@ -128,10 +145,31 @@ function baseOptions(colors, width) {
 }
 
 class TrendChart {
-  constructor({ legend, build, describe, onPick, onSelect, onZoom, onPan, onResetZoom, height = CHART_HEIGHT, drawExtra = null }) {
+  constructor({ legend, build, describe, onPick, onSelect, onZoom, onPan, onResetZoom, height = CHART_HEIGHT, drawExtra = null, prepare = null }) {
     this.height = height;
     this.drawExtra = drawExtra;
-    this.legendItems = legend.map((item) => ({ ...item, value: element('span', { class: 'trend__value' }, '-') }));
+    // prepare turns the data into the data of the plot for the shown items.
+    this.prepare = prepare;
+    // shown holds the keys of the legend items on the plot, or null for all.
+    this.shown = null;
+    this.legendItems = legend.map((item) => {
+      const value = element('span', { class: 'trend__value' }, '-');
+      const key = item.key ?? item.color;
+      const button = element(
+        'button',
+        {
+          class: 'trend__toggle',
+          type: 'button',
+          'aria-pressed': 'true',
+          title: [item.title, 'Click to show only this. ⌘ or Ctrl + click to add or remove it.'].filter(Boolean).join('\n\n'),
+          onclick: (event) => this.toggleItem(key, event.metaKey || event.ctrlKey),
+        },
+        element('span', { class: `trend__swatch trend__swatch--${item.swatch}`, 'data-series': item.color }),
+        element('span', { class: 'trend__label' }, item.label),
+        value,
+      );
+      return { ...item, key, value, button };
+    });
     this.time = element('span', { class: 'trend__time' });
     this.heading = element('h3', { class: 'trend__title' });
     this.plotHost = element('div', { class: 'trend__plot', role: 'img' });
@@ -145,15 +183,7 @@ class TrendChart {
         element(
           'ul',
           { class: 'trend__legend' },
-          this.legendItems.map((item) =>
-            element(
-              'li',
-              { class: 'trend__item', title: item.title },
-              element('span', { class: `trend__swatch trend__swatch--${item.swatch}`, 'data-series': item.color }),
-              element('span', { class: 'trend__label' }, item.label),
-              item.value,
-            ),
-          ),
+          this.legendItems.map((item) => element('li', { class: 'trend__item' }, item.button)),
         ),
       ),
       this.plotHost,
@@ -177,15 +207,41 @@ class TrendChart {
     this.heading.textContent = title;
   }
 
+  // isShown tells whether a legend item is on the plot.
+  isShown(key) {
+    return !this.shown || this.shown.has(key);
+  }
+
+  // toggleItem shows only one item, or back all when it is the only one. With
+  // add, it adds the item to the shown items or removes it. Showing no item
+  // or every item shows all.
+  toggleItem(key, add) {
+    const keys = this.legendItems.map((item) => item.key);
+    let next;
+    if (add) {
+      next = new Set(this.shown ?? keys);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+    } else {
+      next = this.shown?.size === 1 && this.shown.has(key) ? null : new Set([key]);
+    }
+    if (next && (next.size === 0 || next.size === keys.length)) next = null;
+    this.shown = next;
+    for (const item of this.legendItems) item.button.setAttribute('aria-pressed', String(this.isShown(item.key)));
+    // The series and their colors are fixed when the plot is made.
+    if (this.baseColors) this.create(this.baseColors);
+  }
+
   // The colors come from CSS, so a theme change makes a new plot.
   create(baseColors) {
+    this.baseColors = baseColors;
     const colors = withAreaColors(baseColors);
     this.plot?.destroy();
     for (const swatch of this.element.querySelectorAll('.trend__swatch')) {
       swatch.style.setProperty('--swatch', colors[swatch.dataset.series]);
     }
     this.colors = colors;
-    const options = this.build(colors, Math.max(240, this.plotHost.clientWidth));
+    const options = this.build(colors, Math.max(240, this.plotHost.clientWidth), (key) => this.isShown(key));
     options.height = this.height;
     options.hooks = {
       setLegend: [(plot) => this.showLegend(plot.cursor.idx)],
@@ -234,10 +290,13 @@ class TrendChart {
     target.addEventListener(
       'wheel',
       (event) => {
-        // A trackpad pinch comes as a wheel event with ctrlKey.
+        // A trackpad pinch comes as a wheel event with ctrlKey, but without a
+        // key press. With the key held, the wheel zooms the other way: a
+        // scroll up zooms out.
         if (event.ctrlKey || event.metaKey) {
           event.preventDefault();
-          this.onZoom(this.timeAt(event.clientX), wheelFactor(event.deltaY, event.deltaMode));
+          const direction = zoomKeyHeld ? -1 : 1;
+          this.onZoom(this.timeAt(event.clientX), wheelFactor(direction * event.deltaY, event.deltaMode));
           return;
         }
         const sideways = event.shiftKey ? event.deltaY || event.deltaX : Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : 0;
@@ -342,7 +401,7 @@ class TrendChart {
     this.plotHost.setAttribute('aria-label', this.describe(data, extra));
     this.plotHost.classList.toggle('trend__plot--zoomed', zoomed);
     if (!this.plot) return;
-    this.plot.setData(data, false);
+    this.plot.setData(this.prepare ? this.prepare(data, extra, (key) => this.isShown(key)) : data, false);
     this.plot.setScale('x', { min: xRange[0], max: xRange[1] });
     this.showLegend(this.plot.cursor.idx);
   }
@@ -394,6 +453,7 @@ function sum(values) {
 // to the busiest bucket on the chart. Neighbor buckets touch, so a session
 // that sends the secret again and again shows as one stretch of time.
 function drawExposedStrip(plot, chart) {
+  if (!chart.isShown('exposed')) return;
   const exposed = chart.extra?.exposed ?? [];
   const times = chart.data?.[0] ?? [];
   const { left, width, top, height } = plot.bbox;
@@ -447,13 +507,15 @@ function createRequestsChart(trends) {
       const highest = peak(times, scanned);
       return `Requests ${trends.rangeDescription()}: ${formatNumber(sum(scanned))} scanned, ${formatNumber(sum(withSecrets))} with secrets, ${formatNumber(sum(exposed))} sent a secret unchanged, ${formatNumber(sum(blocked))} blocked. Most scanned: ${formatNumber(highest.value)} at ${highest.time}.`;
     },
-    build(colors, width) {
+    build(colors, width, isShown) {
       const options = baseOptions(colors, width);
       return {
         ...options,
         scales: {
           x: { time: true },
-          y: { range: (_plot, _min, max) => [0, Math.max(4, max * 1.1)] },
+          // uPlot leaves hidden series out of max, so the scale fits the
+          // shown ones.
+          y: { range: (_plot, _min, max) => [0, Math.max(4, (max ?? 0) * 1.1)] },
         },
         axes: [
           // Space for the strip, right under the plot. drawExposedStrip draws it.
@@ -464,10 +526,10 @@ function createRequestsChart(trends) {
         ],
         series: [
           {},
-          { stroke: colors.scanned, width: 1.5, fill: verticalGradient(colors.scanned, 0.22), points: { show: false } },
-          { stroke: colors.secrets, width: 1.5, fill: verticalGradient(colors.secrets, 0.18), points: { show: false } },
+          { show: isShown('scanned'), stroke: colors.scanned, width: 1.5, fill: verticalGradient(colors.scanned, 0.22), points: { show: false } },
+          { show: isShown('secrets'), stroke: colors.secrets, width: 1.5, fill: verticalGradient(colors.secrets, 0.18), points: { show: false } },
           // Only dots, in a ring of the card color, so they stand out on the lines.
-          { stroke: colors.blocked, width: 0, paths: () => null, points: { show: true, size: 8, width: 2, stroke: colors.card, fill: colors.blocked } },
+          { show: isShown('blocked'), stroke: colors.blocked, width: 0, paths: () => null, points: { show: true, size: 8, width: 2, stroke: colors.card, fill: colors.blocked } },
         ],
       };
     },
@@ -510,6 +572,91 @@ const MEMORY_PARTS = [
 ];
 const MEMORY_TOTAL_SERIES = MEMORY_PARTS.length;
 
+// When a few peaks are this many times higher than the typical memory, the
+// chart cuts them, so the parts of the typical memory stay readable.
+const PEAK_FACTOR = 3;
+// The typical memory: this share of the points is at or below it.
+const TYPICAL_SHARE = 0.95;
+// Room above the typical memory when the peaks are cut.
+const CUT_HEADROOM = 1.4;
+// The chart cuts peaks only with this many points on screen.
+const CUT_MIN_POINTS = 20;
+
+// memoryScaleTop returns the top of the memory scale for the totals on
+// screen, and whether it cuts peaks. The scale follows the totals, not the
+// limit, and shows the limit only when the totals come near it.
+export function memoryScaleTop(totals, limit) {
+  const values = totals.filter((value) => value !== null && value !== undefined);
+  const highest = values.reduce((result, value) => Math.max(result, value), 0);
+  if (values.length >= CUT_MIN_POINTS) {
+    const sorted = [...values].sort((left, right) => left - right);
+    const typical = sorted[Math.floor(TYPICAL_SHARE * (sorted.length - 1))];
+    if (typical > 0 && highest > typical * PEAK_FACTOR) {
+      const top = typical * CUT_HEADROOM;
+      return { top: Math.max(16, top), cut: true };
+    }
+  }
+  const top = highest * 1.2 >= limit * 0.8 ? Math.max(highest, limit) * 1.08 : highest * 1.2;
+  return { top: Math.max(16, top), cut: false };
+}
+
+// visibleTotals returns the totals inside the time on screen, also in a zoom.
+function visibleTotals(plot) {
+  const { min, max } = plot.scales.x;
+  const times = plot.data[0] ?? [];
+  return (plot.data[MEMORY_TOTAL_SERIES] ?? []).filter((_value, index) => times[index] >= min && times[index] <= max);
+}
+
+// drawCutPeaks marks each peak above the scale with ▲ and its total. One
+// label per run of points above the scale, at its highest point, and none
+// where it would cover the label before it.
+function drawCutPeaks(plot, chart) {
+  const scaleTop = plot.scales.y.max;
+  // The plot's own data: the top of the shown parts.
+  const times = plot.data[0] ?? [];
+  const totals = plot.data[MEMORY_TOTAL_SERIES] ?? [];
+  const { min, max } = plot.scales.x;
+  const peaks = [];
+  let run = null;
+  totals.forEach((value, index) => {
+    const above = value !== null && value > scaleTop && times[index] >= min && times[index] <= max;
+    if (above && (run === null || value > totals[run])) run = index;
+    if (!above && run !== null) {
+      peaks.push(run);
+      run = null;
+    }
+  });
+  if (run !== null) peaks.push(run);
+  if (peaks.length === 0) return;
+  const ratio = devicePixelRatio;
+  const { top, left, width } = plot.bbox;
+  const context = plot.ctx;
+  context.save();
+  context.font = `${11 * ratio}px ${chart.colors.font}`;
+  // uPlot leaves the alignment of its last axis label on the context.
+  context.textAlign = 'left';
+  context.textBaseline = 'top';
+  let lastEnd = -Infinity;
+  for (const index of peaks) {
+    const text = `▲ ${formatBytes(totals[index] * MIB)}`;
+    const textWidth = context.measureText(text).width;
+    const center = plot.valToPos(times[index], 'x', true);
+    const start = Math.min(Math.max(left, center - textWidth / 2), left + width - textWidth);
+    if (start < lastEnd + 6 * ratio) continue;
+    lastEnd = start + textWidth;
+    context.fillStyle = withAlpha(chart.colors.card, 0.85);
+    context.fillRect(start - 3 * ratio, top + 1 * ratio, textWidth + 6 * ratio, 14 * ratio);
+    context.fillStyle = chart.colors.total;
+    context.fillText(text, start, top + 2 * ratio);
+  }
+  context.restore();
+}
+
+function drawMemoryExtras(plot, chart) {
+  drawLimitLabel(plot, chart);
+  drawCutPeaks(plot, chart);
+}
+
 // drawLimitLabel names the limit line at its right end, when the line is on
 // the chart.
 function drawLimitLabel(plot, chart) {
@@ -542,7 +689,18 @@ function createMemoryChart(trends) {
     onZoom: trends.zoom,
     onPan: trends.pan,
     onResetZoom: trends.resetZoom,
-    drawExtra: drawLimitLabel,
+    drawExtra: drawMemoryExtras,
+    // The plot stacks the shown parts only, so a part that is shown alone
+    // starts at 0. A hidden part adds nothing, and its band has no height.
+    prepare(data, extra, isShown) {
+      const times = data[0];
+      let running = times.map(() => 0);
+      const sums = MEMORY_PARTS.map((part) => {
+        if (isShown(part.color)) running = running.map((value, index) => value + (extra[part.key]?.[index] ?? 0));
+        return running;
+      });
+      return [times, ...sums, data[MEMORY_TOTAL_SERIES + 1]];
+    },
     legend: [
       {
         label: 'Total',
@@ -550,7 +708,7 @@ function createMemoryChart(trends) {
         swatch: 'line',
         extra: 'total',
         format: mib,
-        title: 'The memory that the Go memory limit counts. The dashed line is memory_limit_mib, and shows when the total comes near it. Above the limit, the plugin collects garbage more often.',
+        title: 'The memory that the Go memory limit counts. The dashed line is memory_limit_mib, and shows when the total comes near it. Above the limit, the plugin collects garbage more often. When a few peaks are much higher than the rest, the chart cuts them at the top and marks each with ▲ and its total.',
       },
       ...MEMORY_PARTS.map((part) => ({ label: part.label, color: part.color, swatch: 'area', extra: part.key, format: mib, title: part.title })),
     ],
@@ -563,29 +721,20 @@ function createMemoryChart(trends) {
       const parts = MEMORY_PARTS.map((part) => `${part.label.toLowerCase()} ${mib(extra[part.key][index])}`).join(', ');
       return `Go memory ${trends.rangeDescription()}: highest ${mib(highest.value)} at ${highest.time} (${parts}), memory limit ${mib(data[MEMORY_TOTAL_SERIES + 1][0])}.`;
     },
-    build(colors, width) {
+    build(colors, width, isShown) {
       const options = baseOptions(colors, width);
       // Only the total has a hover point: the areas are its parts.
-      options.cursor.points.size = (_plot, seriesIndex) => (seriesIndex === MEMORY_TOTAL_SERIES ? 8 : 0);
-      options.cursor.points.width = (_plot, seriesIndex) => (seriesIndex === MEMORY_TOTAL_SERIES ? 2 : 0);
+      const totalShown = isShown('total');
+      options.cursor.points.size = (_plot, seriesIndex) => (seriesIndex === MEMORY_TOTAL_SERIES && totalShown ? 8 : 0);
+      options.cursor.points.width = (_plot, seriesIndex) => (seriesIndex === MEMORY_TOTAL_SERIES && totalShown ? 2 : 0);
       const edge = { width: 0, points: { show: false } };
       return {
         ...options,
         scales: {
           x: { time: true },
-          // The scale follows the total, not the limit, so the parts stay
-          // readable. The limit line shows when the total comes near it.
+          // See memoryScaleTop. uPlot clips the areas at the top of the plot.
           y: {
-            range: (plot) => {
-              // The highest total on screen, also in a zoom.
-              const { min, max } = plot.scales.x;
-              const times = plot.data[0] ?? [];
-              const totals = plot.data[MEMORY_TOTAL_SERIES] ?? [];
-              const highest = totals.reduce((result, value, index) => (times[index] >= min && times[index] <= max ? Math.max(result, value ?? 0) : result), 0);
-              const limit = plot.data[MEMORY_TOTAL_SERIES + 1]?.[0] ?? 0;
-              const top = highest * 1.2 >= limit * 0.8 ? Math.max(highest, limit) * 1.08 : highest * 1.2;
-              return [0, Math.max(16, top)];
-            },
+            range: (plot) => [0, memoryScaleTop(visibleTotals(plot), plot.data[MEMORY_TOTAL_SERIES + 1]?.[0] ?? 0).top],
           },
         },
         axes: [
@@ -598,8 +747,10 @@ function createMemoryChart(trends) {
         series: [
           {},
           // A thin line in the card color between two parts.
-          ...MEMORY_PARTS.slice(0, -1).map((part, index) => ({ ...edge, stroke: colors.card, width: 1, fill: index === 0 ? colors[part.color] : undefined })),
-          { stroke: colors.total, width: 1.5, points: { show: false } },
+          ...MEMORY_PARTS.slice(0, -1).map((part, index) => ({ ...edge, stroke: colors.card, width: 1.5, fill: index === 0 ? colors[part.color] : undefined })),
+          // The top of the stack stays a series, so the band under it keeps
+          // its fill. Without the total, its line is not drawn.
+          { stroke: totalShown ? colors.total : 'transparent', width: totalShown ? 1.5 : 0, points: { show: false } },
           { stroke: colors.limit, width: 1, dash: [4, 4], points: { show: false } },
         ],
         bands: MEMORY_PARTS.slice(1).map((part, index) => ({ series: [index + 2, index + 1], fill: colors[part.color] })),
@@ -614,7 +765,7 @@ function createMemoryChart(trends) {
 // its bucket, and a drag pins a range of buckets: onPick gets { from, to,
 // step } in Unix seconds, to not included, and the other cards show that time
 // only. Both charts share the time range and the pinned time.
-export function createTrends({ onPick }) {
+export function createTrends({ onPick, onRangeChange }) {
   let range = RANGES[1];
   let status = null;
   let created = false;
@@ -663,6 +814,8 @@ export function createTrends({ onPick }) {
           zoom = null;
           rangeButtons.forEach((button, index) => button.setAttribute('aria-pressed', String(RANGES[index] === option)));
           update(status);
+          // The status holds only the history of the range it was asked for.
+          onRangeChange();
         },
       },
       option.label,
@@ -764,6 +917,8 @@ export function createTrends({ onPick }) {
     element: cardElement,
     memoryElement,
     update,
+    // rangeSeconds is the history that the charts need.
+    rangeSeconds: () => range.seconds,
     setTheme() {
       if (created) createPlots();
     },

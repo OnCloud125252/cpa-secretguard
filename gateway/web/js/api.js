@@ -50,7 +50,9 @@ export function createClient(keys) {
 
   return {
     request,
-    status: () => json(PATHS.status),
+    // status takes the seconds of minute history that the page shows, so a
+    // refresh every few seconds sends no more than the page needs.
+    status: (historySeconds) => json(`${PATHS.status}?range=${historySeconds}`),
     // validate returns { ok, errors: [{ field, message }] }.
     async validate(settings) {
       return json(PATHS.validate, {

@@ -5,7 +5,8 @@
 // MIN_ZOOM_SECONDS is the shortest time a zoom shows: 10 points of a minute.
 export const MIN_ZOOM_SECONDS = 10 * 60;
 // FINE_ZOOM_SECONDS: a zoom this short or shorter shows one point per minute,
-// also in the 24-hour range, which has a point per 5 minutes.
+// also in the 24-hour and 48-hour ranges, which have a point per 5 and per 10
+// minutes.
 export const FINE_ZOOM_SECONDS = 6 * 3600;
 
 // fitZoom keeps a zoom inside full = [start, end]. It returns null when the

@@ -79,10 +79,11 @@ type StopsStatus struct {
 
 const sourceRemoved = "removed"
 
-// Status returns the state of the plugin. It holds counts, rule IDs and
-// settings, never a secret or a part of one.
-func (g *Gateway) Status() Status {
-	snapshot := g.metrics.Snapshot()
+// Status returns the state of the plugin, with the last historySeconds of the
+// minute history. It holds counts, rule IDs and settings, never a secret or a
+// part of one.
+func (g *Gateway) Status(historySeconds int) Status {
+	snapshot := g.metrics.Snapshot((historySeconds + 59) / 60)
 	open, withSecrets := g.inFlight()
 
 	g.mu.Lock()
