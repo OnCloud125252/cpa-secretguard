@@ -8,6 +8,7 @@ export const PATHS = {
   test: '/v0/management/secretguard/test',
   recent: '/v0/management/secretguard/recent',
   forget: '/v0/management/secretguard/recent/forget',
+  dismiss: '/v0/management/secretguard/recent/dismiss',
   pluginConfig: '/v8/management/config/plugins/configs/secretguard',
   pluginsConfig: '/v8/management/config/plugins',
   shutdownTimeout: '/v8/management/config/server/shutdown-timeout',
@@ -79,6 +80,15 @@ export function createClient(keys) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(target),
+      });
+    },
+    // dismissRecent marks a value that was not replaced as not secret, and
+    // returns the new list.
+    async dismissRecent(id) {
+      return json(PATHS.dismiss, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id }),
       });
     },
     async shutdownTimeout() {

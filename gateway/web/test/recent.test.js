@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { exposure, filterItems, maskedValue, pinnedTooOld, searchQuery, seenIn } from '../js/recent-model.js';
+import { exposure, filterItems, maskedValue, missReason, pinnedTooOld, searchQuery, seenIn, stateOf, suggestedRule, withState } from '../js/recent-model.js';
 
 const items = [
   { id: '[[SECRET_ABCD2345EFGH6723IJKLMNOP]]', rule: 'github-pat', head: 'ghp_', tail: 'x9Q2', length: 40 },
@@ -73,5 +73,35 @@ describe('seenIn', () => {
     assert.equal(pinnedTooOld({ from: 0, to: 60 }, 3660, 3600), true);
     assert.equal(pinnedTooOld({ from: 60, to: 120 }, 3660, 3600), false);
     assert.equal(pinnedTooOld(null, 3660, 3600), false);
+  });
+});
+
+describe('state and reason of a row', () => {
+  const rows = [
+    { exposed: true, not_replaced: '' },
+    { exposed: false, not_replaced: 'watch', rule: 'watch-assignment' },
+    { exposed: false, not_replaced: '' },
+  ];
+
+  it('filters by state', () => {
+    assert.deepEqual(rows.map(stateOf), ['exposed', 'not_replaced', 'replaced']);
+    assert.equal(withState(rows, 'all').length, 3);
+    assert.deepEqual(withState(rows, 'not_replaced'), [rows[1]]);
+  });
+
+  it('explains each reason', () => {
+    assert.match(missReason(rows[1]).why, /key name/);
+    assert.match(missReason({ not_replaced: 'watch', rule: 'mine' }).why, /watch rule mine/);
+    assert.match(missReason({ not_replaced: 'allowed', rule: 'r', detail: 'sk-test-.*' }).why, /sk-test-\.\*/);
+    assert.match(missReason({ not_replaced: 'rule_off', rule: 'jwt' }).fix, /Turn the rule on/);
+  });
+
+  it('suggests a rule for the key name', () => {
+    const rule = suggestedRule({ context: 'DB_PASSWORD' });
+    assert.equal(rule.id, 'db-password-value');
+    const match = new RegExp(rule.regex).exec('DB_PASSWORD="Tr0ub4dor-3x"');
+    assert.equal(match[1], 'Tr0ub4dor-3x');
+    assert.equal(rule.keywords, 'db_password');
+    assert.equal(suggestedRule({ context: '' }), null);
   });
 });

@@ -272,12 +272,26 @@ def test_recent_secrets():
     check("recent: names the signed field", github.get("exposed_in") == ["thinking"] and aws.get("exposed_in") == [])
     current = status() or {}
     summary = current.get("recent_secrets", {})
-    check("recent: the status counts the list", summary == {"enabled": True, "count": 2, "exposed": 1})
+    check("recent: the status counts the list", summary.get("enabled") is True and summary.get("count") == 2 and summary.get("exposed") == 1 and summary.get("not_replaced") == 0)
     check("status: counts the request sent unchanged", current.get("counters", {}).get("requests_exposed", 0) >= 1)
 
     code, _, raw = management("POST", RECENT + "/forget", {"id": aws.get("id", "")})
     after = json.loads(raw) if code == 200 else {}
     check("recent: forget removes one secret", [item["rule"] for item in after.get("items", [])] == ["github-pat"])
+
+    # A value that only a watch rule finds goes upstream unchanged and shows as
+    # not replaced, with its key name.
+    # A weak password: too few kinds of characters for the secret rules.
+    password = "dragon-dragon-77"
+    clear_received()
+    post("/v1/chat/completions", {"model": "mock-model", "messages": [{"role": "user", "content": "DB_PASSWORD=" + password}]})
+    check("watch: the value goes upstream unchanged", any(password.encode() in raw for raw in received()))
+    listed, raw = recent()
+    watched = [item for item in (listed or {}).get("items", []) if item.get("not_replaced")]
+    check("watch: the list shows it as not replaced", len(watched) == 1 and watched[0]["rule"] == "watch-assignment" and watched[0]["context"] == "DB_PASSWORD")
+    check("watch: the list holds no whole value", password.encode() not in raw)
+    code, _, _ = management("POST", RECENT + "/dismiss", {"id": watched[0]["id"] if watched else ""})
+    check("watch: not a secret removes it", code == 200 and not any(item.get("not_replaced") for item in (recent()[0] or {}).get("items", [])))
 
     save_setting("show_recent_secrets", None)
     listed, _ = recent()

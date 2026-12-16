@@ -38,6 +38,9 @@ type Config struct {
 	// ShowRecentSecrets keeps a list of the recent secrets, with only their
 	// first and last characters, in memory for the status page.
 	ShowRecentSecrets bool `yaml:"show_recent_secrets"`
+	// WatchRules are rules in gitleaks terms whose values are listed in the
+	// recent secrets but never replaced. They run only with ShowRecentSecrets.
+	WatchRules []detect.Rule `yaml:"watch_rules"`
 }
 
 // Defaults for the settings without a default in another package.
@@ -59,6 +62,7 @@ type Effective struct {
 	Allow             []string      `json:"allow"`
 	DisabledRules     []string      `json:"disabled_rules"`
 	ExtraRules        []detect.Rule `json:"extra_rules"`
+	WatchRules        []detect.Rule `json:"watch_rules"`
 }
 
 func effective(config Config) Effective {
@@ -74,9 +78,11 @@ func effective(config Config) Effective {
 		}
 		return values
 	}
-	rules := config.ExtraRules
-	if rules == nil {
-		rules = []detect.Rule{}
+	rulesOrEmpty := func(rules []detect.Rule) []detect.Rule {
+		if rules == nil {
+			return []detect.Rule{}
+		}
+		return rules
 	}
 	return Effective{
 		KeyFile:           config.KeyFile,
@@ -88,7 +94,8 @@ func effective(config Config) Effective {
 		ShowRecentSecrets: config.ShowRecentSecrets,
 		Allow:             nonNil(config.Allow),
 		DisabledRules:     nonNil(config.DisabledRules),
-		ExtraRules:        rules,
+		ExtraRules:        rulesOrEmpty(config.ExtraRules),
+		WatchRules:        rulesOrEmpty(config.WatchRules),
 	}
 }
 
@@ -124,11 +131,20 @@ func build(config Config) (setup, error) {
 	if err != nil {
 		return setup{}, fmt.Errorf("detector configuration: %w", err)
 	}
+	watch, err := newWatch(settings)
+	if err != nil {
+		return setup{}, err
+	}
+	var watching *detect.Watch
+	if settings.ShowRecentSecrets {
+		watching = watch
+	}
 	redactor, err := redact.New(redact.Config{
 		Key:          key,
 		Detector:     detector,
 		MaxBodyBytes: settings.MaxBodyBytes,
 		CacheEntries: settings.ScanCacheEntries,
+		Watch:        watching,
 	})
 	if err != nil {
 		return setup{}, err
@@ -138,4 +154,20 @@ func build(config Config) (setup, error) {
 		ttl:       time.Duration(settings.RequestTTLSeconds) * time.Second,
 		effective: settings,
 	}, nil
+}
+
+// newWatch makes the watch detector of the settings. build makes it also when
+// the list of recent secrets is off, so a broken watch rule is an error at
+// once and not when someone turns the list on.
+func newWatch(settings Effective) (*detect.Watch, error) {
+	watch, err := detect.NewWatch(detect.WatchOptions{
+		DisabledRules: settings.DisabledRules,
+		Rules:         settings.WatchRules,
+		Allow:         settings.Allow,
+		Skip:          redact.PlaceholderPattern,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("watch rules: %w", err)
+	}
+	return watch, nil
 }

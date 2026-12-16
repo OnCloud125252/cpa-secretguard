@@ -1488,6 +1488,27 @@ code,
   font-weight: 600;
 }
 
+.recent__why-mark--warning {
+  border-color: var(--warning-border);
+  color: var(--warning-text);
+}
+
+.recent__context {
+  font-size: 11.5px;
+}
+
+.recent__none {
+  color: var(--text-tertiary);
+}
+
+.recent__states .segmented__button {
+  white-space: nowrap;
+}
+
+.tooltip__action--warning {
+  color: var(--warning-text);
+}
+
 /* Narrow screens: keep the columns that answer the main question. */
 
 @media (max-width: 640px) {
@@ -1628,4 +1649,8 @@ code,
   grid-column: 1 / -1;
   color: var(--text-secondary);
   font-size: 12.5px;
+}
+
+.recent__states {
+  margin-left: 0;
 }

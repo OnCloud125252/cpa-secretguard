@@ -39,6 +39,16 @@ const overview = createOverview({
     selectTab('settings', { focus: true });
   },
   onRangeChange: () => refreshStatus(),
+  onTurnOnRule: (id) => {
+    settings.setRuleDisabled(id, false);
+    selectTab('settings', { focus: true });
+  },
+  // A suggested extra rule for a value that no rule replaced. The person
+  // checks it on the Settings tab, and it applies only after a save.
+  onAddRule: (rule) => {
+    selectTab('settings');
+    if (!settings.addExtraRule(rule)) selectTab('settings', { focus: true });
+  },
 });
 const settings = createSettings({
   client,

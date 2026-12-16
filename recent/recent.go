@@ -27,13 +27,18 @@ const (
 )
 
 // Finding is one secret of one request. ExposedIn lists the opaque fields
-// that held it and went upstream unchanged.
+// that held it and went upstream unchanged. NotReplaced is empty for a
+// replaced secret, or tells why a rule found the value but no rule replaced
+// it, as detect.Miss reasons do. Context is the key name before the value.
 type Finding struct {
 	ID          string
 	Placeholder string
 	Rule        string
 	Value       string
 	ExposedIn   []string
+	NotReplaced string
+	Detail      string
+	Context     string
 }
 
 // Item is one secret in the list. ID is the long placeholder, which names the
@@ -56,14 +61,24 @@ type Item struct {
 	ExposedAt   *time.Time `json:"exposed_at"`
 	ExposedIn   []string   `json:"exposed_in"`
 	SeenMinutes []int64    `json:"seen_minutes"`
+	// NotReplaced, Detail and Context come from the last request that held
+	// the value, see Finding.
+	NotReplaced string `json:"not_replaced"`
+	Detail      string `json:"detail"`
+	Context     string `json:"context"`
 }
 
 // Summary counts the list without its items.
 type Summary struct {
-	Enabled bool `json:"enabled"`
-	Count   int  `json:"count"`
-	Exposed int  `json:"exposed"`
+	Enabled     bool `json:"enabled"`
+	Count       int  `json:"count"`
+	Exposed     int  `json:"exposed"`
+	NotReplaced int  `json:"not_replaced"`
 }
+
+// maxDismissed bounds the values that a person marked as not secret. Past it,
+// the oldest marks are forgotten and their values can come back.
+const maxDismissed = 1000
 
 // Store is safe for concurrent use.
 type Store struct {
@@ -71,6 +86,9 @@ type Store struct {
 	now     func() time.Time
 	enabled bool
 	items   map[string]*Item
+	// dismissed holds the IDs of values that a person marked as not secret,
+	// oldest first. Their next findings that are not replaced are skipped.
+	dismissed []string
 }
 
 // New returns a Store that is off.
@@ -78,13 +96,15 @@ func New(now func() time.Time) *Store {
 	return &Store{now: now, items: map[string]*Item{}}
 }
 
-// SetEnabled turns the list on or off. Off forgets every item at once.
+// SetEnabled turns the list on or off. Off forgets every item, and every
+// value marked as not secret, at once.
 func (s *Store) SetEnabled(enabled bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.enabled = enabled
 	if !enabled {
 		clear(s.items)
+		s.dismissed = nil
 	}
 }
 
@@ -102,6 +122,9 @@ func (s *Store) Record(findings []Finding) {
 	now := s.now()
 	s.expire(now)
 	for _, found := range findings {
+		if found.NotReplaced != "" && slices.Contains(s.dismissed, found.ID) {
+			continue
+		}
 		item := s.items[found.ID]
 		if item == nil {
 			if len(s.items) >= Capacity {
@@ -111,8 +134,14 @@ func (s *Store) Record(findings []Finding) {
 			item = &Item{ID: found.ID, Rule: found.Rule, Head: head, Tail: tail, Length: length, FirstSeen: now, ExposedIn: []string{}, SeenMinutes: []int64{}}
 			s.items[found.ID] = item
 		}
-		item.Placeholder = found.Placeholder
+		if found.Placeholder != "" {
+			item.Placeholder = found.Placeholder
+		}
 		item.Rule = found.Rule
+		item.NotReplaced, item.Detail = found.NotReplaced, found.Detail
+		if found.Context != "" {
+			item.Context = found.Context
+		}
 		item.Requests++
 		item.LastSeen = now
 		if minute := minuteStart(now); len(item.SeenMinutes) == 0 || item.SeenMinutes[len(item.SeenMinutes)-1] != minute {
@@ -169,6 +198,9 @@ func (s *Store) Summary() Summary {
 		if item.Exposed {
 			summary.Exposed++
 		}
+		if item.NotReplaced != "" {
+			summary.NotReplaced++
+		}
 	}
 	return summary
 }
@@ -188,6 +220,25 @@ func (s *Store) Forget(id string) bool {
 		return false
 	}
 	delete(s.items, id)
+	return true
+}
+
+// Dismiss removes a value that a rule did not replace, and skips it from now
+// on, for a value that is not a secret. It keeps only the ID, a keyed hash of
+// the value. It returns false when the list has no such value that was not
+// replaced.
+func (s *Store) Dismiss(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	item, ok := s.items[id]
+	if !ok || item.NotReplaced == "" {
+		return false
+	}
+	delete(s.items, id)
+	if len(s.dismissed) >= maxDismissed {
+		s.dismissed = slices.Delete(s.dismissed, 0, len(s.dismissed)-maxDismissed+1)
+	}
+	s.dismissed = append(s.dismissed, id)
 	return true
 }
 
@@ -221,20 +272,32 @@ func minuteStart(at time.Time) int64 {
 	return at.Unix() / 60 * 60
 }
 
-// evict drops the item seen least recently, an exposed one only when every
-// item is exposed. The caller holds mu.
+// evict drops the item seen least recently, of the kind that matters least:
+// a value that was not replaced, which is often not a secret, then a replaced
+// secret, then a secret that went upstream unchanged. The caller holds mu.
 func (s *Store) evict() {
 	var oldest *Item
 	for _, item := range s.items {
 		switch {
 		case oldest == nil,
-			oldest.Exposed && !item.Exposed,
-			oldest.Exposed == item.Exposed && item.LastSeen.Before(oldest.LastSeen):
+			keepRank(item) < keepRank(oldest),
+			keepRank(item) == keepRank(oldest) && item.LastSeen.Before(oldest.LastSeen):
 			oldest = item
 		}
 	}
 	if oldest != nil {
 		delete(s.items, oldest.ID)
+	}
+}
+
+func keepRank(item *Item) int {
+	switch {
+	case item.Exposed:
+		return 2
+	case item.NotReplaced != "":
+		return 0
+	default:
+		return 1
 	}
 }
 

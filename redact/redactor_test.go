@@ -457,3 +457,82 @@ func TestCacheBytesFollowAddsAndEvictions(t *testing.T) {
 		t.Fatalf("after the eviction of the span: %d bytes, want %d", got, want)
 	}
 }
+
+func newWatchRedactor(t *testing.T, options detect.Options, watch detect.WatchOptions) *Redactor {
+	t.Helper()
+	detector, err := NewDetector(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	watch.DisabledRules, watch.Allow, watch.Skip = options.DisabledRules, options.Allow, PlaceholderPattern
+	watcher, err := detect.NewWatch(watch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	redactor, err := New(Config{Key: testKey, Detector: detector, Watch: watcher})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return redactor
+}
+
+func TestWatchListsValuesThatAreNotReplaced(t *testing.T) {
+	redactor := newWatchRedactor(t, detect.Options{DisabledRules: []string{"aws-access-token"}}, detect.WatchOptions{})
+	github, aws, password := fake.GitHubToken(50), fake.AWSKeyID(51), "Tr0ub4dor-3x"
+	body := mustJSON(t, map[string]any{"messages": []any{
+		map[string]any{"role": "user", "content": "GITHUB_TOKEN=" + github + "\nAWS_KEY_ID=" + aws + "\nDB_PASSWORD=" + password},
+	}})
+	result, err := redactTest(redactor, "caller", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(result.Body, []byte(aws)) || !bytes.Contains(result.Body, []byte(password)) || bytes.Contains(result.Body, []byte(github)) {
+		t.Fatal("only the secret of a rule that is on is replaced")
+	}
+	byValue := map[string]Secret{}
+	for _, secret := range result.Secrets {
+		byValue[secret.Value] = secret
+	}
+	if got := byValue[github]; got.Reason != "" || got.Placeholder == "" || got.Context != "GITHUB_TOKEN" {
+		t.Fatalf("github = %+v", got)
+	}
+	if got := byValue[aws]; got.Reason != detect.MissRuleOff || got.Rule != "aws-access-token" || got.Placeholder != "" || got.Context != "AWS_KEY_ID" {
+		t.Fatalf("aws = %+v", got)
+	}
+	if got := byValue[password]; got.Reason != detect.MissWatch || got.Rule != detect.WatchAssignment || got.Context != "DB_PASSWORD" {
+		t.Fatalf("password = %+v", got)
+	}
+	if _, long := placeholderIDs(testKey, "caller", password); byValue[password].ID != long {
+		t.Fatal("a value that is not replaced gets the ID of its placeholder")
+	}
+	if len(byValue) != 3 {
+		t.Fatalf("the replaced token must not also be a watch value: %+v", byValue)
+	}
+}
+
+func TestWithoutWatchNoMisses(t *testing.T) {
+	redactor := newTestRedactor(t)
+	result, err := redactTest(redactor, "caller", mustJSON(t, map[string]any{"content": "DB_PASSWORD=Tr0ub4dor-3x"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Secrets) != 0 {
+		t.Fatalf("secrets = %+v", result.Secrets)
+	}
+}
+
+func TestKeyBefore(t *testing.T) {
+	cases := map[string]string{
+		`DB_PASSWORD=`:                 "DB_PASSWORD",
+		`"api_key": "`:                 "api_key",
+		`Authorization: Bearer `:       "Authorization",
+		`postgres://app:`:              "",
+		`plain text `:                  "",
+		strings.Repeat("x", 40) + `: `: strings.Repeat("x", 32),
+	}
+	for before, want := range cases {
+		if got := keyBefore(before+"VALUE", len(before)); got != want {
+			t.Errorf("keyBefore(%q) = %q, want %q", before, got, want)
+		}
+	}
+}

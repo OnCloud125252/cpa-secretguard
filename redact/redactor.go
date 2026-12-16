@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -27,9 +28,11 @@ const DefaultMaxBodyBytes = 1 << 30
 // result is kept.
 const DefaultCacheEntries = 200_000
 
-// Detector finds secrets in one string value.
+// Detector finds secrets in one string value. Inspect also returns the values
+// that a rule found but that the allow list or the length limit drops.
 type Detector interface {
 	Detect(text string) []detect.Finding
+	Inspect(text string) ([]detect.Finding, []detect.Miss)
 	MinLength() int
 }
 
@@ -45,21 +48,28 @@ type Config struct {
 	// CacheEntries is the number of string values whose scan result is kept, so
 	// that history sent again is not scanned again.
 	CacheEntries int
+	// Watch, when set, makes each result list the values that are not
+	// replaced: the near misses of Detector, and the values of Watch. It costs
+	// a second scan of each new string value.
+	Watch *detect.Watch
 }
 
 // span is a cached finding. It stores offsets, not the value, so the cache never
-// holds a secret after the request that carried it is done.
+// holds a secret after the request that carried it is done. A span with a
+// reason is a value that is not replaced, see detect.Miss.
 type span struct {
-	start, end int
-	rule       string
+	start, end     int
+	rule           string
+	reason, detail string
 }
 
 // The memory of the scan cache, measured on amd64 and arm64 with 200,000
 // entries: an entry with its key, list element and map slot, and each span
-// that its value can hold. The rule names are shared with the detector.
+// that its value can hold. The strings of a span are shared with the
+// detector.
 const (
 	cacheEntryBytes = 176
-	cacheSpanBytes  = 32
+	cacheSpanBytes  = 64
 )
 
 // Redactor is safe for concurrent use. It keeps no secret between requests.
@@ -156,6 +166,12 @@ type Secret struct {
 	// such as thinking or reasoning_content, sorted. Those fields go upstream
 	// unchanged, so the secret did too.
 	ExposedIn []string
+	// Reason is empty for a replaced secret. For a value that went upstream
+	// unchanged because no rule replaces it, it is a detect.Miss reason, and
+	// Placeholder is empty. Detail is the allow pattern of detect.MissAllowed.
+	Reason, Detail string
+	// Context is the key name before the value, such as DB_PASSWORD, or empty.
+	Context string
 }
 
 // RedactRequest replaces every secret in body. A secret found in one field is
@@ -176,12 +192,23 @@ func (r *Redactor) RedactRequest(scope string, body []byte) (result RequestResul
 		return RequestResult{}, err
 	}
 	rules := map[string]string{}
+	contexts := map[string]string{}
+	missed := map[string]span{}
 	for _, item := range document.leaves {
 		if item.opaque {
 			continue
 		}
 		for _, found := range r.findings(item.value) {
 			value := item.value[found.start:found.end]
+			if _, ok := contexts[value]; !ok && r.config.Watch != nil {
+				contexts[value] = keyBefore(item.value, found.start)
+			}
+			if found.reason != "" {
+				if existing, ok := missed[value]; !ok || found.rule < existing.rule {
+					missed[value] = found
+				}
+				continue
+			}
 			if existing, ok := rules[value]; !ok || found.rule < existing {
 				rules[value] = found.rule
 			}
@@ -199,33 +226,34 @@ func (r *Redactor) RedactRequest(scope string, body []byte) (result RequestResul
 	for _, rule := range rules {
 		ruleCounts[rule]++
 	}
-	if len(placeholders) == 0 {
-		return RequestResult{Mapping: mapping, Rules: ruleCounts}, nil
-	}
-	matcher := newMatcher(placeholders)
-	edits, replaced, err := document.secretEdits(matcher)
-	if err != nil {
-		return RequestResult{}, fmt.Errorf("%w: %v", ErrInternal, err)
-	}
-	exposures := 0
+	var matcher *matcher
+	var edits []Edit
+	replaced, exposures := 0, 0
 	exposed := map[string]map[string]bool{}
-	for _, item := range document.leaves {
-		if !item.opaque || item.binary || item.end-item.start < r.config.Detector.MinLength() {
-			continue
+	if len(placeholders) > 0 {
+		matcher = newMatcher(placeholders)
+		edits, replaced, err = document.secretEdits(matcher)
+		if err != nil {
+			return RequestResult{}, fmt.Errorf("%w: %v", ErrInternal, err)
 		}
-		spans := matcher.spans(document.text(item))
-		if len(spans) > 0 {
-			exposures++
-		}
-		for _, found := range spans {
-			value := matcher.values[found.index]
-			if exposed[value] == nil {
-				exposed[value] = map[string]bool{}
+		for _, item := range document.leaves {
+			if !item.opaque || item.binary || item.end-item.start < r.config.Detector.MinLength() {
+				continue
 			}
-			exposed[value][item.field] = true
+			spans := matcher.spans(document.text(item))
+			if len(spans) > 0 {
+				exposures++
+			}
+			for _, found := range spans {
+				value := matcher.values[found.index]
+				if exposed[value] == nil {
+					exposed[value] = map[string]bool{}
+				}
+				exposed[value][item.field] = true
+			}
 		}
 	}
-	secrets := make([]Secret, 0, len(rules))
+	secrets := make([]Secret, 0, len(rules)+len(missed))
 	for value, rule := range rules {
 		ids := assigned[value]
 		var fields []string
@@ -233,9 +261,54 @@ func (r *Redactor) RedactRequest(scope string, body []byte) (result RequestResul
 			fields = append(fields, field)
 		}
 		slices.Sort(fields)
-		secrets = append(secrets, Secret{Value: value, Rule: rule, Placeholder: ids.placeholder, ID: ids.long, ExposedIn: fields})
+		secrets = append(secrets, Secret{Value: value, Rule: rule, Placeholder: ids.placeholder, ID: ids.long, ExposedIn: fields, Context: contexts[value]})
+	}
+	for value, miss := range missed {
+		// A value inside a replaced secret, or around one, went upstream with a
+		// placeholder in it: it is not a value that went unchanged.
+		if _, ok := rules[value]; ok || overlapsAny(value, rules) {
+			continue
+		}
+		_, long := r.ids(scope, value)
+		secrets = append(secrets, Secret{Value: value, Rule: miss.rule, ID: long, Reason: miss.reason, Detail: miss.detail, Context: contexts[value]})
 	}
 	return RequestResult{Edits: edits, Mapping: mapping, Replaced: replaced, Rules: ruleCounts, OpaqueExposures: exposures, Secrets: secrets}, nil
+}
+
+// overlapsAny tells whether value holds one of the secrets, or is part of one.
+func overlapsAny(value string, secrets map[string]string) bool {
+	for secret := range secrets {
+		if strings.Contains(value, secret) || strings.Contains(secret, value) {
+			return true
+		}
+	}
+	return false
+}
+
+// keyPattern matches a key name and its separator at the end of the text
+// before a value, as in DB_PASSWORD=, "api_key": or Authorization: Bearer.
+var keyPattern = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_.-]{0,63})["']?\s*[:=]\s*(?:[Bb]earer\s+)?["']?$`)
+
+// maxContext is the longest key name that a result keeps, in bytes.
+const maxContext = 32
+
+// keyBefore returns the key name just before start in text, or "". A name
+// after :// is the user of a URL, not a key, so it is left out.
+func keyBefore(text string, start int) string {
+	window := text[max(0, start-96):start]
+	match := keyPattern.FindStringSubmatchIndex(window)
+	if match == nil {
+		return ""
+	}
+	if strings.HasSuffix(window[:match[2]], "//") {
+		return ""
+	}
+	key := window[match[2]:match[3]]
+	if len(key) > maxContext {
+		key = key[len(key)-maxContext:]
+	}
+	// A new string: a substring would keep the whole text in memory.
+	return strings.Clone(key)
 }
 
 // assignment is the placeholder of one value in a request, and its long form.
@@ -284,7 +357,8 @@ func (result RequestResult) Apply(body []byte) []byte {
 
 // findings returns the secrets in one string value as offsets into it.
 func (r *Redactor) findings(value string) []span {
-	if len(value) < r.config.Detector.MinLength() {
+	// With the watch, a short value can hold a value that is too short.
+	if r.config.Watch == nil && len(value) < r.config.Detector.MinLength() {
 		return nil
 	}
 	key := sha256.Sum256([]byte(value))
@@ -294,10 +368,30 @@ func (r *Redactor) findings(value string) []span {
 	}
 	r.cacheMisses.Add(1)
 	var spans []span
-	for _, finding := range r.config.Detector.Detect(value) {
+	add := func(found detect.Finding, reason, detail string) {
 		// Every occurrence is replaced later, so the first one is enough.
-		if start := strings.Index(value, finding.Value); start >= 0 {
-			spans = append(spans, span{start: start, end: start + len(finding.Value), rule: finding.Rule})
+		if start := strings.Index(value, found.Value); start >= 0 {
+			spans = append(spans, span{start: start, end: start + len(found.Value), rule: found.Rule, reason: reason, detail: detail})
+		}
+	}
+	if r.config.Watch == nil {
+		for _, found := range r.config.Detector.Detect(value) {
+			add(found, "", "")
+		}
+	} else {
+		found, misses := r.config.Detector.Inspect(value)
+		replaced := map[string]bool{}
+		for _, finding := range found {
+			add(finding, "", "")
+			replaced[finding.Value] = true
+		}
+		for _, miss := range misses {
+			add(miss.Finding, miss.Reason, miss.Detail)
+		}
+		for _, miss := range r.config.Watch.Detect(value) {
+			if !replaced[miss.Value] {
+				add(miss.Finding, miss.Reason, miss.Detail)
+			}
 		}
 	}
 	// Another request can scan the same value at the same time. Only the

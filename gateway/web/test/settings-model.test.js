@@ -71,7 +71,7 @@ describe('parseSettings', () => {
   it('names the field of each error', () => {
     const values = formValues({});
     values.numbers.min_length = '1,5';
-    values.rules = [
+    values.extra_rules = [
       { id: '', regex: '', keywords: '', secret_group: 'one', entropy: 'high' },
       { id: 'same', regex: 'a', keywords: '', secret_group: '', entropy: '' },
       { id: 'same', regex: 'b', keywords: '', secret_group: '', entropy: '' },
@@ -85,6 +85,14 @@ describe('parseSettings', () => {
       'extra_rules.2.id',
       'min_length',
     ]);
+  });
+
+  it('reads watch rules as extra rules, with their own field names', () => {
+    const values = formValues({ watch_rules: [{ id: 'w', regex: 'zz_([a-z]+)', secret_group: 1, keywords: ['zz_'] }] });
+    assert.deepEqual(parseSettings(values).settings.watch_rules, [{ id: 'w', regex: 'zz_([a-z]+)', secret_group: 1, keywords: ['zz_'] }]);
+    values.watch_rules.push({ id: 'w', regex: '', keywords: '', secret_group: '', entropy: '' });
+    assert.deepEqual(parseSettings(values).errors.map((error) => error.field).sort(), ['watch_rules.1.id', 'watch_rules.1.regex']);
+    assert.equal(parseSettings(formValues({})).settings.watch_rules, undefined);
   });
 });
 

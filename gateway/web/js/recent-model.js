@@ -92,3 +92,71 @@ export function exposure(item) {
   }
   return { fields: kinds.map((entry) => ({ label: entry.kind.label, names: entry.names, why: entry.kind.why })) };
 }
+
+// STATES are the filters of the list, by state of a row.
+export const STATES = [
+  { key: 'all', label: 'All' },
+  { key: 'exposed', label: 'Sent unchanged' },
+  { key: 'not_replaced', label: 'Not replaced' },
+  { key: 'replaced', label: 'Replaced' },
+];
+
+export function stateOf(item) {
+  if (item.exposed) return 'exposed';
+  if (item.not_replaced) return 'not_replaced';
+  return 'replaced';
+}
+
+export function withState(items, state) {
+  return state === 'all' ? items : items.filter((item) => stateOf(item) === state);
+}
+
+const BUILT_IN_WATCH = {
+  'watch-assignment': 'It comes after a key name that sounds like a secret, such as PASSWORD= or api_key:.',
+  'watch-high-entropy': 'It is a long random string, as generated keys are.',
+};
+
+// missReason explains a value that went upstream because no rule replaced it.
+// why says what found it, fix says what to do if it is a secret.
+export function missReason(item) {
+  switch (item.not_replaced) {
+    case 'allowed':
+      return {
+        why: `The rule ${item.rule} found it, but it fully matches the allowed value ${item.detail}.`,
+        fix: 'Make the allowed value narrower on the Settings tab.',
+      };
+    case 'too_short':
+      return {
+        why: `The rule ${item.rule} found it, but it is shorter than the shortest secret (min_length).`,
+        fix: 'Lower min_length on the Settings tab. A low value also replaces short words.',
+      };
+    case 'rule_off':
+      return {
+        why: `The rule ${item.rule} found it, but the settings turn this rule off.`,
+        fix: 'Turn the rule on again.',
+      };
+    default:
+      return {
+        why: BUILT_IN_WATCH[item.rule] ?? `Your watch rule ${item.rule} found it.`,
+        fix: 'Add an extra rule that finds it, so the plugin replaces it from now on.',
+      };
+  }
+}
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// suggestedRule returns the raw text of an extra rule that finds the values
+// after the key name of an item, or null without a key name.
+export function suggestedRule(item) {
+  if (!item.context) return null;
+  const id = `${item.context.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'key'}-value`;
+  return {
+    id,
+    regex: `${escapeRegExp(item.context)}["']?\\s*[:=]\\s*["']?([^\\s"']+)`,
+    keywords: item.context.toLowerCase(),
+    secret_group: '1',
+    entropy: '',
+  };
+}

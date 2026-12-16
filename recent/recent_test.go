@@ -197,3 +197,75 @@ func TestSeenMinutesKeepTheLastHour(t *testing.T) {
 		t.Fatalf("the exposed item keeps old minutes: %v", got)
 	}
 }
+
+func notReplaced(id, value, reason, context string) Finding {
+	found := finding(id, value, false)
+	found.Placeholder, found.NotReplaced, found.Context = "", reason, context
+	return found
+}
+
+func TestNotReplacedValues(t *testing.T) {
+	store, _ := newStore(t)
+	store.Record([]Finding{
+		notReplaced("AAAAAAAAAAAAAAAAAAAAAAAA", "Tr0ub4dor-3x", "watch", "DB_PASSWORD"),
+		finding("BBBBBBBBBBBBBBBBBBBBBBBB", "secretvalue5678", false),
+	})
+	items := map[string]Item{}
+	for _, item := range store.Items() {
+		items[item.ID[9:10]] = item
+	}
+	if got := items["A"]; got.NotReplaced != "watch" || got.Context != "DB_PASSWORD" || got.Placeholder != "" {
+		t.Fatalf("item = %+v", got)
+	}
+	if summary := store.Summary(); summary.NotReplaced != 1 || summary.Count != 2 {
+		t.Fatalf("summary = %+v", summary)
+	}
+
+	// A new setting replaces the value: the row turns into a replaced secret
+	// and keeps its key name.
+	replaced := finding("AAAAAAAAAAAAAAAAAAAAAAAA", "Tr0ub4dor-3x", false)
+	store.Record([]Finding{replaced})
+	for _, got := range store.Items() {
+		if got.ID == replaced.ID && (got.NotReplaced != "" || got.Placeholder == "" || got.Context != "DB_PASSWORD") {
+			t.Fatalf("item = %+v", got)
+		}
+	}
+}
+
+func TestDismissSkipsTheValue(t *testing.T) {
+	store, _ := newStore(t)
+	value := notReplaced("AAAAAAAAAAAAAAAAAAAAAAAA", "Tr0ub4dor-3x", "watch", "")
+	store.Record([]Finding{value, finding("BBBBBBBBBBBBBBBBBBBBBBBB", "secretvalue5678", false)})
+	if store.Dismiss("[[SECRET_BBBBBBBBBBBBBBBBBBBBBBBB]]") {
+		t.Fatal("a replaced secret cannot be dismissed")
+	}
+	if !store.Dismiss(value.ID) {
+		t.Fatal("dismiss failed")
+	}
+	store.Record([]Finding{value})
+	if summary := store.Summary(); summary.Count != 1 || summary.NotReplaced != 0 {
+		t.Fatalf("a dismissed value came back: %+v", summary)
+	}
+	store.SetEnabled(false)
+	store.SetEnabled(true)
+	store.Record([]Finding{value})
+	if store.Summary().NotReplaced != 1 {
+		t.Fatal("turning the list off forgets the dismissed values")
+	}
+}
+
+func TestEvictionDropsNotReplacedFirst(t *testing.T) {
+	store, c := newStore(t)
+	store.Record([]Finding{finding("REPLACEDXXXXXXXXXXXXXXXX", "secretvalue0000", false)})
+	for index := range Capacity {
+		c.at = c.at.Add(time.Second)
+		id := strings.Repeat(string(rune('A'+index%26)), 8) + strings.Repeat("Q", 12) + string(rune('A'+index/26)) + "XYZ"
+		store.Record([]Finding{notReplaced(id, "Tr0ub4dor-3x", "watch", "")})
+	}
+	for _, item := range store.Items() {
+		if item.ID == "[[SECRET_REPLACEDXXXXXXXXXXXXXXXX]]" {
+			return
+		}
+	}
+	t.Fatal("the oldest replaced secret was evicted before values that were not replaced")
+}

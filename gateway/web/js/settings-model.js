@@ -43,7 +43,17 @@ export const LIST_SETTINGS = ['allow', 'disabled_rules'];
 
 // The keys that this page owns. Other keys of the plugin object, such as
 // enabled and priority, belong to CLIProxyAPI and stay as they are.
-export const OWN_KEYS = ['key_file', ...NUMBER_SETTINGS.map((setting) => setting.name), ...LIST_SETTINGS, 'extra_rules', 'show_recent_secrets'];
+export const OWN_KEYS = ['key_file', ...NUMBER_SETTINGS.map((setting) => setting.name), ...LIST_SETTINGS, 'extra_rules', 'show_recent_secrets', 'watch_rules'];
+
+// RULE_LISTS are the settings that hold rules in gitleaks terms, with the
+// name that their errors use.
+export const RULE_LISTS = [
+  { name: 'extra_rules', noun: 'extra rule' },
+  { name: 'watch_rules', noun: 'watch rule' },
+];
+
+// EMPTY_RULE is the raw text of a new rule in the form.
+export const EMPTY_RULE = { id: '', regex: '', keywords: '', secret_group: '', entropy: '' };
 
 const WHOLE_NUMBER = /^(?:\d+|\d{1,3}(?:,\d{3})+)$/;
 const DECIMAL = /^\d+(?:\.\d+)?$/;
@@ -96,19 +106,51 @@ export function formValues(config) {
     numbers,
     lists: { allow: list(config.allow), disabled_rules: list(config.disabled_rules) },
     show_recent_secrets: config.show_recent_secrets === true,
-    rules: (Array.isArray(config.extra_rules) ? config.extra_rules : []).map((rule) => ({
-      id: text(rule.id),
-      regex: text(rule.regex),
-      keywords: Array.isArray(rule.keywords) ? rule.keywords.join(', ') : '',
-      secret_group: text(rule.secret_group),
-      entropy: text(rule.entropy),
-    })),
+    ...Object.fromEntries(
+      RULE_LISTS.map(({ name }) => [
+        name,
+        (Array.isArray(config[name]) ? config[name] : []).map((rule) => ({
+          id: text(rule.id),
+          regex: text(rule.regex),
+          keywords: Array.isArray(rule.keywords) ? rule.keywords.join(', ') : '',
+          secret_group: text(rule.secret_group),
+          entropy: text(rule.entropy),
+        })),
+      ]),
+    ),
   };
+}
+
+// parseRules reads one list of rules. Its errors name extra_rules.<index>.<field>
+// or watch_rules.<index>.<field>.
+function parseRules({ name, noun }, rawRules, fail) {
+  const rules = rawRules.map((raw, index) => {
+    const field = (key) => `${name}.${index}.${key}`;
+    const rule = { id: raw.id.trim(), regex: raw.regex.trim() };
+    if (!rule.id) fail(field('id'), 'Enter a rule ID.');
+    if (!rule.regex) fail(field('regex'), 'Enter a regular expression.');
+    const group = parseWholeNumber(raw.secret_group, { minimum: 0 });
+    if (group.error) fail(field('secret_group'), group.error);
+    else if (group.value) rule.secret_group = group.value;
+    const keywords = splitKeywords(raw.keywords);
+    if (keywords.length) rule.keywords = keywords;
+    const entropy = parseDecimal(raw.entropy);
+    if (entropy.error) fail(field('entropy'), entropy.error);
+    else if (entropy.value) rule.entropy = entropy.value;
+    return rule;
+  });
+  const seen = new Set();
+  rules.forEach((rule, index) => {
+    if (!rule.id) return;
+    if (seen.has(rule.id)) fail(`${name}.${index}.id`, `Another ${noun} has this ID.`);
+    seen.add(rule.id);
+  });
+  return rules.length ? rules : undefined;
 }
 
 // parseSettings turns raw field text into plugin settings. An empty field
 // gives undefined: the key is removed and the plugin uses its default. Errors
-// name their field: a setting name, or extra_rules.<index>.<field>.
+// name their field: a setting name, or <rule list>.<index>.<field>.
 export function parseSettings(values) {
   const settings = {};
   const errors = [];
@@ -127,28 +169,7 @@ export function parseSettings(values) {
     settings[name] = lines.length ? lines : undefined;
   }
 
-  const rules = values.rules.map((raw, index) => {
-    const field = (name) => `extra_rules.${index}.${name}`;
-    const rule = { id: raw.id.trim(), regex: raw.regex.trim() };
-    if (!rule.id) fail(field('id'), 'Enter a rule ID.');
-    if (!rule.regex) fail(field('regex'), 'Enter a regular expression.');
-    const group = parseWholeNumber(raw.secret_group, { minimum: 0 });
-    if (group.error) fail(field('secret_group'), group.error);
-    else if (group.value) rule.secret_group = group.value;
-    const keywords = splitKeywords(raw.keywords);
-    if (keywords.length) rule.keywords = keywords;
-    const entropy = parseDecimal(raw.entropy);
-    if (entropy.error) fail(field('entropy'), entropy.error);
-    else if (entropy.value) rule.entropy = entropy.value;
-    return rule;
-  });
-  const seen = new Set();
-  rules.forEach((rule, index) => {
-    if (!rule.id) return;
-    if (seen.has(rule.id)) fail(`extra_rules.${index}.id`, 'Another extra rule has this ID.');
-    seen.add(rule.id);
-  });
-  settings.extra_rules = rules.length ? rules : undefined;
+  for (const list of RULE_LISTS) settings[list.name] = parseRules(list, values[list.name], fail);
   // Off is the default, so off removes the key.
   settings.show_recent_secrets = values.show_recent_secrets ? true : undefined;
 

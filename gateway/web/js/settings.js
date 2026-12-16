@@ -1,6 +1,17 @@
 import { alert, badge, card, element, replaceContent } from './dom.js';
 import { formatNumber, formatTime } from './format.js';
-import { changedKeys, formValues, mergeSettings, NUMBER_SETTINGS, parseSettings, sameValues, splitLines, withRuleDisabled } from './settings-model.js';
+import {
+  changedKeys,
+  EMPTY_RULE,
+  formValues,
+  mergeSettings,
+  NUMBER_SETTINGS,
+  parseSettings,
+  RULE_LISTS,
+  sameValues,
+  splitLines,
+  withRuleDisabled,
+} from './settings-model.js';
 
 const FORM_ID = 'settings-form';
 // After a save, the page waits this long for the plugin to read the new
@@ -23,7 +34,8 @@ export function createSettings({ client, onSaved, onDraftChange }) {
   let applyWait = null;
   let ruleCount = 0;
   let lastStatus = null;
-  let rulesList = null;
+  // The editors of each rule list, by setting name: extra_rules, watch_rules.
+  const ruleLists = new Map();
   const helpNodes = new Map();
   const fields = new Map();
 
@@ -52,18 +64,23 @@ export function createSettings({ client, onSaved, onDraftChange }) {
       numbers,
       lists: { allow: fields.get('allow').value, disabled_rules: fields.get('disabled_rules').value },
       show_recent_secrets: fields.get('show_recent_secrets').checked,
-      rules: [...rulesList.children].map((editor) => {
-        const value = (name) => editor.querySelector(`[data-rule-field="${name}"]`).value;
-        return { id: value('id'), regex: value('regex'), keywords: value('keywords'), secret_group: value('secret_group'), entropy: value('entropy') };
-      }),
+      ...Object.fromEntries(
+        RULE_LISTS.map(({ name }) => [
+          name,
+          [...ruleLists.get(name).list.children].map((editor) => {
+            const value = (field) => editor.querySelector(`[data-rule-field="${field}"]`).value;
+            return { id: value('id'), regex: value('regex'), keywords: value('keywords'), secret_group: value('secret_group'), entropy: value('entropy') };
+          }),
+        ]),
+      ),
     };
   }
 
   // fieldFor finds the input of an error field, and a prefix for an item of a
   // list: "allow.2" is line 3 of the allow box.
   function fieldFor(key) {
-    const rule = /^extra_rules\.(\d+)\.(\w+)$/.exec(key);
-    if (rule) return { input: rulesList.children[Number(rule[1])]?.querySelector(`[data-rule-field="${rule[2]}"]`) };
+    const rule = /^(extra_rules|watch_rules)\.(\d+)\.(\w+)$/.exec(key);
+    if (rule) return { input: ruleLists.get(rule[1])?.list.children[Number(rule[2])]?.querySelector(`[data-rule-field="${rule[3]}"]`) };
     const item = /^(allow|disabled_rules)\.(\d+)$/.exec(key);
     if (item) return { input: fields.get(item[1]), prefix: `Line ${Number(item[2]) + 1}: ` };
     return { input: fields.get(key) };
@@ -159,24 +176,9 @@ export function createSettings({ client, onSaved, onDraftChange }) {
   function build(values) {
     fields.clear();
     helpNodes.clear();
-    rulesList = element('div', { class: 'stack' });
-    const emptyRules = element('div', { class: 'empty-editor' }, 'No extra rules. The plugin uses the gitleaks rules and its built-in rules.');
-    const syncRules = () => {
-      emptyRules.hidden = rulesList.children.length > 0;
-      [...rulesList.children].forEach((editor, index) => {
-        editor.querySelector('.rule-editor__index').textContent = `Rule ${index + 1}`;
-      });
-    };
-    const addRule = (rule) => {
-      rulesList.append(
-        ruleEditor(rule, () => {
-          syncRules();
-          updateDirty();
-        }),
-      );
-      syncRules();
-    };
-    for (const rule of values.rules) addRule(rule);
+    ruleLists.clear();
+    const extraRules = ruleListEditor('extra_rules', values.extra_rules, 'No extra rules. The plugin uses the gitleaks rules and its built-in rules.');
+    const watchRules = ruleListEditor('watch_rules', values.watch_rules, 'No watch rules of your own. The built-in watch rules still run.');
 
     const form = element(
       'form',
@@ -252,24 +254,26 @@ export function createSettings({ client, onSaved, onDraftChange }) {
           ),
         ),
       ),
-      card(
-        'Extra rules',
-        element(
-          'button',
-          {
-            class: 'button button--small',
-            type: 'button',
-            onclick: () => {
-              addRule({ id: '', regex: '', keywords: '', secret_group: '', entropy: '' });
-              rulesList.lastElementChild.querySelector('input').focus();
-              updateDirty();
-            },
-          },
-          'Add rule',
-        ),
-        element('div', { class: 'card__body' }, rulesList, emptyRules),
-      ),
+      card('Extra rules', extraRules.addButton, element('div', { class: 'card__body' }, extraRules.list, extraRules.empty)),
       recentSecretsCard(values.show_recent_secrets),
+      card(
+        'Watch rules',
+        watchRules.addButton,
+        element(
+          'div',
+          { class: 'card__body stack' },
+          element(
+            'p',
+            { class: 'field__help' },
+            'A watch rule finds values that no rule replaces, so you can see what the plugin misses. ',
+            'The list of recent secrets shows them as Not replaced, and they go to the model API as they are. ',
+            'Besides your rules, the plugin watches with the rules that are turned off, with key names such as DB_PASSWORD=, and for long random strings. ',
+            'Watch rules run only while Show recent secrets is on, and then a scan of a new text takes about 3 times as long.',
+          ),
+          watchRules.list,
+          watchRules.empty,
+        ),
+      ),
     );
     replaceContent(formHost, form);
     initialValues = readValues();
@@ -277,6 +281,45 @@ export function createSettings({ client, onSaved, onDraftChange }) {
     showEffective();
     renderActions();
     onDraftChange(null);
+  }
+
+  // ruleListEditor makes the editors of one rule list, with its Add rule
+  // button.
+  function ruleListEditor(name, rules, emptyText) {
+    const list = element('div', { class: 'stack' });
+    const empty = element('div', { class: 'empty-editor' }, emptyText);
+    const sync = () => {
+      empty.hidden = list.children.length > 0;
+      [...list.children].forEach((editor, index) => {
+        editor.querySelector('.rule-editor__index').textContent = `Rule ${index + 1}`;
+      });
+    };
+    const add = (rule) => {
+      list.append(
+        ruleEditor(rule, () => {
+          sync();
+          updateDirty();
+        }),
+      );
+      sync();
+    };
+    for (const rule of rules) add(rule);
+    const addButton = element(
+      'button',
+      {
+        class: 'button button--small',
+        type: 'button',
+        onclick: () => {
+          add({ ...EMPTY_RULE });
+          list.lastElementChild.querySelector('input').focus();
+          updateDirty();
+        },
+      },
+      'Add rule',
+    );
+    const editor = { list, empty, add, addButton };
+    ruleLists.set(name, editor);
+    return editor;
   }
 
   // The warning sits next to the switch, so it is read before the list is on.
@@ -448,7 +491,7 @@ export function createSettings({ client, onSaved, onDraftChange }) {
       element(
         'div',
         { class: 'rule-editor__body' },
-        input('id', 'Rule ID', rule.id, { placeholder: 'internal-token', help: 'A new ID. It shows in the Rules table.' }),
+        input('id', 'Rule ID', rule.id, { placeholder: 'internal-token', help: 'A new ID. It names the rule in the Rules table and in the list of recent secrets.' }),
         input('regex', 'Regular expression', rule.regex, {
           class: 'field--regex',
           placeholder: '\\b(itk_[A-Za-z0-9]{32})\\b',
@@ -700,6 +743,18 @@ export function createSettings({ client, onSaved, onDraftChange }) {
     load,
     isDirty: () => dirty,
     isWaiting: () => Boolean(applyWait),
+    // addExtraRule adds an extra rule to the draft and moves to it. It returns
+    // false when the settings are not loaded.
+    addExtraRule(rule) {
+      if (!config) return false;
+      const extra = ruleLists.get('extra_rules');
+      extra.add({ ...EMPTY_RULE, ...rule });
+      updateDirty();
+      const editor = extra.list.lastElementChild;
+      editor.scrollIntoView({ block: 'center' });
+      editor.querySelector('input').focus();
+      return true;
+    },
     // setRuleDisabled changes the draft list of turned-off rules. It returns
     // false when the settings are not loaded.
     setRuleDisabled(id, disabled) {
@@ -724,6 +779,7 @@ function findingList(findings) {
   const outcome = (finding) => {
     if (finding.reason === 'allowed') return [badge('', 'Not replaced'), ' Allowed by ', element('code', null, finding.allow)];
     if (finding.reason === 'too_short') return [badge('', 'Not replaced'), ' Shorter than the shortest secret'];
+    if (finding.reason === 'watch') return [badge('warning', 'Not replaced'), ' Only a watch rule or a rule that is off finds it. The list of recent secrets shows it.'];
     return [badge('success', 'Replaced')];
   };
   return element(

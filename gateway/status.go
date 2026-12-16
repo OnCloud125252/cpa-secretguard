@@ -216,3 +216,13 @@ func (g *Gateway) Forget(raw []byte) (RecentStatus, bool) {
 	}
 	return g.Recent(), true
 }
+
+// Dismiss marks a value that was not replaced as not secret: the list drops it
+// and skips it from now on. It returns the list.
+func (g *Gateway) Dismiss(raw []byte) (RecentStatus, bool) {
+	var request ForgetRequest
+	if err := json.Unmarshal(raw, &request); err != nil || request.ID == "" || !g.recent.Dismiss(request.ID) {
+		return RecentStatus{}, false
+	}
+	return g.Recent(), true
+}

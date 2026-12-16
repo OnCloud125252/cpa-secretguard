@@ -21,7 +21,7 @@ Your client gets the real values back in answers and tool calls, so the commands
 - **Short-lived secrets.** The plugin keeps the secrets of a request in memory only until that request completes. Its scan cache keeps offsets, not values. The optional list of [recent secrets](#recent-secrets) keeps only the first and last characters of each value.
 - **Status page.** A page in the CLIProxyAPI management center shows what the plugin replaced, blocked, and restored, with trends for the last 48 hours. It also shows what happened to open requests when CLIProxyAPI stopped, and it edits and tests the settings. See [Status page](#status-page).
 - **Recent secrets.** When you turn it on, the status page lists the secrets of the last hour with their first and last characters, so you can check a detection, find the value behind a placeholder, and see which secrets went to the model API unchanged. See [Recent secrets](#recent-secrets).
-- **End-to-end tested on 6 platforms.** On Linux, macOS, and Windows, each on amd64 and arm64, 81 checks run the release build of the plugin in the CLIProxyAPI v8.1.27 release with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, a missing key file, the key that the plugin makes itself, the status page, the list of recent secrets, a settings change, and a kill of CLIProxyAPI.
+- **End-to-end tested on 6 platforms.** On Linux, macOS, and Windows, each on amd64 and arm64, 85 checks run the release build of the plugin in the CLIProxyAPI v8.1.27 release with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, a missing key file, the key that the plugin makes itself, the status page, the list of recent secrets and its watch rules, a settings change, and a kill of CLIProxyAPI.
 - **Ready for the plugin store.** Each release has the zip files and checksums that the CLIProxyAPI plugin store installs, for all 6 platforms, with build provenance.
 
 ## Installation
@@ -289,11 +289,41 @@ The plugin limits what the list keeps:
 - It never keeps the whole value. It makes the characters to show when it adds a row.
 - It keeps the list in its memory only, and never writes it to disk. The request log of CLIProxyAPI skips the Management API, so the log does not record the list either.
 - It drops a row 1 hour after the last request that held the value. A row marked **Sent unchanged** stays until you forget it, because you must rotate that secret.
-- It keeps at most 100 rows. When the list is full, it drops the row seen least recently, and a row marked **Sent unchanged** only when all rows have that mark.
+- It keeps at most 100 rows. When the list is full, it drops the row seen least recently: first a row marked **Not replaced**, then a replaced secret, and a row marked **Sent unchanged** last.
 - It clears the list when you turn the setting off, when the settings have an error, and when CLIProxyAPI stops or restarts.
 
 The page shows the list only after you click **Show the list**, and **Hide** removes it from the page again.
 **Forget** removes one row, and **Forget all** removes every row.
+
+### Find what the rules miss
+
+A secret that no rule replaces goes to the model API unchanged.
+While the list is on, the plugin also looks for these values, and lists them as **Not replaced**.
+It never replaces them, so a wrong match does not change the prompt.
+A value is listed when one of these finds it:
+
+| Reason | What found it | What to do if it is a secret |
+|---|---|---|
+| Rule off | A rule that `disabled_rules` turns off. | **Turn on rule** opens the Settings tab with the rule turned on. |
+| Allowed | A rule found it, but a pattern in `allow` fully matches it. | Make the pattern narrower. |
+| Too short | A rule found it, but it is shorter than `min_length`. | Lower `min_length`. A low value also replaces short words. |
+| Watch | `watch-assignment`: a value after a key name that sounds like a secret, such as `DB_PASSWORD=` or `"api_key":`. | **Add a rule** opens the Settings tab with an extra rule for the values after that key name. |
+| Watch | `watch-high-entropy`: a random string of 24 or more characters with small and capital letters and digits. UUIDs and hex hashes are left out. | Add an extra rule for its format. |
+| Watch | A rule of your own in `watch_rules`. | Copy it to `extra_rules`. |
+
+Each row also shows the key name before the value, when there is one, such as `DB_PASSWORD`.
+The key name helps you tell a secret from a code name.
+The plugin keeps at most 32 characters of it, and leaves out the user name of a URL.
+
+Rotate a value that is a secret: it already went to the model API.
+For a value that is not a secret, click **Not a secret**.
+The plugin then skips that value until the list is turned off or CLIProxyAPI restarts.
+It keeps only the ID of the value, which is a keyed hash, as a placeholder is.
+
+The watch costs time: while the list is on, a scan of a new text takes about 3 times as long.
+History that the client sends again comes from the scan cache, so it is not scanned again.
+**Test a value** on the Settings tab also shows the watch values of a text.
+The watch finds only what its patterns describe, so some secrets still go through unnoticed.
 
 Before you turn on the list, know these risks:
 
@@ -323,6 +353,7 @@ All keys are optional.
 | `memory_limit_mib` | 256 | Soft limit for the Go heap of the plugin. Above it, the plugin collects garbage more often. |
 | `request_ttl_seconds` | 3600 | The plugin forgets a request with no completion after this idle time. |
 | `show_recent_secrets` | false | Keep a list of recent secrets, with only their first and last characters, in memory for the status page. See [Recent secrets](#recent-secrets). |
+| `watch_rules` | none | List of rules in the format of `extra_rules`. Their values are listed as **Not replaced**, never replaced. They run only while `show_recent_secrets` is true. See [Find what the rules miss](#find-what-the-rules-miss). |
 
 The built-in rule IDs are `sk-prefixed-key`, `jwt-any-boundary`, `url-credentials`, and `private-key`.
 For the gitleaks rule IDs, see the [gitleaks default config](https://github.com/gitleaks/gitleaks/blob/master/config/gitleaks.toml).
@@ -344,7 +375,7 @@ secretguard:
       entropy: 3
 ```
 
-An extra rule has these fields:
+An extra rule, and a watch rule, has these fields:
 
 | Field | Description |
 |---|---|
@@ -378,7 +409,7 @@ This is the message when `key_file` names a file that is not there:
 ## Limitations
 
 - **No protection when the plugin is not loaded.** If `plugins.enabled` is false, the file is in the wrong directory, or CLIProxyAPI is older than v8.1.27, CLIProxyAPI sends requests without the plugin. Check the `plugin registered` log line after each change, also after a CLIProxyAPI update.
-- **Pattern-based detection.** A secret that no rule matches goes to the model API unchanged. Add `extra_rules` for your own formats.
+- **Pattern-based detection.** A secret that no rule matches goes to the model API unchanged. Add `extra_rules` for your own formats. The [watch rules](#find-what-the-rules-miss) show some of the values that the rules miss, but not all.
 - **Signed fields stay unchanged.** Thinking text, signatures, and encrypted reasoning go to the model API as they are, because the provider checks their signatures. A secret in these fields usually comes from history that was sent before you installed the plugin. Start a new session to remove it.
 - **Base64 data is not scanned.** Images and other base64 data go to the model API as they are.
 - **Reasoning text keeps placeholders.** The plugin does not restore reasoning text in answers. Your client sees placeholders there, and the real values never go back into signed fields.
@@ -388,7 +419,7 @@ This is the message when `key_file` names a file that is not there:
 - **Memory use.** A scan holds about 3 copies of the request body. Set `max_body_bytes` below one third of the memory that is free for CLIProxyAPI.
 - **Status page in Home mode.** When `home.enabled` is true, CLIProxyAPI does not serve plugin pages or the Management API, so the status page is not available.
 - **The page itself is public.** CLIProxyAPI serves plugin pages without authentication. The page holds no data: everything it shows comes from the Management API, which needs the management key.
-- **Recent secrets show only what the plugin found.** A secret that no rule matches is not in the list. Use **Test a value** on the Settings tab to check a value that is missing.
+- **Recent secrets show only what the plugin found.** A secret that no rule and no watch rule matches is not in the list. Use **Test a value** on the Settings tab to check a value that is missing.
 
 ## Contributing
 

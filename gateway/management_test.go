@@ -16,6 +16,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 
 	"secretguard/internal/fake"
+	"secretguard/recent"
 
 	stats "secretguard/metrics"
 )
@@ -383,6 +384,77 @@ func TestRecentSecrets(t *testing.T) {
 	reconfigure(t, plugin, "key_file: /nonexistent/key\nshow_recent_secrets: true\n")
 	if list, _ := recentList(t, plugin); list.Enabled || len(list.Items) != 0 {
 		t.Fatalf("broken settings must turn the list off: %+v", list)
+	}
+}
+
+func TestWatchRulesInRecentSecrets(t *testing.T) {
+	keyLine := "key_file: " + writeKey(t, strings.Repeat("0f", 32)+"\n") + "\n"
+	plugin := NewPlugin()
+	register(t, plugin, keyLine+"show_recent_secrets: true\nwatch_rules:\n  - id: zz-token\n    regex: '\\bzz_([a-z0-9]{10,})'\n    secret_group: 1\n")
+	password, custom := "Tr0ub4dor-3x", "zz_abcdef123456"
+	body := `{"messages":[{"role":"user","content":` + quote("DB_PASSWORD="+password+" and "+custom) + `}]}`
+	reply := intercept(t, plugin, pluginabi.MethodRequestInterceptBefore, pluginapi.RequestInterceptRequest{RequestID: "watch", SourceFormat: "openai", Body: []byte(body)})
+	if len(reply.BodyEdits) != 0 {
+		t.Fatal("watch values must go upstream unchanged")
+	}
+	list, raw := recentList(t, plugin)
+	if strings.Contains(raw, password) || strings.Contains(raw, custom) {
+		t.Fatal("the list must never hold a whole value")
+	}
+	byRule := map[string]recent.Item{}
+	for _, item := range list.Items {
+		byRule[item.Rule] = item
+	}
+	if got := byRule["watch-assignment"]; got.NotReplaced != "watch" || got.Context != "DB_PASSWORD" || got.Placeholder != "" {
+		t.Fatalf("assignment = %+v", got)
+	}
+	if got := byRule["zz-token"]; got.NotReplaced != "watch" {
+		t.Fatalf("watch rule = %+v", got)
+	}
+	if summary := status(t, plugin).RecentSecrets; summary.NotReplaced != 2 {
+		t.Fatalf("summary = %+v", summary)
+	}
+
+	dismissed := decodeJSON[RecentStatus](t, manage(t, plugin, http.MethodPost, dismissPath, map[string]any{"id": byRule["zz-token"].ID}, nil))
+	if len(dismissed.Items) != 1 {
+		t.Fatalf("dismiss: %+v", dismissed)
+	}
+	intercept(t, plugin, pluginabi.MethodRequestInterceptBefore, pluginapi.RequestInterceptRequest{RequestID: "again", SourceFormat: "openai", Body: []byte(body)})
+	if list, _ := recentList(t, plugin); len(list.Items) != 1 {
+		t.Fatalf("a dismissed value came back: %+v", list)
+	}
+	if bad := manage(t, plugin, http.MethodPost, dismissPath, map[string]any{"id": "nothing"}, nil); bad.StatusCode != http.StatusBadRequest {
+		t.Fatalf("dismiss of an unknown ID: %d", bad.StatusCode)
+	}
+}
+
+func TestValidateWatchRules(t *testing.T) {
+	result := decodeJSON[ValidationResult](t, manage(t, configured(t), http.MethodPost, validatePath, map[string]any{
+		"extra_rules": []map[string]any{{"id": "mine", "regex": "a"}},
+		"watch_rules": []map[string]any{
+			{"id": "github-pat", "regex": "a"},
+			{"id": "mine", "regex": "a"},
+			{"id": "watch-high-entropy", "regex": "a"},
+			{"id": "bad", "regex": "("},
+			{"id": "twice", "regex": "a"},
+			{"id": "twice", "regex": "a"},
+		},
+	}, nil))
+	fields := map[string]bool{}
+	for _, failure := range result.Errors {
+		fields[failure.Field] = true
+	}
+	for _, field := range []string{"watch_rules.0.id", "watch_rules.1.id", "watch_rules.2.id", "watch_rules.3.regex", "watch_rules.5.id"} {
+		if !fields[field] {
+			t.Errorf("no error for %s: %+v", field, result.Errors)
+		}
+	}
+}
+
+func TestTestEndpointShowsWatchValues(t *testing.T) {
+	result := decodeJSON[TestResult](t, manage(t, configured(t), http.MethodPost, testPath, map[string]any{"settings": map[string]any{"key_file": writeKey(t, strings.Repeat("0f", 32))}, "value": "DB_PASSWORD=Tr0ub4dor-3x"}, nil))
+	if len(result.Findings) != 1 || result.Findings[0].Reason != "watch" || result.Findings[0].Replaced || result.Findings[0].Rule != "watch-assignment" {
+		t.Fatalf("findings = %+v", result.Findings)
 	}
 }
 

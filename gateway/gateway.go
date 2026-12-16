@@ -196,7 +196,10 @@ func (g *Gateway) recordRecent(secrets []redact.Secret) {
 	}
 	findings := make([]recent.Finding, len(secrets))
 	for index, secret := range secrets {
-		findings[index] = recent.Finding{ID: secret.ID, Placeholder: secret.Placeholder, Rule: secret.Rule, Value: secret.Value, ExposedIn: secret.ExposedIn}
+		findings[index] = recent.Finding{
+			ID: secret.ID, Placeholder: secret.Placeholder, Rule: secret.Rule, Value: secret.Value, ExposedIn: secret.ExposedIn,
+			NotReplaced: secret.Reason, Detail: secret.Detail, Context: secret.Context,
+		}
 	}
 	g.recent.Record(findings)
 }

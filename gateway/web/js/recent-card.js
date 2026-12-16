@@ -1,6 +1,6 @@
 import { alert, badge, cardHeader, createPinSlot, element, replaceContent } from './dom.js';
 import { formatNumber, formatTime, formatWindow } from './format.js';
-import { exposure, filterItems, maskedValue, pinnedTooOld, searchQuery, seenIn } from './recent-model.js';
+import { exposure, filterItems, maskedValue, missReason, pinnedTooOld, searchQuery, seenIn, STATES, stateOf, suggestedRule, withState } from './recent-model.js';
 import { withTooltip } from './tooltip.js';
 
 const COLUMNS = 6;
@@ -14,16 +14,19 @@ function idleText(seconds) {
   return seconds % 3600 === 0 ? plural(seconds / 3600, 'hour', 'hours') : plural(Math.round(seconds / 60), 'minute', 'minutes');
 }
 
-function countText(count, exposed) {
-  const total = plural(count, 'secret', 'secrets');
-  return exposed > 0 ? `${total}, ${formatNumber(exposed)} sent unchanged` : total;
+function countText(count, exposed, notReplaced) {
+  const parts = [plural(count, 'value', 'values')];
+  if (exposed > 0) parts.push(`${formatNumber(exposed)} sent unchanged`);
+  if (notReplaced > 0) parts.push(`${formatNumber(notReplaced)} not replaced`);
+  return parts.join(', ');
 }
 
 // createRecentCard returns the Recent secrets card. The page loads the list
 // only after a person asks to see it, and drops it on Hide, so the parts of
 // secrets are not on screen or in the tab by default.
-export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onClearPin }) {
+export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurnOnRule, onAddRule, onClearPin }) {
   let status = null;
+  let state = 'all';
   let pinned = null;
   let list = null;
   let shown = false;
@@ -52,6 +55,22 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onClea
     },
   });
   const toolbarText = element('span', { class: 'toolbar__text' });
+  const stateButtons = STATES.map((option) =>
+    element(
+      'button',
+      {
+        class: 'segmented__button',
+        type: 'button',
+        'aria-pressed': String(option.key === state),
+        onclick: () => {
+          state = option.key;
+          renderTable();
+        },
+      },
+      option.label,
+    ),
+  );
+  const stateFilter = element('div', { class: 'segmented recent__states', role: 'group', 'aria-label': 'Show rows by state' }, stateButtons);
   const pinSlot = createPinSlot(formatWindow, onClearPin);
   const forgetAllButton = element('button', { class: 'button button--small button--ghost button--danger', type: 'button', onclick: () => forget({ all: true }) }, 'Forget all');
   const hideButton = element('button', { class: 'button button--small', type: 'button', onclick: hide }, 'Hide');
@@ -60,7 +79,7 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onClea
   const listView = element(
     'div',
     null,
-    element('div', { class: 'toolbar' }, searchInput, pinSlot.element, toolbarText, element('span', { class: 'toolbar__end recent__actions' }, forgetAllButton, hideButton)),
+    element('div', { class: 'toolbar' }, searchInput, stateFilter, pinSlot.element, toolbarText, element('span', { class: 'toolbar__end recent__actions' }, forgetAllButton, hideButton)),
     notice,
     element(
       'div',
@@ -116,6 +135,18 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onClea
     if (shown && !cardElement.contains(document.activeElement)) searchInput.focus();
   }
 
+  async function dismiss(id) {
+    try {
+      const next = await client.dismissRecent(id);
+      if (shown) list = next;
+      error = '';
+    } catch (failure) {
+      error = failure.message;
+    }
+    render();
+    if (shown && !cardElement.contains(document.activeElement)) searchInput.focus();
+  }
+
   async function reveal() {
     shown = true;
     render();
@@ -155,7 +186,7 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onClea
   );
   replaceContent(
     intro,
-    'The secrets that the plugin replaced in the last hour, with only the first and last characters of each. ',
+    'The secrets that the plugin replaced in the last hour, and the values that its watch rules found but no rule replaced, with only the first and last characters of each. ',
     'Each client key gets its own placeholders, so one value can have more than one row. ',
     'The list is in the memory of the plugin only.',
   );
@@ -175,7 +206,10 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onClea
       setView(offView);
       return;
     }
-    aside.textContent = countText(shown && list ? list.items.length : summary.count, shown && list ? list.items.filter((item) => item.exposed).length : summary.exposed);
+    const counted = shown && list ? list.items : null;
+    aside.textContent = counted
+      ? countText(counted.length, withState(counted, 'exposed').length, withState(counted, 'not_replaced').length)
+      : countText(summary.count, summary.exposed, summary.not_replaced ?? 0);
     intro.hidden = false;
     if (!shown) {
       setView(hiddenView);
@@ -194,11 +228,17 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onClea
       return;
     }
     const items = list.items ?? [];
-    const visible = filterItems(seenIn(items, pinned), query);
+    const visible = withState(filterItems(seenIn(items, pinned), query), state);
     pinSlot.set(pinned);
-    // The card header has the count. The toolbar tells what a search or a
-    // pinned time hides.
-    toolbarText.textContent = (query || pinned) && items.length > 0 ? `${formatNumber(visible.length)} of ${formatNumber(items.length)} shown` : '';
+    stateButtons.forEach((button, index) => {
+      const option = STATES[index];
+      button.setAttribute('aria-pressed', String(option.key === state));
+      const count = withState(items, option.key).length;
+      button.textContent = option.key === 'all' ? option.label : `${option.label} ${formatNumber(count)}`;
+    });
+    // The card header has the count. The toolbar tells what a search, a
+    // state or a pinned time hides.
+    toolbarText.textContent = (query || pinned || state !== 'all') && items.length > 0 ? `${formatNumber(visible.length)} of ${formatNumber(items.length)} shown` : '';
     forgetAllButton.disabled = items.length === 0;
     if (items.length === 0) {
       setEmpty('No secret in the last hour.');
@@ -212,6 +252,10 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onClea
     // A range that starts before the list keeps data shows the part it has.
     const partly = pinned && pinned.from < Math.floor(new Date(status.now).getTime() / 60000) * 60 - idleSeconds;
     if (partly) toolbarText.textContent = `${toolbarText.textContent}. The list has only the last ${idleText(idleSeconds)} of this time.`;
+    if (visible.length === 0 && state !== 'all' && !query && !pinned) {
+      setEmpty(`No row is ${STATES.find((option) => option.key === state).label.toLowerCase()}.`);
+      return;
+    }
     if (visible.length === 0 && pinned && !query) {
       setEmpty(`No request held a secret of the list at ${formatWindow(pinned)}.`);
       return;
@@ -236,6 +280,24 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onClea
     replaceContent(tableBody, visible.map((item) => itemRow(item, turnOff.has(item.rule))));
   }
 
+  // ruleAction links a value that no rule replaced to the fix of its reason.
+  function ruleAction(item) {
+    if (stateOf(item) !== 'not_replaced') return null;
+    const link = (label, title, onclick) => element('button', { class: 'link-button recent__link', type: 'button', title, onclick }, label);
+    switch (item.not_replaced) {
+      case 'rule_off':
+        return link('Turn on rule', 'Opens the Settings tab with this rule turned on, to save.', () => onTurnOnRule(item.rule));
+      case 'allowed':
+      case 'too_short':
+        return link('Open the settings', 'Change the allowed values or min_length on the Settings tab.', onOpenSettings);
+      default: {
+        const rule = suggestedRule(item);
+        if (!rule) return null;
+        return link('Add a rule', `Opens the Settings tab with an extra rule for the values after ${item.context}, to check and save.`, () => onAddRule(rule));
+      }
+    }
+  }
+
   function canTurnOff(id) {
     const rule = (status?.rules ?? []).find((candidate) => candidate.id === id);
     return Boolean(rule) && !rule.disabled && rule.source !== 'extra' && rule.source !== 'removed';
@@ -258,11 +320,20 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onClea
           'div',
           { class: 'recent__secret' },
           masked.shown ? element('code', { class: 'recent__value' }, masked.text) : element('span', { class: 'recent__hidden-value' }, masked.text),
-          element('span', { class: 'recent__length' }, plural(item.length, 'character', 'characters')),
+          element(
+            'span',
+            { class: 'recent__length' },
+            plural(item.length, 'character', 'characters'),
+            item.context ? [', after ', element('code', { class: 'recent__context' }, item.context)] : null,
+          ),
         ),
       ),
       element('td', null, stateCell(item)),
-      element('td', { class: 'column--placeholder' }, element('code', null, item.placeholder)),
+      element(
+        'td',
+        { class: 'column--placeholder' },
+        item.placeholder ? element('code', null, item.placeholder) : element('span', { class: 'recent__none', title: 'No placeholder: the value went to the model API as it is.' }, 'None'),
+      ),
       element(
         'td',
         null,
@@ -270,7 +341,8 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onClea
           'div',
           { class: 'recent__rule' },
           element('code', null, item.rule),
-          turnOff
+          ruleAction(item),
+          turnOff && stateOf(item) !== 'not_replaced'
             ? element(
                 'button',
                 {
@@ -292,11 +364,22 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onClea
           'div',
           { class: 'recent__seen' },
           element('span', { title: `First seen ${formatTime(item.first_seen)}` }, formatTime(item.last_seen)),
-          element(
-            'button',
-            { class: 'button button--ghost button--small', type: 'button', 'aria-label': `Forget ${item.placeholder}`, onclick: () => forget({ id: item.id }) },
-            'Forget',
-          ),
+          stateOf(item) === 'not_replaced'
+            ? element(
+                'button',
+                {
+                  class: 'button button--ghost button--small',
+                  type: 'button',
+                  title: 'Hide this value, and skip it from now on until the list is turned off or CLIProxyAPI restarts.',
+                  onclick: () => dismiss(item.id),
+                },
+                'Not a secret',
+              )
+            : element(
+                'button',
+                { class: 'button button--ghost button--small', type: 'button', 'aria-label': `Forget ${item.placeholder}`, onclick: () => forget({ id: item.id }) },
+                'Forget',
+              ),
         ),
       ),
     );
@@ -326,6 +409,12 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onClea
 }
 
 function stateCell(item) {
+  if (stateOf(item) === 'not_replaced') {
+    return withTooltip(
+      element('button', { class: 'recent__why', type: 'button' }, badge('warning', 'Not replaced'), element('span', { class: 'recent__why-mark recent__why-mark--warning', 'aria-hidden': 'true' }, '?')),
+      () => missDetails(item),
+    );
+  }
   if (!item.exposed) return badge('success', 'Replaced');
   const explained = exposure(item);
   const trigger = withTooltip(
@@ -362,6 +451,23 @@ function exposureDetails(item, explained) {
       element('dd', null, formatTime(item.exposed_at)),
     ),
     element('p', { class: 'tooltip__action' }, 'Rotate this secret. Then start a new session, so the client stops sending the old text, and forget this row.'),
+  ];
+}
+
+function missDetails(item) {
+  const reason = missReason(item);
+  return [
+    element('p', { class: 'tooltip__title' }, 'This value went to the model API as it is'),
+    element(
+      'dl',
+      { class: 'tooltip__rows' },
+      element('dt', null, 'Why listed'),
+      element('dd', null, reason.why),
+      item.context ? [element('dt', null, 'Key name'), element('dd', null, element('code', null, item.context))] : null,
+      element('dt', null, 'Why not replaced'),
+      element('dd', null, 'No secret rule that is on replaces it. A watch value is only listed, so a wrong match does not change the prompt.'),
+    ),
+    element('p', { class: 'tooltip__action tooltip__action--warning' }, `If it is a secret, rotate it. ${reason.fix} If it is not, mark it as not a secret.`),
   ];
 }
 

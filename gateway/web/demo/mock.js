@@ -78,6 +78,9 @@
     'twitter-api-secret', 'twitter-bearer-token', 'typeform-api-token', 'vault-batch-token', 'vault-service-token',
     'yandex-access-token', 'yandex-api-key', 'yandex-aws-access-token', 'zendesk-secret-key',
   ];
+  // The built-in watch rules, and a pattern that stands for the key name rule.
+  const WATCH_RULES = ['watch-assignment', 'watch-high-entropy'];
+  const WATCH_ASSIGNMENT = /(?:passw(?:or)?d|secret|token|api[_-]?key)[a-z0-9_.-]*["']?\s*[:=]\s*["']?([^\s"'`,;]{6,})/gi;
   const BUILTIN_RULES = ['sk-prefixed-key', 'jwt-any-boundary', 'url-credentials'];
   // In the demo, the key files that exist. With ?broken, the configured file is missing.
   const KEY_FILES = new Set(BROKEN ? [] : ['/run/secrets/secretguard/key']);
@@ -92,6 +95,7 @@
     disabled_rules: ['generic-api-key'],
     extra_rules: [{ id: 'internal-token', regex: '\\b(itk_[A-Za-z0-9]{32})\\b', secret_group: 1, keywords: ['itk_'], entropy: 3 }],
     show_recent_secrets: true,
+    watch_rules: [{ id: 'build-ticket', regex: '\\bBT-([A-Za-z0-9]{12,})', secret_group: 1, keywords: ['bt-'] }],
   };
   let recentItems = [];
   let conflictShown = false;
@@ -137,8 +141,8 @@
       if (!known.has(id)) fail(`disabled_rules.${index}`, `No rule has the ID "${id}". To stop an extra rule, remove it.`);
     });
     const seen = new Set();
-    (candidate.extra_rules ?? []).forEach((rule, index) => {
-      const field = (name) => `extra_rules.${index}.${name}`;
+    // checkRule reports the first problem of one rule, as detect.CheckRule does.
+    const checkRule = (rule, field) => {
       if (!rule.id) return fail(field('id'), 'Needs an id');
       if (!rule.regex) return fail(field('regex'), 'Needs a regex');
       let groups = 0;
@@ -149,9 +153,22 @@
       }
       if ((rule.secret_group ?? 0) > groups) return fail(field('secret_group'), `Secret_group ${rule.secret_group} does not exist: the regex has ${groups} capture groups`);
       if ((rule.entropy ?? 0) < 0 || (rule.entropy ?? 0) > 8) return fail(field('entropy'), 'Entropy must be from 0 to 8 bits per character');
+      return true;
+    };
+    (candidate.extra_rules ?? []).forEach((rule, index) => {
+      const field = (name) => `extra_rules.${index}.${name}`;
+      if (checkRule(rule, field) !== true) return;
       if (seen.has(rule.id)) fail(field('id'), `Another extra rule has the ID "${rule.id}".`);
       else if (known.has(rule.id) && !disabled.has(rule.id)) fail(field('id'), `The rule "${rule.id}" exists already. Use another ID, or turn that rule off first.`);
       seen.add(rule.id);
+    });
+    const watchSeen = new Set();
+    (candidate.watch_rules ?? []).forEach((rule, index) => {
+      const field = (name) => `watch_rules.${index}.${name}`;
+      if (checkRule(rule, field) !== true) return;
+      if (watchSeen.has(rule.id)) fail(field('id'), `Another watch rule has the ID "${rule.id}".`);
+      else if (known.has(rule.id) || seen.has(rule.id) || WATCH_RULES.includes(rule.id)) fail(field('id'), `The rule "${rule.id}" exists already. Use another ID.`);
+      watchSeen.add(rule.id);
     });
     return errors;
   }
@@ -176,6 +193,7 @@
       disabled_rules: candidate.disabled_rules ?? [],
       extra_rules: candidate.extra_rules ?? [],
       show_recent_secrets: candidate.show_recent_secrets === true,
+      watch_rules: candidate.watch_rules ?? [],
     };
     // As in the plugin: off, or broken settings, forget the list. On fills it
     // as if new requests came in.
@@ -195,19 +213,29 @@
   function sampleRecent() {
     const MINUTE = 60 * 1000;
     const samples = [
-      { rule: 'github-pat', head: 'gh' + 'p_', tail: 'x9Q2', length: 40, requests: 37, first: 48, last: 0.2, exposed: 46, exposedIn: ['thinking'] },
+      { rule: 'github-pat', head: 'gh' + 'p_', tail: 'x9Q2', length: 40, requests: 37, first: 48, last: 0.2, exposed: 46, exposedIn: ['thinking'], context: 'GITHUB_TOKEN' },
       { rule: 'sk-prefixed-key', head: 'sk-p', tail: 'u8Zq', length: 164, requests: 212, first: 55, last: 0.1 },
       { rule: 'url-credentials', head: 'pg', tail: 'w0', length: 18, requests: 64, first: 31, last: 1.5 },
-      { rule: 'aws-access-token', head: 'AK', tail: 'Q7', length: 20, requests: 12, first: 22, last: 6 },
-      { rule: 'generic-api-key', head: '9f3a', tail: 'c21e', length: 40, requests: 5, first: 14, last: 9 },
+      { rule: 'aws-access-token', head: 'AK', tail: 'Q7', length: 20, requests: 12, first: 22, last: 6, context: 'AWS_ACCESS_KEY_ID' },
+      // generic-api-key is off in the demo settings.
+      { rule: 'generic-api-key', head: '9f3a', tail: 'c21e', length: 40, requests: 5, first: 14, last: 9, notReplaced: 'rule_off', context: 'X_API_KEY' },
+      { rule: 'watch-assignment', head: 'T', tail: 'x', length: 12, requests: 18, first: 26, last: 0.4, notReplaced: 'watch', context: 'DB_PASSWORD' },
+      { rule: 'watch-high-entropy', head: 'a8Kq', tail: 'Zp3m', length: 43, requests: 4, first: 17, last: 3 },
+      { rule: 'build-ticket', head: 'Q7', tail: 'm2', length: 16, requests: 2, first: 9, last: 8, notReplaced: 'watch' },
+      { rule: 'sk-prefixed-key', head: 'sk-t', tail: 'a91F', length: 40, requests: 7, first: 33, last: 5, notReplaced: 'allowed', detail: 'sk-test-[A-Za-z0-9]+', context: 'OPENAI_API_KEY' },
       { rule: 'private-key', head: '', tail: '', length: 1704, requests: 3, first: 12, last: 11 },
       { rule: 'jwt-any-boundary', head: 'eyJh', tail: 'Qssw', length: 212, requests: 8, first: 40, last: 27, exposed: 39, exposedIn: ['reasoning_content', 'thinking'] },
     ];
     return samples.map((sample, index) => {
       const id = placeholderID(index + 1);
+      // The built-in watch rules never replace: their rows have no placeholder.
+      const notReplaced = sample.notReplaced ?? (sample.rule.startsWith('watch-') ? 'watch' : '');
       return {
         id: `[[SECRET_${id}]]`,
-        placeholder: `[[SECRET_${id.slice(0, 8)}]]`,
+        placeholder: notReplaced ? '' : `[[SECRET_${id.slice(0, 8)}]]`,
+        not_replaced: notReplaced,
+        detail: sample.detail ?? '',
+        context: sample.context ?? '',
         rule: sample.rule,
         head: sample.head,
         tail: sample.tail,
@@ -411,6 +439,7 @@
         enabled: Boolean(applied.effective?.show_recent_secrets),
         count: recentItems.length,
         exposed: recentItems.filter((item) => item.exposed).length,
+        not_replaced: recentItems.filter((item) => item.not_replaced).length,
       },
     };
   }
@@ -445,6 +474,14 @@
       if (match.length < minimum) return { rule, match, replaced: false, reason: 'too_short' };
       return { rule, match, replaced: true, reason: 'replaced' };
     });
+    // The watch: the built-in key name rule, and the watch rules.
+    const watched = [...value.matchAll(WATCH_ASSIGNMENT)].map((match) => ['watch-assignment', match[1]]);
+    for (const rule of candidate.watch_rules ?? []) {
+      for (const match of value.matchAll(goRegExp(rule.regex))) watched.push([rule.id, match[rule.secret_group ?? 0]]);
+    }
+    for (const [rule, match] of watched) {
+      if (match && !findings.some((finding) => finding.match === match)) findings.push({ rule, match, replaced: false, reason: 'watch' });
+    }
     return { ok: true, errors: [], findings };
   }
 
@@ -479,6 +516,13 @@
       const target = JSON.parse(options.body);
       if (Boolean(target.id) === Boolean(target.all)) return json({ error: 'send {"id": "<id>"} or {"all": true}' }, { status: 400 });
       recentItems = target.all ? [] : recentItems.filter((item) => item.id !== target.id);
+      return json(recentList());
+    }
+    if (path === '/v0/management/secretguard/recent/dismiss' && method === 'POST') {
+      const target = JSON.parse(options.body);
+      const item = recentItems.find((candidate) => candidate.id === target.id);
+      if (!item?.not_replaced) return json({ error: 'send {"id": "<id>"} of a value that was not replaced' }, { status: 400 });
+      recentItems = recentItems.filter((candidate) => candidate.id !== item.id);
       return json(recentList());
     }
     if (path === '/v8/management/config/server/shutdown-timeout') return json({ error: 'not_found' }, { status: 404 });

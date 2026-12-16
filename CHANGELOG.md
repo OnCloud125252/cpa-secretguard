@@ -19,6 +19,13 @@ The newest release is at the top.
   - The list is in the plugin memory only. It is cleared when the setting is off, when the settings break, and when CLIProxyAPI restarts.
 - The trends and the rule counts keep the last 48 hours, and both have a 48 h range.
   The page asks the status only for the history that it shows, with `?range=<seconds>`.
+- While the list of recent secrets is on, the plugin also lists values that no rule replaced, as **Not replaced**, so you can see what the rules miss:
+  values of rules that are turned off, values that `allow` or `min_length` let through, values after key names such as `DB_PASSWORD=`, long random strings, and values of your own `watch_rules`.
+  It never replaces these values.
+  Each row has a fix: turn the rule on, or add an extra rule for the key name.
+  **Not a secret** hides a value until the list is turned off or CLIProxyAPI restarts.
+  Each row of the list also shows the key name before the value.
+  **Test a value** shows the watch values of a text.
 - Click a trend chart to pin one minute, or drag across it to pin a range. The Rules table and the recent secrets show that time only, until you clear it.
 - Click a legend item to show only that item on its chart, or ⌘ or Ctrl and click to add or remove one. The scale fits the shown items.
 - Pinch, or Ctrl or ⌘ and scroll, to zoom the charts. Swipe or Shift and scroll to move. Double-click or **Reset zoom** to show the whole range.

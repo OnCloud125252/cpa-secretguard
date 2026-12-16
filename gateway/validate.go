@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"secretguard/detect"
@@ -118,6 +119,25 @@ func checkFields(config Config) []FieldError {
 		}
 		seen[rule.ID] = true
 	}
+
+	// A watch rule ID names its rows in the list of recent secrets, so it must
+	// not be the ID of a secret rule, on or off.
+	watchSeen := map[string]bool{}
+	for index, rule := range config.WatchRules {
+		field := func(name string) string { return fmt.Sprintf("watch_rules.%d.%s", index, name) }
+		var ruleError *detect.RuleError
+		if err := detect.CheckRule(rule); errors.As(err, &ruleError) {
+			fail(field(ruleError.Field), "%s", capitalize(ruleError.Message))
+			continue
+		}
+		switch {
+		case watchSeen[rule.ID]:
+			fail(field("id"), "Another watch rule has the ID %q.", rule.ID)
+		case known[rule.ID] || seen[rule.ID] || slices.Contains(detect.WatchRuleIDs, rule.ID):
+			fail(field("id"), "The rule %q exists already. Use another ID.", rule.ID)
+		}
+		watchSeen[rule.ID] = true
+	}
 	return errs
 }
 
@@ -136,7 +156,9 @@ type TestRequest struct {
 }
 
 // TestFinding is one value that a rule found. Reason is "replaced",
-// "allowed" (Allow names the pattern) or "too_short".
+// "allowed" (Allow names the pattern), "too_short", or "watch" for a value
+// that only a watch rule or a rule that is off finds. A watch value is listed
+// in the recent secrets, but not replaced.
 type TestFinding struct {
 	Rule     string `json:"rule"`
 	Match    string `json:"match"`
@@ -198,6 +220,16 @@ func Test(raw []byte) TestResult {
 			finding.Replaced, finding.Reason = false, "too_short"
 		}
 		findings = append(findings, finding)
+	}
+	// The watch values, as the list of recent secrets would show them.
+	watch, err := newWatch(values)
+	if err != nil {
+		return TestResult{Errors: []FieldError{{Message: err.Error()}}, Findings: []TestFinding{}}
+	}
+	for _, miss := range watch.Detect(request.Value) {
+		if !slices.ContainsFunc(findings, func(finding TestFinding) bool { return finding.Match == miss.Value }) {
+			findings = append(findings, TestFinding{Rule: miss.Rule, Match: miss.Value, Reason: "watch"})
+		}
 	}
 	return TestResult{OK: true, Errors: []FieldError{}, Findings: findings}
 }

@@ -12,7 +12,7 @@ const BLOCK_CODES = [
 
 // createOverview returns the Overview tab. Every part is made once and updated
 // in place, so a refresh keeps focus, scroll positions and chart state.
-export function createOverview({ client, onOpenSettings, onToggleRule, onTurnOffRule, onRangeChange }) {
+export function createOverview({ client, onOpenSettings, onToggleRule, onTurnOffRule, onTurnOnRule, onAddRule, onRangeChange }) {
   const alerts = element('div', { class: 'stack' });
   const notices = element('div', { class: 'stack' });
   const exposedAlert = createExposedAlert(() => recent.show());
@@ -32,7 +32,7 @@ export function createOverview({ client, onOpenSettings, onToggleRule, onTurnOff
   const pluginBody = element('div');
   const stops = createStopsCard();
   const rules = createRulesCard({ onToggle: onToggleRule, onOpenSettings, onClearPin: clearPin, onRangeChange });
-  const recent = createRecentCard({ client, onOpenSettings, onTurnOffRule, onClearPin: clearPin });
+  const recent = createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurnOnRule, onAddRule, onClearPin: clearPin });
   const loading = element('p', { class: 'loading' }, 'Loading…');
   const content = element(
     'div',
