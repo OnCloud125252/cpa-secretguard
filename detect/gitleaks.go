@@ -2,7 +2,6 @@ package detect
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 	"sync"
 
@@ -16,15 +15,15 @@ import (
 
 // Rule is an extra regular-expression rule in gitleaks terms.
 type Rule struct {
-	ID string `yaml:"id"`
+	ID string `yaml:"id" json:"id"`
 	// Regex must match the whole secret, or capture it in SecretGroup.
-	Regex       string `yaml:"regex"`
-	SecretGroup int    `yaml:"secret_group"`
+	Regex       string `yaml:"regex" json:"regex"`
+	SecretGroup int    `yaml:"secret_group" json:"secret_group,omitempty"`
 	// Keywords are lower-case words that must occur in the text before the
 	// regular expression runs. Rules without keywords run on every string.
-	Keywords []string `yaml:"keywords"`
+	Keywords []string `yaml:"keywords" json:"keywords,omitempty"`
 	// Entropy drops secrets with a Shannon entropy at or below this value.
-	Entropy float64 `yaml:"entropy"`
+	Entropy float64 `yaml:"entropy" json:"entropy,omitempty"`
 }
 
 // GitleaksOptions changes the default gitleaks rule set.
@@ -84,21 +83,15 @@ func loadDefaultConfig() (gitleaksconfig.Config, error) {
 }
 
 func addRule(config *gitleaksconfig.Config, rule Rule) error {
-	if rule.ID == "" || rule.Regex == "" {
-		return fmt.Errorf("extra rule needs an id and a regex")
+	// gitleaks.regexp only offers MustCompile. CheckRule compiles the pattern
+	// first, so a bad pattern is an error and not a panic.
+	if err := CheckRule(rule); err != nil {
+		return err
 	}
 	if _, ok := config.Rules[rule.ID]; ok {
-		return fmt.Errorf("extra rule %q has the ID of an existing rule", rule.ID)
-	}
-	// gitleaks.regexp only offers MustCompile. Check the pattern first, so a bad
-	// pattern is an error and not a panic.
-	if _, err := regexp.Compile(rule.Regex); err != nil {
-		return fmt.Errorf("extra rule %q: %w", rule.ID, err)
+		return &RuleError{Rule: rule.ID, Field: "id", Message: "has the ID of an existing rule"}
 	}
 	compiled := gitleaksregexp.MustCompile(rule.Regex)
-	if rule.SecretGroup > compiled.NumSubexp() {
-		return fmt.Errorf("extra rule %q: secret_group %d is larger than the number of groups", rule.ID, rule.SecretGroup)
-	}
 	keywords := make([]string, 0, len(rule.Keywords))
 	for _, keyword := range rule.Keywords {
 		keywords = append(keywords, strings.ToLower(keyword))

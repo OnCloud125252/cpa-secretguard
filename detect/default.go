@@ -43,12 +43,39 @@ var builtinRules = []Rule{
 }
 
 // NewDefault returns the secret detectors: the gitleaks rules, the built-in
-// rules and cut private keys.
+// rules and cut private keys. DisabledRules can name gitleaks and built-in
+// rules.
 func NewDefault(options Options) (*Set, error) {
-	rules := append(append([]Rule(nil), builtinRules...), options.ExtraRules...)
-	gitleaks, err := NewGitleaks(GitleaksOptions{DisabledRules: options.DisabledRules, ExtraRules: rules})
+	disabled := map[string]bool{}
+	for _, id := range options.DisabledRules {
+		disabled[id] = true
+	}
+	// The built-in rules join gitleaks as extra rules, so gitleaks only turns
+	// off its own rules.
+	var gitleaksDisabled []string
+	builtinIDs := map[string]bool{}
+	for _, rule := range builtinRules {
+		builtinIDs[rule.ID] = true
+	}
+	for _, id := range options.DisabledRules {
+		if !builtinIDs[id] {
+			gitleaksDisabled = append(gitleaksDisabled, id)
+		}
+	}
+	var rules []Rule
+	for _, rule := range builtinRules {
+		if !disabled[rule.ID] {
+			rules = append(rules, rule)
+		}
+	}
+	rules = append(rules, options.ExtraRules...)
+	gitleaks, err := NewGitleaks(GitleaksOptions{DisabledRules: gitleaksDisabled, ExtraRules: rules})
 	if err != nil {
 		return nil, err
 	}
-	return NewSet(SetOptions{MinLength: options.MinLength, Allow: options.Allow, Skip: options.Skip}, gitleaks, PrivateKey{})
+	detectors := []Detector{gitleaks}
+	if !disabled[PrivateKeyRule] {
+		detectors = append(detectors, PrivateKey{})
+	}
+	return NewSet(SetOptions{MinLength: options.MinLength, Allow: options.Allow, Skip: options.Skip}, detectors...)
 }
