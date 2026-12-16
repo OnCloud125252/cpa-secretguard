@@ -381,10 +381,35 @@ const MEMORY_PARTS = [
 ];
 const MEMORY_TOTAL_SERIES = MEMORY_PARTS.length;
 
+// drawLimitLabel names the limit line at its right end, when the line is on
+// the chart.
+function drawLimitLabel(plot, chart) {
+  const limit = chart.data?.[MEMORY_TOTAL_SERIES + 1]?.[0];
+  if (!limit || limit > plot.scales.y.max) return;
+  const ratio = devicePixelRatio;
+  const { left, width } = plot.bbox;
+  const y = plot.valToPos(limit, 'y', true);
+  const context = plot.ctx;
+  context.save();
+  context.font = `${11 * ratio}px ${chart.colors.font}`;
+  context.textAlign = 'right';
+  context.textBaseline = 'bottom';
+  const text = `Limit ${formatBytes(limit * MIB)}`;
+  const x = left + width - 4 * ratio;
+  // A band in the card color, so the label stays readable over the areas.
+  const textWidth = context.measureText(text).width;
+  context.fillStyle = withAlpha(chart.colors.card, 0.85);
+  context.fillRect(x - textWidth - 3 * ratio, y - 15 * ratio, textWidth + 6 * ratio, 13 * ratio);
+  context.fillStyle = chart.colors.text;
+  context.fillText(text, x, y - 3 * ratio);
+  context.restore();
+}
+
 function createMemoryChart(trends) {
   const mib = (value) => (value === null ? '-' : formatBytes(value * MIB));
   return new TrendChart({
     onPick: trends.pick,
+    drawExtra: drawLimitLabel,
     legend: [
       {
         label: 'Total',

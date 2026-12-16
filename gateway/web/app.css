@@ -320,11 +320,6 @@ code,
   grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
 }
 
-.grid--details {
-  grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
-  align-items: start;
-}
-
 .grid--three {
   grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
 }
@@ -1277,6 +1272,38 @@ code,
 
 .recent-setting .alert {
   margin-bottom: 0;
+}
+
+/* Details card: 3 compact sections side by side */
+
+.details {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  gap: 16px 32px;
+  font-size: 13px;
+}
+
+.details__section {
+  min-width: 0;
+}
+
+.details__title {
+  margin: 0 0 6px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.details .row {
+  padding: 5px 0;
+}
+
+.details .row:first-child {
+  padding-top: 0;
+}
+
+.details .meter {
+  margin-top: 10px;
 }
 
 /* A time pinned on the charts */

@@ -25,8 +25,8 @@ The newest release is at the top.
 ### Changed
 
 - **Sent unchanged** on the status page counts requests, not signed values. One request with a secret in 3 thinking blocks counts once.
-- The Memory card is now the Scan cache card. The memory of the plugin is on the memory chart, with its parts. The version and the start time are in the page header only.
-- The memory chart scales to the memory of the plugin, not to the memory limit. The limit line shows when the memory comes near it.
+- The Requests, Memory, and Plugin cards are now one compact Details card below the Rules table, so the recent secrets come right after the charts. The memory of the plugin is on the memory chart, with its parts. The version and the start time are in the page header only.
+- The memory chart scales to the memory of the plugin, not to the memory limit. The limit line shows, with its value, when the memory comes near it.
 - Plugin stops are at the bottom of the Overview tab.
 - The Linux build needs glibc 2.17 or later, as the CLIProxyAPI Linux release does. Before, it was built on Debian bookworm, and older systems could not load it.
 - The macOS build needs macOS 12 or later.

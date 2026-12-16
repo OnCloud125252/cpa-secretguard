@@ -242,11 +242,11 @@ The **Overview** tab shows:
 - Whether the plugin protects requests now, or blocks every request because of a configuration error.
 - Counts since the plugin started: scanned requests, requests with secrets, replaced secrets, blocked requests, and requests that sent a secret to the model API unchanged in a signed field.
 - Requests per minute for the last hour, 6 hours, or 24 hours: scanned, with secrets, and blocked. A strip under the chart marks the minutes in which a request sent a secret unchanged.
-- The memory of the plugin for the same time, by what it is for: plugin data such as the compiled rules, the scan cache, the work on requests, free heap that the Go runtime keeps for the next requests, and the Go runtime. The scan cache is an estimate of about 176 bytes per entry. The plugin measures its own data when it applies its settings, with one garbage collection. The memory limit shows as a line when the memory comes near it.
+- The memory of the plugin for the same time, by what it is for: plugin data such as the compiled rules, the scan cache, the work on requests, free heap that the Go runtime keeps for the next requests, and the Go runtime. The scan cache is an estimate of about 176 bytes per entry. The plugin measures its own data when it applies its settings, with one garbage collection. The memory limit shows as a labeled line when the memory comes near it.
 - Click a chart to pin that time: the rules and the recent secrets then show that time only. Click the same point again, or the × on the time, to show all again.
-- Open requests, restored placeholders, the scan cache, and the placeholder key.
 - The [recent secrets](#recent-secrets), when you turn them on.
 - Each rule with the secrets that it replaced, with a switch to turn the rule off.
+- Details: open requests, restored placeholders, blocked requests by cause, the scan cache, and the placeholder key.
 - Each stop of the plugin, from a restart of CLIProxyAPI or a plugin update, with the number of open requests that it cut.
 
 A cut request ends with an error for the client, and the client can send it again.

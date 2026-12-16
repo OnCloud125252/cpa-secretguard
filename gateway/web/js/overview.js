@@ -5,9 +5,9 @@ import { createRecentCard } from './recent-card.js';
 import { createRulesCard } from './rules-card.js';
 
 const BLOCK_CODES = [
-  ['secretguard_malformed_json', 'Body is not valid JSON'],
-  ['secretguard_body_too_large', 'Body is too large'],
-  ['secretguard_internal', 'Internal error or broken settings'],
+  ['secretguard_malformed_json', 'bad JSON'],
+  ['secretguard_body_too_large', 'too large'],
+  ['secretguard_internal', 'internal error or broken settings'],
 ];
 
 // createOverview returns the Overview tab. Every part is made once and updated
@@ -27,9 +27,9 @@ export function createOverview({ client, onOpenSettings, onToggleRule, onTurnOff
   };
   const clearPin = () => setPinned(null);
   const trends = createTrends({ onPick: setPinned });
-  const requestsBody = element('div', { class: 'card__body' });
-  const cacheBody = element('div', { class: 'card__body' });
-  const pluginBody = element('div', { class: 'card__body' });
+  const requestsBody = element('div');
+  const cacheBody = element('div');
+  const pluginBody = element('div');
   const stops = createStopsCard();
   const rules = createRulesCard({ onToggle: onToggleRule, onOpenSettings, onClearPin: clearPin });
   const recent = createRecentCard({ client, onOpenSettings, onTurnOffRule, onClearPin: clearPin });
@@ -39,14 +39,20 @@ export function createOverview({ client, onOpenSettings, onToggleRule, onTurnOff
     { class: 'stack' },
     element('div', null, element('h2', { class: 'section-caption' }, 'Since the plugin started'), stats.element),
     trends.element,
-    element(
-      'div',
-      { class: 'grid grid--details' },
-      card('Requests', null, requestsBody),
-      element('div', { class: 'stack' }, card('Scan cache', null, cacheBody), card('Plugin', null, pluginBody)),
-    ),
     recent.element,
     rules.element,
+    // Facts to look up now and then, in one compact card.
+    card(
+      'Details',
+      null,
+      element(
+        'div',
+        { class: 'card__body details' },
+        detailSection('Requests', requestsBody),
+        detailSection('Scan cache', cacheBody),
+        detailSection('Plugin', pluginBody),
+      ),
+    ),
     stops.element,
   );
   content.hidden = true;
@@ -185,8 +191,25 @@ function requestRows(status) {
       value: formatNumber(counters.expired),
       title: 'CLIProxyAPI sent no completion for these requests within the request time-to-live.',
     },
-    ...BLOCK_CODES.map(([code, label]) => ({ label: `Blocked: ${label}`, value: formatNumber(counters.blocked?.[code]) })),
+    blockedRow(counters.blocked ?? {}),
   ]);
+}
+
+// blockedRow shows the blocked requests in one row, with the codes that
+// blocked any.
+function blockedRow(blocked) {
+  const counts = BLOCK_CODES.map(([code, label]) => ({ label, count: blocked[code] ?? 0 }));
+  const total = counts.reduce((sum, item) => sum + item.count, 0);
+  const parts = counts.filter((item) => item.count > 0).map((item) => `${formatNumber(item.count)} ${item.label}`);
+  return {
+    label: 'Blocked',
+    value: parts.length > 1 ? `${formatNumber(total)} (${parts.join(', ')})` : parts[0] ?? '0',
+    title: BLOCK_CODES.map(([code, label]) => `${label}: ${formatNumber(blocked[code] ?? 0)}`).join('\n'),
+  };
+}
+
+function detailSection(title, body) {
+  return element('section', { class: 'details__section' }, element('h3', { class: 'details__title' }, title), body);
 }
 
 // cacheContent describes the scan cache. The memory of the plugin is on the
@@ -201,15 +224,13 @@ function cacheContent(status) {
         value: formatPercent(cache.hits, lookups),
         title: `${formatNumber(cache.hits)} of ${formatNumber(lookups)} lookups. A hit skips the scan of a string value that the plugin saw before, such as history that the client sends again.`,
       },
-    ]),
-    meter('Entries', `${formatNumber(cache.entries)} of ${formatNumber(cache.capacity)}`, cache.entries / cache.capacity),
-    rows([
       {
         label: 'Memory',
         value: `about ${formatBytes(cache.bytes)}`,
         title: `About 176 bytes per entry. When it is full: about ${formatBytes(cache.capacity * 176)}.`,
       },
     ]),
+    meter('Entries', `${formatNumber(cache.entries)} of ${formatNumber(cache.capacity)}`, cache.entries / cache.capacity),
   ];
 }
 
