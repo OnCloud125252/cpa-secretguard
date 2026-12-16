@@ -2,7 +2,7 @@ import { badge, createPinSlot, element, replaceContent } from './dom.js';
 import { formatNumber, formatWindow } from './format.js';
 
 const PREVIEW_COUNT = 12;
-const SOURCES = { gitleaks: 'gitleaks', builtin: 'Built-in', extra: 'Extra rule', removed: 'Removed' };
+const RULESET_LABELS = { extra: 'Extra rule', removed: 'Removed' };
 const RANGES = [
   { key: 'start', label: 'Since start', seconds: null, description: 'since the plugin started' },
   { key: '48h', label: '48 h', seconds: 48 * 3600, description: 'in the last 48 hours' },
@@ -111,7 +111,7 @@ export function createRulesCard({ onToggle, onOpenSettings, onClearPin, onRangeC
             'tr',
             null,
             element('th', { scope: 'col' }, 'Rule'),
-            element('th', { scope: 'col', class: 'column--source' }, 'Source'),
+            element('th', { scope: 'col', class: 'column--source' }, 'Ruleset'),
             element('th', { scope: 'col' }, 'State'),
             element('th', { scope: 'col', class: 'numeric' }, 'Secrets replaced'),
           ),
@@ -218,14 +218,21 @@ export function createRulesCard({ onToggle, onOpenSettings, onClearPin, onRangeC
   };
 }
 
+// ruleId is the ID of a rule in its ruleset: the key without the ruleset name,
+// which the Ruleset column shows.
+function ruleId(rule) {
+  const prefix = `${rule.ruleset}/`;
+  return rule.id.startsWith(prefix) ? rule.id.slice(prefix.length) : rule.id;
+}
+
 function ruleRow(rule, mostHits, onToggle) {
   const bar = element('div', { class: 'hits__bar' });
   bar.style.width = `${(rule.hits / mostHits) * 100}%`;
   return element(
     'tr',
     null,
-    element('td', null, element('code', null, rule.id)),
-    element('td', { class: 'column--source' }, SOURCES[rule.source] ?? rule.source),
+    element('td', null, element('code', null, ruleId(rule))),
+    element('td', { class: 'column--source' }, RULESET_LABELS[rule.ruleset] ?? rule.ruleset),
     element('td', null, element('div', { class: 'rule-state' }, stateControl(rule, onToggle), rule.changed ? badge('warning', 'Not saved') : null)),
     element(
       'td',
@@ -241,8 +248,8 @@ function ruleRow(rule, mostHits, onToggle) {
 }
 
 function stateControl(rule, onToggle) {
-  if (rule.source === 'removed') return element('span', { class: 'rule-state__text' }, 'Removed');
-  const extra = rule.source === 'extra';
+  if (rule.ruleset === 'removed') return element('span', { class: 'rule-state__text' }, 'Removed');
+  const extra = rule.ruleset === 'extra';
   return element(
     'button',
     {

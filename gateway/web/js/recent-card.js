@@ -287,20 +287,19 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurn
     switch (item.not_replaced) {
       case 'rule_off':
         return link('Turn on rule', 'Opens the Settings tab with this rule turned on, to save.', () => onTurnOnRule(item.rule));
-      case 'allowed':
       case 'too_short':
-        return link('Open the settings', 'Change the allowed values or min_length on the Settings tab.', onOpenSettings);
+        return link('Open the settings', 'Change min_length on the Settings tab.', onOpenSettings);
       default: {
         const rule = suggestedRule(item);
         if (!rule) return null;
-        return link('Add a rule', `Opens the Settings tab with an extra rule for the values after ${item.context}, to check and save.`, () => onAddRule(rule));
+        return link('Add a rule', `Opens the Settings tab with an extra replace rule for the values after ${item.context}, to check and save.`, () => onAddRule(rule));
       }
     }
   }
 
   function canTurnOff(id) {
     const rule = (status?.rules ?? []).find((candidate) => candidate.id === id);
-    return Boolean(rule) && !rule.disabled && rule.source !== 'extra' && rule.source !== 'removed';
+    return Boolean(rule) && !rule.disabled && rule.ruleset !== 'extra' && rule.ruleset !== 'removed';
   }
 
   function setEmpty(text) {

@@ -14,14 +14,14 @@ Your client gets the real values back in answers and tool calls, so the commands
 
 ## Highlights
 
-- **Wide detection.** The plugin uses the 222 default [gitleaks](https://github.com/gitleaks/gitleaks) rules. It adds 3 rules for `sk-` keys, JWTs in URLs, and URL passwords, and a detector for PEM private keys that also finds cut keys. You can add your own rules in [Configuration](#configuration).
+- **Wide detection.** The plugin uses the 222 default [gitleaks](https://github.com/gitleaks/gitleaks) rules. It adds 4 rules for `sk-` keys, JWTs in URLs, URL passwords, and PEM private keys, also cut ones. You can add your own gitleaks configurations and rules, and rules for values to allow or only watch. See [Rules](#rules).
 - **Stable placeholders.** A placeholder is an HMAC-SHA256 of the caller and the value. The same value from the same caller gets the same placeholder in every request and after a restart, so the prompt cache of the model API keeps working. Other callers get other placeholders, so they cannot learn which values you sent.
 - **Restored answers.** The plugin puts the real values back in JSON responses and in streamed chunks, also when a placeholder is split across 2 chunks. Tool call arguments stay valid JSON.
 - **Fail closed.** When the plugin cannot check a JSON request, it stops the request and does not send it. The client gets an error in its own API format. See [Blocked requests](#blocked-requests).
 - **Short-lived secrets.** The plugin keeps the secrets of a request in memory only until that request completes. Its scan cache keeps offsets, not values. The optional list of [recent secrets](#recent-secrets) keeps only the first and last characters of each value.
 - **Status page.** A page in the CLIProxyAPI management center shows what the plugin replaced, blocked, and restored, with trends for the last 48 hours. It also shows what happened to open requests when CLIProxyAPI stopped, and it edits and tests the settings. See [Status page](#status-page).
 - **Recent secrets.** When you turn it on, the status page lists the secrets of the last hour with their first and last characters, so you can check a detection, find the value behind a placeholder, and see which secrets went to the model API unchanged. See [Recent secrets](#recent-secrets).
-- **End-to-end tested on 6 platforms.** On Linux, macOS, and Windows, each on amd64 and arm64, 85 checks run the release build of the plugin in the CLIProxyAPI v8.1.27 release with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, a missing key file, the key that the plugin makes itself, the status page, the list of recent secrets and its watch rules, a settings change, and a kill of CLIProxyAPI.
+- **End-to-end tested on 6 platforms.** On Linux, macOS, and Windows, each on amd64 and arm64, 91 checks run the release build of the plugin in the CLIProxyAPI v8.1.27 release with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, a missing key file, the key that the plugin makes itself, the status page, the list of recent secrets and its watch rules, an own ruleset saved through the Management API, a settings change, and a kill of CLIProxyAPI.
 - **Ready for the plugin store.** Each release has the zip files and checksums that the CLIProxyAPI plugin store installs, for all 6 platforms, with build provenance.
 
 ## Installation
@@ -247,7 +247,7 @@ The **Overview** tab shows:
 - Pinch, or hold Ctrl or ⌘ and scroll, to zoom a chart around the pointer. A zoom of 6 hours or less shows one point per minute, also in the 24-hour and 48-hour ranges. Swipe sideways, or hold Shift and scroll, to move along the time. Double-click a chart or click **Reset zoom** to show the whole range. A plain scroll still scrolls the page.
 - Click an item of a chart legend to show only that item, and click it again to show all. Hold ⌘ or Ctrl and click to add or remove one item. The scale fits the items that the chart shows. On the memory chart, the shown parts stack from 0.
 - The [recent secrets](#recent-secrets), when you turn them on.
-- Each rule with the secrets that it replaced, with a switch to turn the rule off.
+- Each replace rule with its ruleset and the secrets that it replaced, with a switch to turn the rule off.
 - Details: the memory chart, open requests, restored placeholders, blocked requests by cause, the scan cache, and the placeholder key.
 - Each stop of the plugin, from a restart of CLIProxyAPI or a plugin update, with the number of open requests that it cut.
 
@@ -304,12 +304,13 @@ A value is listed when one of these finds it:
 
 | Reason | What found it | What to do if it is a secret |
 |---|---|---|
-| Rule off | A rule that `disabled_rules` turns off. | **Turn on rule** opens the Settings tab with the rule turned on. |
-| Allowed | A rule found it, but a pattern in `allow` fully matches it. | Make the pattern narrower. |
-| Too short | A rule found it, but it is shorter than `min_length`. | Lower `min_length`. A low value also replaces short words. |
-| Watch | `watch-assignment`: a value after a key name that sounds like a secret, such as `DB_PASSWORD=` or `"api_key":`. | **Add a rule** opens the Settings tab with an extra rule for the values after that key name. |
-| Watch | `watch-high-entropy`: a random string of 24 or more characters with small and capital letters and digits. UUIDs and hex hashes are left out. | Add an extra rule for its format. |
-| Watch | A rule of your own in `watch_rules`. | Copy it to `extra_rules`. |
+| Rule off | A replace rule that the `disabled` list of its ruleset turns off. | **Turn on rule** opens the Settings tab with the rule turned on. |
+| Too short | A replace rule found it, but it is shorter than `min_length`. | Lower `min_length`. A low value also replaces short words. |
+| Watch | `secretguard-watch/assignment`: a value after a key name that sounds like a secret, such as `DB_PASSWORD=` or `"api_key":`. | **Add a rule** opens the Settings tab with an extra replace rule for the values after that key name. |
+| Watch | `secretguard-watch/high-entropy`: a random string of 24 or more characters with small and capital letters and digits. UUIDs, hex hashes, and paths are left out. | Add a replace rule for its format. |
+| Watch | A watch rule of your own. | Add a replace rule with the same pattern. |
+
+A value that an allow rule covers is not in the list.
 
 Each row also shows the key name before the value, when there is one, such as `DB_PASSWORD`.
 The key name helps you tell a secret from a code name.
@@ -320,7 +321,7 @@ For a value that is not a secret, click **Not a secret**.
 The plugin then skips that value until the list is turned off or CLIProxyAPI restarts.
 It keeps only the ID of the value, which is a keyed hash, as a placeholder is.
 
-The watch costs time: while the list is on, a scan of a new text takes about 3 times as long.
+The watch costs time: while the list is on, a scan of a new text takes longer, about 1.6 times as long in a test with 40 KB of code.
 History that the client sends again comes from the scan cache, so it is not scanned again.
 **Test a value** on the Settings tab also shows the watch values of a text.
 The watch finds only what its patterns describe, so some secrets still go through unnoticed.
@@ -346,47 +347,100 @@ All keys are optional.
 | `key_file` | none | File with the placeholder key: 64 or more hex characters. Without it, the plugin makes its own key. See [The placeholder key](#the-placeholder-key). |
 | `max_body_bytes` | 1 GiB | Largest request body to scan, in bytes. The plugin blocks larger requests. |
 | `min_length` | 8 | Shortest secret to replace, in characters. |
-| `allow` | none | List of regular expressions. Values that fully match one are never replaced. |
-| `disabled_rules` | none | List of gitleaks or built-in rule IDs to turn off. Each ID must exist. |
-| `extra_rules` | none | List of your own rules, in gitleaks terms. See the example below. |
 | `scan_cache_entries` | 200000 | Number of string values whose scan result is cached, so history that is sent again is not scanned again. |
 | `memory_limit_mib` | 256 | Soft limit for the Go heap of the plugin. Above it, the plugin collects garbage more often. |
 | `request_ttl_seconds` | 3600 | The plugin forgets a request with no completion after this idle time. |
 | `show_recent_secrets` | false | Keep a list of recent secrets, with only their first and last characters, in memory for the status page. See [Recent secrets](#recent-secrets). |
-| `watch_rules` | none | List of rules in the format of `extra_rules`. Their values are listed as **Not replaced**, never replaced. They run only while `show_recent_secrets` is true. See [Find what the rules miss](#find-what-the-rules-miss). |
+| `rules` | see [Rules](#rules) | The rules that replace, allow, and watch values. |
 
-The built-in rule IDs are `sk-prefixed-key`, `jwt-any-boundary`, `url-credentials`, and `private-key`.
-For the gitleaks rule IDs, see the [gitleaks default config](https://github.com/gitleaks/gitleaks/blob/master/config/gitleaks.toml).
+A configuration error does not stop CLIProxyAPI.
+The plugin blocks every request until you fix the error, and each error response says what is wrong.
 
-This example allows test keys, turns off one gitleaks rule, and adds a rule for an in-house token format:
+### Rules
 
-```yaml
-secretguard:
-  enabled: true
-  allow:
-    - "sk-test-[A-Za-z0-9]+"
-  disabled_rules:
-    - generic-api-key
-  extra_rules:
-    - id: internal-token
-      regex: '\b(itk_[A-Za-z0-9]{32})\b'
-      secret_group: 1
-      keywords: [itk_]
-      entropy: 3
-```
+`rules` has 3 sections, by what the plugin does with a value that a rule finds:
 
-An extra rule, and a watch rule, has these fields:
+| Section | What the plugin does | Default rulesets |
+|---|---|---|
+| `replace` | It replaces the value with a placeholder, and restores it in the answers. | `gitleaks`, `secretguard` |
+| `allow` | It never replaces the value, and does not list it in the recent secrets. The match of the allow rule must cover the whole value. | none |
+| `watch` | It only lists the value in the recent secrets as **Not replaced**. Watch rules run only while `show_recent_secrets` is true. See [Find what the rules miss](#find-what-the-rules-miss). | `secretguard-watch` |
+
+Allow rules come first: a value that an allow rule covers is not replaced and not watched.
+The replace rules that are turned off also run as watch rules.
+
+Each section has 2 keys:
+
+- `rulesets`: a list of [gitleaks configurations](https://github.com/gitleaks/gitleaks#configuration) in TOML. Without the key, the section uses its default rulesets. An empty list turns them off.
+- `extra`: a list of single rules in gitleaks terms, for a few rules of your own.
+
+A ruleset has these fields:
 
 | Field | Description |
 |---|---|
-| `id` | Rule ID. It must not be the ID of a rule that is on. |
+| `name` | Small letters, digits, dots, dashes, and underscores. Each name must be unique across the 3 sections. `extra` is not allowed. |
+| `toml` | The configuration: `[[rules]]` with an `id` and a `regex`, and optional `keywords`, `entropy`, `secretGroup`, and allowlists. The configuration-wide `[allowlist]` applies to the rules of this ruleset. `[extend]` is not supported: add the other configuration as its own ruleset. Up to 1 MiB. |
+| `disabled` | The IDs of rules of this ruleset to turn off. Each ID must exist in the ruleset. |
+
+3 rulesets come with the plugin.
+A ruleset with one of these names and no `toml` uses the rules that come with the plugin, and gets new rules with a plugin update.
+To change one, the **Edit a copy** button on the Settings tab fills in its TOML, and the ruleset then uses your copy.
+
+| Name | Rules |
+|---|---|
+| `gitleaks` | The default configuration of the gitleaks version that the plugin is built with: 222 rules for the keys of many services. |
+| `secretguard` | `sk-prefixed-key`, `jwt-any-boundary`, `url-credentials`, and `private-key`. They find `sk-` keys, JWTs in URLs, passwords in connection URLs, and PEM private keys, also cut ones. |
+| `secretguard-watch` | `assignment` finds a value after a key name that sounds like a secret. `high-entropy` finds long random strings. |
+
+An extra rule has these fields:
+
+| Field | Description |
+|---|---|
+| `id` | Rule ID, without a slash. Each ID must be unique across the 3 sections. |
 | `regex` | Expression that matches the secret, or captures it in `secret_group`. |
 | `secret_group` | Number of the capture group that holds the secret. 0 is the full match. |
 | `keywords` | Words that must occur in the text before the expression runs. A rule without keywords runs on every string. |
 | `entropy` | The rule drops values with a Shannon entropy at or below this value, from 0 to 8. |
 
-A configuration error does not stop CLIProxyAPI.
-The plugin blocks every request until you fix the error, and each error response says what is wrong.
+The status page names each rule by its key: `<ruleset>/<rule ID>`, such as `gitleaks/github-pat`, or `extra/<rule ID>` for an extra rule.
+
+This example turns off one gitleaks rule, adds a ruleset and an extra rule for in-house token formats, allows test keys, and keeps only your own watch rule:
+
+```yaml
+secretguard:
+  enabled: true
+  rules:
+    replace:
+      rulesets:
+        - name: gitleaks
+          disabled: [generic-api-key]
+        - name: secretguard
+        - name: company
+          toml: |
+            [[rules]]
+            id = "internal-token"
+            regex = '''\b(itk_[A-Za-z0-9]{32})\b'''
+            keywords = ["itk_"]
+            entropy = 3
+      extra:
+        - id: build-token
+          regex: '\b(btk_[A-Za-z0-9]{24})\b'
+          keywords: [btk_]
+    allow:
+      extra:
+        - id: test-keys
+          regex: 'sk-test-[A-Za-z0-9]+'
+    watch:
+      rulesets: []
+      extra:
+        - id: ticket-token
+          regex: '\bTT-([A-Za-z0-9]{12,})'
+          secret_group: 1
+          keywords: [tt-]
+```
+
+Versions before 0.5.0 used the keys `allow`, `disabled_rules`, and `extra_rules`.
+The plugin no longer reads them: a configuration with one of them is an error, and the plugin blocks every request until you move them under `rules`.
 
 ## Blocked requests
 
@@ -409,7 +463,7 @@ This is the message when `key_file` names a file that is not there:
 ## Limitations
 
 - **No protection when the plugin is not loaded.** If `plugins.enabled` is false, the file is in the wrong directory, or CLIProxyAPI is older than v8.1.27, CLIProxyAPI sends requests without the plugin. Check the `plugin registered` log line after each change, also after a CLIProxyAPI update.
-- **Pattern-based detection.** A secret that no rule matches goes to the model API unchanged. Add `extra_rules` for your own formats. The [watch rules](#find-what-the-rules-miss) show some of the values that the rules miss, but not all.
+- **Pattern-based detection.** A secret that no rule matches goes to the model API unchanged. Add [replace rules](#rules) for your own formats. The [watch rules](#find-what-the-rules-miss) show some of the values that the rules miss, but not all.
 - **Signed fields stay unchanged.** Thinking text, signatures, and encrypted reasoning go to the model API as they are, because the provider checks their signatures. A secret in these fields usually comes from history that was sent before you installed the plugin. Start a new session to remove it.
 - **Base64 data is not scanned.** Images and other base64 data go to the model API as they are.
 - **Reasoning text keeps placeholders.** The plugin does not restore reasoning text in answers. Your client sees placeholders there, and the real values never go back into signed fields.

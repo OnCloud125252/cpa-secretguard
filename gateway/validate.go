@@ -5,12 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 
 	"secretguard/detect"
-	"secretguard/redact"
 )
 
 // FieldError is a problem with one setting. Field is the setting name, an
@@ -80,63 +78,55 @@ func checkFields(config Config) []FieldError {
 		}
 	}
 
-	for index, pattern := range config.Allow {
-		if _, err := regexp.Compile(`^(?:` + pattern + `)$`); err != nil {
-			fail(fmt.Sprintf("allow.%d", index), "%s", capitalize(err.Error()))
-		}
-	}
+	errs = append(errs, checkRules(config.Rules)...)
+	return errs
+}
 
-	catalog, err := detect.Catalog()
-	if err != nil {
-		fail("", "%v", err)
-		return errs
+// checkRules checks each ruleset and extra rule on its own, so each error
+// names its field: rules.<section>.rulesets.<index>.name, .toml, or
+// .disabled.<index>, and rules.<section>.extra.<index>.<field>.
+func checkRules(rules RulesConfig) []FieldError {
+	var errs []FieldError
+	fail := func(field, format string, args ...any) {
+		errs = append(errs, FieldError{Field: field, Message: fmt.Sprintf(format, args...)})
 	}
-	known := map[string]bool{}
-	for _, rule := range catalog {
-		known[rule.ID] = true
-	}
-	disabled := map[string]bool{}
-	for index, id := range config.DisabledRules {
-		disabled[id] = true
-		if !known[id] {
-			fail(fmt.Sprintf("disabled_rules.%d", index), "No rule has the ID %q. To stop an extra rule, remove it.", id)
+	names := map[string]bool{}
+	extraIDs := map[string]bool{}
+	for _, section := range []struct {
+		name     string
+		settings detect.Section
+	}{{"replace", rules.Replace}, {"allow", rules.Allow}, {"watch", rules.Watch}} {
+		for index, ruleset := range section.settings.Rulesets {
+			field := func(name string) string { return fmt.Sprintf("rules.%s.rulesets.%d.%s", section.name, index, name) }
+			if err := detect.CheckRulesetName(ruleset.Name); err != nil {
+				fail(field("name"), "%s", capitalize(err.Error())+".")
+			} else if names[ruleset.Name] {
+				fail(field("name"), "Another ruleset has the name %q.", ruleset.Name)
+			}
+			names[ruleset.Name] = true
+			ids, err := detect.RuleIDs(ruleset)
+			if err != nil {
+				fail(field("toml"), "%s", capitalize(err.Error())+".")
+				continue
+			}
+			for disabledIndex, id := range ruleset.Disabled {
+				if !slices.Contains(ids, id) {
+					fail(fmt.Sprintf("%s.%d", field("disabled"), disabledIndex), "The ruleset has no rule with the ID %q.", id)
+				}
+			}
 		}
-	}
-
-	seen := map[string]bool{}
-	for index, rule := range config.ExtraRules {
-		field := func(name string) string { return fmt.Sprintf("extra_rules.%d.%s", index, name) }
-		var ruleError *detect.RuleError
-		if err := detect.CheckRule(rule); errors.As(err, &ruleError) {
-			fail(field(ruleError.Field), "%s", capitalize(ruleError.Message))
-			continue
+		for index, rule := range section.settings.Extra {
+			field := func(name string) string { return fmt.Sprintf("rules.%s.extra.%d.%s", section.name, index, name) }
+			var ruleError *detect.RuleError
+			if err := detect.CheckRule(rule); errors.As(err, &ruleError) {
+				fail(field(ruleError.Field), "%s", capitalize(ruleError.Message)+".")
+				continue
+			}
+			if extraIDs[rule.ID] {
+				fail(field("id"), "Another extra rule has the ID %q.", rule.ID)
+			}
+			extraIDs[rule.ID] = true
 		}
-		switch {
-		case seen[rule.ID]:
-			fail(field("id"), "Another extra rule has the ID %q.", rule.ID)
-		case known[rule.ID] && !disabled[rule.ID]:
-			fail(field("id"), "The rule %q exists already. Use another ID, or turn that rule off first.", rule.ID)
-		}
-		seen[rule.ID] = true
-	}
-
-	// A watch rule ID names its rows in the list of recent secrets, so it must
-	// not be the ID of a secret rule, on or off.
-	watchSeen := map[string]bool{}
-	for index, rule := range config.WatchRules {
-		field := func(name string) string { return fmt.Sprintf("watch_rules.%d.%s", index, name) }
-		var ruleError *detect.RuleError
-		if err := detect.CheckRule(rule); errors.As(err, &ruleError) {
-			fail(field(ruleError.Field), "%s", capitalize(ruleError.Message))
-			continue
-		}
-		switch {
-		case watchSeen[rule.ID]:
-			fail(field("id"), "Another watch rule has the ID %q.", rule.ID)
-		case known[rule.ID] || seen[rule.ID] || slices.Contains(detect.WatchRuleIDs, rule.ID):
-			fail(field("id"), "The rule %q exists already. Use another ID.", rule.ID)
-		}
-		watchSeen[rule.ID] = true
 	}
 	return errs
 }
@@ -156,9 +146,10 @@ type TestRequest struct {
 }
 
 // TestFinding is one value that a rule found. Reason is "replaced",
-// "allowed" (Allow names the pattern), "too_short", or "watch" for a value
-// that only a watch rule or a rule that is off finds. A watch value is listed
-// in the recent secrets, but not replaced.
+// "allowed" (Allow names the allow rule), "too_short", "rule_off" for a value
+// that only a replace rule that is off finds, or "watch" for a value that only
+// a watch rule finds. The recent secrets list the values of rule_off and
+// watch, but the plugin does not replace them.
 type TestFinding struct {
 	Rule     string `json:"rule"`
 	Match    string `json:"match"`
@@ -196,39 +187,26 @@ func Test(raw []byte) TestResult {
 		return TestResult{Errors: validation.Errors, Findings: []TestFinding{}}
 	}
 	config, _ := parseConfig(settings)
-	values := effective(config)
-	// Without the allow list and the length limit, so the result can say why a
-	// match is not replaced.
-	detector, err := redact.NewDetector(detect.Options{MinLength: 1, DisabledRules: values.DisabledRules, ExtraRules: values.ExtraRules})
+	engine, err := newEngine(config)
 	if err != nil {
 		return TestResult{Errors: []FieldError{{Message: err.Error()}}, Findings: []TestFinding{}}
 	}
-	allow := make([]*regexp.Regexp, len(values.Allow))
-	for index, pattern := range values.Allow {
-		allow[index] = regexp.MustCompile(`^(?:` + pattern + `)$`)
-	}
 	findings := []TestFinding{}
-	for _, found := range detector.Detect(request.Value) {
-		finding := TestFinding{Rule: found.Rule, Match: found.Value, Replaced: true, Reason: "replaced"}
-		for index, pattern := range allow {
-			if pattern.MatchString(found.Value) {
-				finding.Replaced, finding.Reason, finding.Allow = false, "allowed", values.Allow[index]
-				break
-			}
-		}
-		if finding.Replaced && len(found.Value) < values.MinLength {
-			finding.Replaced, finding.Reason = false, "too_short"
+	found, misses := engine.Replace.Inspect(request.Value)
+	for _, finding := range found {
+		findings = append(findings, TestFinding{Rule: finding.Rule, Match: finding.Value, Replaced: true, Reason: "replaced"})
+	}
+	for _, miss := range misses {
+		finding := TestFinding{Rule: miss.Rule, Match: miss.Value, Reason: miss.Reason}
+		if miss.Reason == detect.MissAllowed {
+			finding.Allow = miss.Detail
 		}
 		findings = append(findings, finding)
 	}
 	// The watch values, as the list of recent secrets would show them.
-	watch, err := newWatch(values)
-	if err != nil {
-		return TestResult{Errors: []FieldError{{Message: err.Error()}}, Findings: []TestFinding{}}
-	}
-	for _, miss := range watch.Detect(request.Value) {
+	for _, miss := range engine.Watch.Detect(request.Value) {
 		if !slices.ContainsFunc(findings, func(finding TestFinding) bool { return finding.Match == miss.Value }) {
-			findings = append(findings, TestFinding{Rule: miss.Rule, Match: miss.Value, Reason: "watch"})
+			findings = append(findings, TestFinding{Rule: miss.Rule, Match: miss.Value, Reason: miss.Reason})
 		}
 	}
 	return TestResult{OK: true, Errors: []FieldError{}, Findings: findings}

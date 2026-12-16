@@ -37,7 +37,6 @@ type Finding struct {
 	Value       string
 	ExposedIn   []string
 	NotReplaced string
-	Detail      string
 	Context     string
 }
 
@@ -61,10 +60,9 @@ type Item struct {
 	ExposedAt   *time.Time `json:"exposed_at"`
 	ExposedIn   []string   `json:"exposed_in"`
 	SeenMinutes []int64    `json:"seen_minutes"`
-	// NotReplaced, Detail and Context come from the last request that held
-	// the value, see Finding.
+	// NotReplaced and Context come from the last request that held the
+	// value, see Finding.
 	NotReplaced string `json:"not_replaced"`
-	Detail      string `json:"detail"`
 	Context     string `json:"context"`
 }
 
@@ -130,7 +128,7 @@ func (s *Store) Record(findings []Finding) {
 			if len(s.items) >= Capacity {
 				s.evict()
 			}
-			head, tail, length := Mask(found.Value, found.Rule)
+			head, tail, length := Mask(found.Value)
 			item = &Item{ID: found.ID, Rule: found.Rule, Head: head, Tail: tail, Length: length, FirstSeen: now, ExposedIn: []string{}, SeenMinutes: []int64{}}
 			s.items[found.ID] = item
 		}
@@ -138,7 +136,7 @@ func (s *Store) Record(findings []Finding) {
 			item.Placeholder = found.Placeholder
 		}
 		item.Rule = found.Rule
-		item.NotReplaced, item.Detail = found.NotReplaced, found.Detail
+		item.NotReplaced = found.NotReplaced
 		if found.Context != "" {
 			item.Context = found.Context
 		}
@@ -304,11 +302,12 @@ func keepRank(item *Item) int {
 // Mask returns the characters that the list shows at each end of a value,
 // and its length in characters. Each end shows at most 4 characters and at
 // most an eighth of the value, so a value of 8 characters shows 1 at each end
-// and a shorter one shows none. A private key shows none: its ends are the
-// fixed PEM lines.
-func Mask(value, rule string) (head, tail string, length int) {
+// and a shorter one shows none. A PEM block, such as a private key, shows
+// none: its ends are the fixed PEM lines. The value tells, not the rule,
+// because any ruleset can have a private key rule.
+func Mask(value string) (head, tail string, length int) {
 	length = utf8.RuneCountInString(value)
-	if rule == "private-key" {
+	if strings.HasPrefix(value, "-----BEGIN") {
 		return "", "", length
 	}
 	shown := min(maxShown, length/shownShare)

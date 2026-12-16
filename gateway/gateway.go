@@ -20,6 +20,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 
+	"secretguard/detect"
 	"secretguard/recent"
 	"secretguard/redact"
 	"secretguard/runs"
@@ -77,6 +78,9 @@ type configState struct {
 	// effective is nil while the configuration is broken: the plugin then uses
 	// no settings and blocks every request.
 	effective *Effective
+	// rules are the replace rules of the configuration, nil while it is
+	// broken.
+	rules []detect.RuleInfo
 }
 
 // request is one request between its first hook and its completion. mapping is
@@ -131,6 +135,7 @@ func (g *Gateway) apply(raw []byte) error {
 	if err != nil {
 		g.setupError = err
 		g.config.effective = nil
+		g.config.rules = nil
 		// Settings that the plugin cannot read do not say that the list may stay.
 		g.recent.SetEnabled(false)
 		return err
@@ -140,6 +145,7 @@ func (g *Gateway) apply(raw []byte) error {
 	// Mappings of requests in flight stay valid: they hold their own values.
 	g.redactor, g.ttl, g.setupError = ready.redactor, ready.ttl, nil
 	g.config.effective = &ready.effective
+	g.config.rules = ready.rules
 	return nil
 }
 
@@ -198,7 +204,7 @@ func (g *Gateway) recordRecent(secrets []redact.Secret) {
 	for index, secret := range secrets {
 		findings[index] = recent.Finding{
 			ID: secret.ID, Placeholder: secret.Placeholder, Rule: secret.Rule, Value: secret.Value, ExposedIn: secret.ExposedIn,
-			NotReplaced: secret.Reason, Detail: secret.Detail, Context: secret.Context,
+			NotReplaced: secret.Reason, Context: secret.Context,
 		}
 	}
 	g.recent.Record(findings)

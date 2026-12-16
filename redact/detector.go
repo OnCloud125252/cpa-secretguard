@@ -6,12 +6,12 @@ import "secretguard/detect"
 // occurs, so a short value would also replace common words.
 const DefaultMinLength = 8
 
-// NewDetector returns the default secret detectors. They ignore placeholders,
-// so redacting a redacted request changes nothing.
-func NewDetector(options detect.Options) (*detect.Set, error) {
+// NewEngine returns the detectors of the rules. They ignore placeholders, so
+// redacting a redacted request changes nothing.
+func NewEngine(options detect.Options) (*detect.Engine, error) {
 	if options.MinLength <= 0 {
 		options.MinLength = DefaultMinLength
 	}
 	options.Skip = PlaceholderPattern
-	return detect.NewDefault(options)
+	return detect.New(options)
 }

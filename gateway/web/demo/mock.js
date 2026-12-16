@@ -78,10 +78,16 @@
     'twitter-api-secret', 'twitter-bearer-token', 'typeform-api-token', 'vault-batch-token', 'vault-service-token',
     'yandex-access-token', 'yandex-api-key', 'yandex-aws-access-token', 'zendesk-secret-key',
   ];
-  // The built-in watch rules, and a pattern that stands for the key name rule.
-  const WATCH_RULES = ['watch-assignment', 'watch-high-entropy'];
+  // The bundled rulesets, by name, with the IDs of their rules.
+  const BUNDLED = {
+    gitleaks: GITLEAKS_RULES,
+    secretguard: ['sk-prefixed-key', 'jwt-any-boundary', 'url-credentials', 'private-key'],
+    'secretguard-watch': ['assignment', 'high-entropy'],
+  };
+  const DEFAULT_RULESETS = { replace: ['gitleaks', 'secretguard'], allow: [], watch: ['secretguard-watch'] };
+  const SECTIONS = ['replace', 'allow', 'watch'];
+  // A pattern that stands for the key name watch rule.
   const WATCH_ASSIGNMENT = /(?:passw(?:or)?d|secret|token|api[_-]?key)[a-z0-9_.-]*["']?\s*[:=]\s*["']?([^\s"'`,;]{6,})/gi;
-  const BUILTIN_RULES = ['sk-prefixed-key', 'jwt-any-boundary', 'url-credentials'];
   // In the demo, the key files that exist. With ?broken, the configured file is missing.
   const KEY_FILES = new Set(BROKEN ? [] : ['/run/secrets/secretguard/key']);
   const OWN_KEY = '/CLIProxyAPI/plugins/data/secretguard/key';
@@ -91,16 +97,20 @@
     enabled: true,
     priority: 100,
     key_file: '/run/secrets/secretguard/key',
-    allow: ['sk-test-[A-Za-z0-9]+'],
-    disabled_rules: ['generic-api-key'],
-    extra_rules: [{ id: 'internal-token', regex: '\\b(itk_[A-Za-z0-9]{32})\\b', secret_group: 1, keywords: ['itk_'], entropy: 3 }],
     show_recent_secrets: true,
-    watch_rules: [{ id: 'build-ticket', regex: '\\bBT-([A-Za-z0-9]{12,})', secret_group: 1, keywords: ['bt-'] }],
+    rules: {
+      replace: {
+        rulesets: [{ name: 'gitleaks', disabled: ['generic-api-key'] }, { name: 'secretguard' }],
+        extra: [{ id: 'internal-token', regex: '\\b(itk_[A-Za-z0-9]{32})\\b', secret_group: 1, keywords: ['itk_'], entropy: 3 }],
+      },
+      allow: { extra: [{ id: 'test-keys', regex: 'sk-test-[A-Za-z0-9]+' }] },
+      watch: { extra: [{ id: 'build-ticket', regex: '\\bBT-([A-Za-z0-9]{12,})', secret_group: 1, keywords: ['bt-'] }] },
+    },
   };
   let recentItems = [];
   let conflictShown = false;
   let expireShown = false;
-  const applied = { generation: 0, at: new Date(STARTED_AT).toISOString(), error: '', effective: null, key: null };
+  const applied = { generation: 0, at: new Date(STARTED_AT).toISOString(), error: '', effective: null, rules: [], key: null };
   applyConfig(config);
 
   // Go regular expressions in JavaScript: flag groups such as (?i) become
@@ -115,8 +125,25 @@
     return new RegExp(anchored ? `^(?:${source})$` : source, `${flags}g`);
   }
 
-  function catalogIDs() {
-    return new Set([...GITLEAKS_RULES, ...BUILTIN_RULES]);
+  // bundledToml makes the TOML of a bundled ruleset. The demo has the rule
+  // IDs only: the plugin sends the real rules.
+  function bundledToml(name) {
+    const ids = BUNDLED[name];
+    if (!ids) return null;
+    const rules = ids.map((id) => `[[rules]]\nid = "${id}"\ndescription = "Demo copy: the plugin sends the real rule."\nregex = '''${id}-[A-Za-z0-9]{20}'''\n`);
+    return `title = "${name}"\n\n${rules.join('\n')}`;
+  }
+
+  // rulesetIds reads the rule IDs of a ruleset. The demo reads only the id
+  // lines of the TOML.
+  function rulesetIds(ruleset) {
+    if (!ruleset.toml?.trim()) return BUNDLED[ruleset.name] ?? null;
+    return [...ruleset.toml.matchAll(/^\s*id\s*=\s*["']([^"']+)["']/gm)].map((match) => match[1]);
+  }
+
+  function rulesetsOf(candidate, section) {
+    const rulesets = candidate.rules?.[section]?.rulesets;
+    return Array.isArray(rulesets) ? rulesets : DEFAULT_RULESETS[section].map((name) => ({ name }));
   }
 
   function validateConfig(candidate) {
@@ -128,49 +155,56 @@
     if (candidate.key_file && !KEY_FILES.has(candidate.key_file)) {
       fail('key_file', `Cannot read key_file ${candidate.key_file}: no such file or directory`);
     }
-    (candidate.allow ?? []).forEach((pattern, index) => {
-      try {
-        goRegExp(pattern, true);
-      } catch (error) {
-        fail(`allow.${index}`, error.message);
-      }
-    });
-    const known = catalogIDs();
-    const disabled = new Set(candidate.disabled_rules ?? []);
-    (candidate.disabled_rules ?? []).forEach((id, index) => {
-      if (!known.has(id)) fail(`disabled_rules.${index}`, `No rule has the ID "${id}". To stop an extra rule, remove it.`);
-    });
-    const seen = new Set();
     // checkRule reports the first problem of one rule, as detect.CheckRule does.
     const checkRule = (rule, field) => {
-      if (!rule.id) return fail(field('id'), 'Needs an id');
-      if (!rule.regex) return fail(field('regex'), 'Needs a regex');
+      if (!rule.id) return fail(field('id'), 'Needs an id.');
+      if (!rule.regex) return fail(field('regex'), 'Needs a regex.');
       let groups = 0;
       try {
         groups = new RegExp(`${goRegExp(rule.regex).source}|`).exec('').length - 1;
       } catch (error) {
         return fail(field('regex'), error.message);
       }
-      if ((rule.secret_group ?? 0) > groups) return fail(field('secret_group'), `Secret_group ${rule.secret_group} does not exist: the regex has ${groups} capture groups`);
-      if ((rule.entropy ?? 0) < 0 || (rule.entropy ?? 0) > 8) return fail(field('entropy'), 'Entropy must be from 0 to 8 bits per character');
+      if ((rule.secret_group ?? 0) > groups) return fail(field('secret_group'), `Secret_group ${rule.secret_group} does not exist: the regex has ${groups} capture groups.`);
+      if ((rule.entropy ?? 0) < 0 || (rule.entropy ?? 0) > 8) return fail(field('entropy'), 'Entropy must be from 0 to 8 bits per character.');
       return true;
     };
-    (candidate.extra_rules ?? []).forEach((rule, index) => {
-      const field = (name) => `extra_rules.${index}.${name}`;
-      if (checkRule(rule, field) !== true) return;
-      if (seen.has(rule.id)) fail(field('id'), `Another extra rule has the ID "${rule.id}".`);
-      else if (known.has(rule.id) && !disabled.has(rule.id)) fail(field('id'), `The rule "${rule.id}" exists already. Use another ID, or turn that rule off first.`);
-      seen.add(rule.id);
-    });
-    const watchSeen = new Set();
-    (candidate.watch_rules ?? []).forEach((rule, index) => {
-      const field = (name) => `watch_rules.${index}.${name}`;
-      if (checkRule(rule, field) !== true) return;
-      if (watchSeen.has(rule.id)) fail(field('id'), `Another watch rule has the ID "${rule.id}".`);
-      else if (known.has(rule.id) || seen.has(rule.id) || WATCH_RULES.includes(rule.id)) fail(field('id'), `The rule "${rule.id}" exists already. Use another ID.`);
-      watchSeen.add(rule.id);
-    });
+    const names = new Set();
+    const extraIds = new Set();
+    for (const section of SECTIONS) {
+      (candidate.rules?.[section]?.rulesets ?? []).forEach((ruleset, index) => {
+        const field = (name) => `rules.${section}.rulesets.${index}.${name}`;
+        if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(ruleset.name ?? '') || ruleset.name === 'extra') fail(field('name'), 'The name must start with a small letter or a digit, and have only small letters, digits, dots, dashes, and underscores.');
+        else if (names.has(ruleset.name)) fail(field('name'), `Another ruleset has the name "${ruleset.name}".`);
+        names.add(ruleset.name);
+        const ids = rulesetIds(ruleset);
+        if (!ids) return fail(field('toml'), 'Needs the TOML of its rules: only gitleaks, secretguard, secretguard-watch come with the plugin.');
+        if (!ids.length) return fail(field('toml'), 'The TOML has no [[rules]].');
+        (ruleset.disabled ?? []).forEach((id, disabledIndex) => {
+          if (!ids.includes(id)) fail(`${field('disabled')}.${disabledIndex}`, `The ruleset has no rule with the ID "${id}".`);
+        });
+        return true;
+      });
+      (candidate.rules?.[section]?.extra ?? []).forEach((rule, index) => {
+        const field = (name) => `rules.${section}.extra.${index}.${name}`;
+        if (checkRule(rule, field) !== true) return;
+        if (extraIds.has(rule.id)) fail(field('id'), `Another extra rule has the ID "${rule.id}".`);
+        extraIds.add(rule.id);
+      });
+    }
     return errors;
+  }
+
+  // replaceRules lists the replace rules of valid settings, as the status
+  // has them.
+  function replaceRules(candidate) {
+    const rules = [];
+    for (const ruleset of rulesetsOf(candidate, 'replace')) {
+      const disabled = new Set(ruleset.disabled ?? []);
+      for (const id of rulesetIds(ruleset)) rules.push({ id: `${ruleset.name}/${id}`, ruleset: ruleset.name, disabled: disabled.has(id) });
+    }
+    for (const rule of candidate.rules?.replace?.extra ?? []) rules.push({ id: `extra/${rule.id}`, ruleset: 'extra', disabled: false });
+    return rules;
   }
 
   // The plugin reads config.yaml a moment after a save, as CLIProxyAPI does.
@@ -182,6 +216,7 @@
     if (errors.length) {
       applied.error = errors[0].message.replace(/^Cannot/, 'cannot');
       applied.effective = null;
+      applied.rules = [];
       return;
     }
     applied.error = '';
@@ -189,12 +224,9 @@
       ...DEFAULTS,
       ...Object.fromEntries(Object.keys(DEFAULTS).filter((name) => candidate[name] > 0).map((name) => [name, candidate[name]])),
       key_file: candidate.key_file ?? '',
-      allow: candidate.allow ?? [],
-      disabled_rules: candidate.disabled_rules ?? [],
-      extra_rules: candidate.extra_rules ?? [],
       show_recent_secrets: candidate.show_recent_secrets === true,
-      watch_rules: candidate.watch_rules ?? [],
     };
+    applied.rules = replaceRules(candidate);
     // As in the plugin: off, or broken settings, forget the list. On fills it
     // as if new requests came in.
     if (!applied.effective.show_recent_secrets) recentItems = [];
@@ -213,28 +245,26 @@
   function sampleRecent() {
     const MINUTE = 60 * 1000;
     const samples = [
-      { rule: 'github-pat', head: 'gh' + 'p_', tail: 'x9Q2', length: 40, requests: 37, first: 48, last: 0.2, exposed: 46, exposedIn: ['thinking'], context: 'GITHUB_TOKEN' },
-      { rule: 'sk-prefixed-key', head: 'sk-p', tail: 'u8Zq', length: 164, requests: 212, first: 55, last: 0.1 },
-      { rule: 'url-credentials', head: 'pg', tail: 'w0', length: 18, requests: 64, first: 31, last: 1.5 },
-      { rule: 'aws-access-token', head: 'AK', tail: 'Q7', length: 20, requests: 12, first: 22, last: 6, context: 'AWS_ACCESS_KEY_ID' },
+      { rule: 'gitleaks/github-pat', head: 'gh' + 'p_', tail: 'x9Q2', length: 40, requests: 37, first: 48, last: 0.2, exposed: 46, exposedIn: ['thinking'], context: 'GITHUB_TOKEN' },
+      { rule: 'secretguard/sk-prefixed-key', head: 'sk-p', tail: 'u8Zq', length: 164, requests: 212, first: 55, last: 0.1 },
+      { rule: 'secretguard/url-credentials', head: 'pg', tail: 'w0', length: 18, requests: 64, first: 31, last: 1.5 },
+      { rule: 'gitleaks/aws-access-token', head: 'AK', tail: 'Q7', length: 20, requests: 12, first: 22, last: 6, context: 'AWS_ACCESS_KEY_ID' },
       // generic-api-key is off in the demo settings.
-      { rule: 'generic-api-key', head: '9f3a', tail: 'c21e', length: 40, requests: 5, first: 14, last: 9, notReplaced: 'rule_off', context: 'X_API_KEY' },
-      { rule: 'watch-assignment', head: 'T', tail: 'x', length: 12, requests: 18, first: 26, last: 0.4, notReplaced: 'watch', context: 'DB_PASSWORD' },
-      { rule: 'watch-high-entropy', head: 'a8Kq', tail: 'Zp3m', length: 43, requests: 4, first: 17, last: 3 },
-      { rule: 'build-ticket', head: 'Q7', tail: 'm2', length: 16, requests: 2, first: 9, last: 8, notReplaced: 'watch' },
-      { rule: 'sk-prefixed-key', head: 'sk-t', tail: 'a91F', length: 40, requests: 7, first: 33, last: 5, notReplaced: 'allowed', detail: 'sk-test-[A-Za-z0-9]+', context: 'OPENAI_API_KEY' },
-      { rule: 'private-key', head: '', tail: '', length: 1704, requests: 3, first: 12, last: 11 },
-      { rule: 'jwt-any-boundary', head: 'eyJh', tail: 'Qssw', length: 212, requests: 8, first: 40, last: 27, exposed: 39, exposedIn: ['reasoning_content', 'thinking'] },
+      { rule: 'gitleaks/generic-api-key', head: '9f3a', tail: 'c21e', length: 40, requests: 5, first: 14, last: 9, notReplaced: 'rule_off', context: 'X_API_KEY' },
+      { rule: 'secretguard-watch/assignment', head: 'T', tail: 'x', length: 12, requests: 18, first: 26, last: 0.4, notReplaced: 'watch', context: 'DB_PASSWORD' },
+      { rule: 'secretguard-watch/high-entropy', head: 'a8Kq', tail: 'Zp3m', length: 43, requests: 4, first: 17, last: 3 },
+      { rule: 'extra/build-ticket', head: 'Q7', tail: 'm2', length: 16, requests: 2, first: 9, last: 8, notReplaced: 'watch' },
+      { rule: 'secretguard/private-key', head: '', tail: '', length: 1704, requests: 3, first: 12, last: 11 },
+      { rule: 'secretguard/jwt-any-boundary', head: 'eyJh', tail: 'Qssw', length: 212, requests: 8, first: 40, last: 27, exposed: 39, exposedIn: ['reasoning_content', 'thinking'] },
     ];
     return samples.map((sample, index) => {
       const id = placeholderID(index + 1);
-      // The built-in watch rules never replace: their rows have no placeholder.
-      const notReplaced = sample.notReplaced ?? (sample.rule.startsWith('watch-') ? 'watch' : '');
+      // The bundled watch rules never replace: their rows have no placeholder.
+      const notReplaced = sample.notReplaced ?? (sample.rule.startsWith('secretguard-watch/') ? 'watch' : '');
       return {
         id: `[[SECRET_${id}]]`,
         placeholder: notReplaced ? '' : `[[SECRET_${id.slice(0, 8)}]]`,
         not_replaced: notReplaced,
-        detail: sample.detail ?? '',
         context: sample.context ?? '',
         rule: sample.rule,
         head: sample.head,
@@ -281,9 +311,10 @@
 
   // Shares of the replaced secrets per rule.
   const RULE_SHARES = [
-    ['sk-prefixed-key', 412], ['url-credentials', 187], ['github-pat', 96], ['jwt-any-boundary', 58], ['aws-access-token', 31],
-    ['private-key', 12], ['slack-webhook-url', 9], ['internal-token', 7], ['stripe-access-token', 4], ['gcp-api-key', 3],
-    ['npm-access-token', 2], ['openai-api-key', 2], ['anthropic-api-key', 1], ['linear-api-key', 1],
+    ['secretguard/sk-prefixed-key', 412], ['secretguard/url-credentials', 187], ['gitleaks/github-pat', 96], ['secretguard/jwt-any-boundary', 58],
+    ['gitleaks/aws-access-token', 31], ['secretguard/private-key', 12], ['gitleaks/slack-webhook-url', 9], ['extra/internal-token', 7],
+    ['gitleaks/stripe-access-token', 4], ['gitleaks/gcp-api-key', 3], ['gitleaks/npm-access-token', 2], ['gitleaks/openai-api-key', 2],
+    ['gitleaks/anthropic-api-key', 1], ['gitleaks/linear-api-key', 1],
   ];
   const SHARE_TOTAL = RULE_SHARES.reduce((total, [, weight]) => total + weight, 0);
 
@@ -395,19 +426,11 @@
     cache.misses += Math.floor(Math.random() * 6);
     cache.entries = Math.min(200000, cache.entries + Math.floor(Math.random() * 6));
     const effective = applied.effective;
-    const disabled = new Set(effective?.disabled_rules ?? []);
-    const extra = effective?.extra_rules ?? [];
-    const listed = new Set();
-    const rules = [];
-    const add = (id, source) => {
-      if (listed.has(id)) return;
-      listed.add(id);
-      rules.push({ id, source, disabled: disabled.has(id), hits: sums.rules[id] ?? 0 });
-    };
-    extra.forEach((rule) => add(rule.id, 'extra'));
-    GITLEAKS_RULES.forEach((id) => add(id, id === 'private-key' ? 'builtin' : 'gitleaks'));
-    BUILTIN_RULES.forEach((id) => add(id, 'builtin'));
-    Object.keys(sums.rules).forEach((id) => add(id, 'removed'));
+    const rules = applied.rules.map((rule) => ({ ...rule, hits: sums.rules[rule.id] ?? 0 }));
+    const listed = new Set(rules.map((rule) => rule.id));
+    for (const id of Object.keys(sums.rules).sort()) {
+      if (!listed.has(id)) rules.push({ id, ruleset: 'removed', disabled: false, hits: sums.rules[id] });
+    }
     const limit = (effective?.memory_limit_mib ?? 256) * 1024 * 1024;
     return {
       version: '0.4.0',
@@ -444,43 +467,55 @@
     };
   }
 
-  // The test endpoint, with a few patterns that stand for the plugin's rules.
+  // The test endpoint, with a few patterns that stand for the bundled rules.
   const SAMPLE_PATTERNS = [
-    ['github-pat', /ghp_[A-Za-z0-9]{36}/g],
-    ['aws-access-token', /\b(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}\b/g],
-    ['sk-prefixed-key', /\bsk-[A-Za-z0-9_-]*[0-9][A-Za-z0-9_-]*/g],
-    ['jwt-any-boundary', /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g],
+    ['gitleaks/github-pat', /ghp_[A-Za-z0-9]{36}/g],
+    ['gitleaks/aws-access-token', /\b(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}\b/g],
+    ['secretguard/sk-prefixed-key', /\bsk-[A-Za-z0-9_-]*[0-9][A-Za-z0-9_-]*/g],
+    ['secretguard/jwt-any-boundary', /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g],
   ];
+
+  function matches(value, rules, prefix) {
+    const found = [];
+    for (const rule of rules) {
+      for (const match of value.matchAll(goRegExp(rule.regex))) {
+        const secret = match[rule.secret_group ?? 0];
+        if (secret) found.push([`${prefix}/${rule.id}`, secret]);
+      }
+    }
+    return found;
+  }
 
   function test(candidate, value) {
     const errors = validateConfig(candidate);
     if (errors.length) return { ok: false, errors, findings: [] };
-    const disabled = new Set(candidate.disabled_rules ?? []);
+    const rules = replaceRules(candidate);
+    const off = new Set(rules.filter((rule) => rule.disabled).map((rule) => rule.id));
+    const known = new Set(rules.map((rule) => rule.id));
     const found = new Map();
+    const watched = [];
     for (const [rule, pattern] of SAMPLE_PATTERNS) {
-      if (disabled.has(rule)) continue;
-      for (const match of value.matchAll(pattern)) if (!found.has(match[0])) found.set(match[0], rule);
-    }
-    for (const rule of candidate.extra_rules ?? []) {
-      for (const match of value.matchAll(goRegExp(rule.regex))) {
-        const secret = match[rule.secret_group ?? 0];
-        if (secret && !found.has(secret)) found.set(secret, rule.id);
+      if (!known.has(rule)) continue;
+      for (const match of value.matchAll(pattern)) {
+        if (off.has(rule)) watched.push([rule, match[0], 'rule_off']);
+        else if (!found.has(match[0])) found.set(match[0], rule);
       }
     }
+    for (const [rule, match] of matches(value, candidate.rules?.replace?.extra ?? [], 'extra')) if (!found.has(match)) found.set(match, rule);
+    const allowed = matches(value, candidate.rules?.allow?.extra ?? [], 'extra');
     const minimum = candidate.min_length > 0 ? candidate.min_length : DEFAULTS.min_length;
     const findings = [...found].map(([match, rule]) => {
-      const allow = (candidate.allow ?? []).find((pattern) => goRegExp(pattern, true).test(match));
-      if (allow) return { rule, match, replaced: false, reason: 'allowed', allow };
+      const allow = allowed.find(([, text]) => text.includes(match));
+      if (allow) return { rule, match, replaced: false, reason: 'allowed', allow: allow[0] };
       if (match.length < minimum) return { rule, match, replaced: false, reason: 'too_short' };
       return { rule, match, replaced: true, reason: 'replaced' };
     });
-    // The watch: the built-in key name rule, and the watch rules.
-    const watched = [...value.matchAll(WATCH_ASSIGNMENT)].map((match) => ['watch-assignment', match[1]]);
-    for (const rule of candidate.watch_rules ?? []) {
-      for (const match of value.matchAll(goRegExp(rule.regex))) watched.push([rule.id, match[rule.secret_group ?? 0]]);
+    if (rulesetsOf(candidate, 'watch').some((ruleset) => ruleset.name === 'secretguard-watch' && !ruleset.toml)) {
+      for (const match of value.matchAll(WATCH_ASSIGNMENT)) watched.push(['secretguard-watch/assignment', match[1], 'watch']);
     }
-    for (const [rule, match] of watched) {
-      if (match && !findings.some((finding) => finding.match === match)) findings.push({ rule, match, replaced: false, reason: 'watch' });
+    for (const [rule, match] of matches(value, candidate.rules?.watch?.extra ?? [], 'extra')) watched.push([rule, match, 'watch']);
+    for (const [rule, match, reason] of watched) {
+      if (match && !findings.some((finding) => finding.match === match)) findings.push({ rule, match, replaced: false, reason });
     }
     return { ok: true, errors: [], findings };
   }
@@ -494,13 +529,14 @@
 
   window.fetch = async (input, options = {}) => {
     await new Promise((resolve) => setTimeout(resolve, 120));
-    const path = new URL(String(input), 'http://demo.invalid').pathname;
+    const url = new URL(String(input), 'http://demo.invalid');
+    const path = url.pathname;
     const method = (options.method ?? 'GET').toUpperCase();
     const headers = new Headers(options.headers);
     const key = headers.get('Authorization')?.replace(/^Bearer /, '') ?? '';
     if (key === 'wrong') return json({ error: 'invalid management key' }, { status: 401 });
     if (path === '/v0/management/secretguard/status') {
-      const range = new URL(String(input), 'http://demo.invalid').searchParams.get('range');
+      const range = url.searchParams.get('range');
       return json(status(range === null ? HISTORY_MINUTES * 60 : Number(range)));
     }
     if (path === '/v0/management/secretguard/validate' && method === 'POST') {
@@ -512,6 +548,11 @@
       return json(test(request.settings, request.value));
     }
     if (path === '/v0/management/secretguard/recent') return json(recentList());
+    if (path === '/v0/management/secretguard/rulesets/bundled') {
+      const text = bundledToml(url.searchParams.get('name'));
+      if (text === null) return json({ error: 'no bundled ruleset has this name' }, { status: 404 });
+      return new Response(text, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+    }
     if (path === '/v0/management/secretguard/recent/forget' && method === 'POST') {
       const target = JSON.parse(options.body);
       if (Boolean(target.id) === Boolean(target.all)) return json({ error: 'send {"id": "<id>"} or {"all": true}' }, { status: 400 });

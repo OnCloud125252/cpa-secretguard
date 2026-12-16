@@ -1,8 +1,9 @@
 // Package detect finds sensitive values in text.
 //
-// Each Detector reports exact substrings of the text it scanned. The Set combines
-// detectors and applies the shared filters, so a new kind of detector (for example
-// personal data) only has to implement Detector.
+// The rules come in rulesets, gitleaks configurations in TOML, and in extra
+// rules. An Engine compiles the rules of each section, replace, allow, and
+// watch, into one detector. A Set filters the findings of a detector, so a new
+// kind of detector (for example personal data) only has to implement Detector.
 package detect
 
 import (
@@ -23,38 +24,12 @@ type Detector interface {
 	Detect(text string) []Finding
 }
 
-// Set runs several detectors and filters their findings.
+// Set runs a detector and filters its findings.
 type Set struct {
-	detectors []Detector
+	detector  Detector
+	allow     Detector
 	minLength int
-	allow     []*regexp.Regexp
-	allowText []string
 	skip      *regexp.Regexp
-}
-
-// SetOptions configures a Set.
-type SetOptions struct {
-	// MinLength drops shorter values. Short values cause many false replacements
-	// when a value is replaced everywhere it occurs.
-	MinLength int
-	// Allow drops values that fully match one of these regular expressions.
-	Allow []string
-	// Skip drops values that occur only inside matches of this expression. It keeps
-	// already redacted placeholders from being detected again.
-	Skip *regexp.Regexp
-}
-
-// NewSet returns a Set that runs detectors in order.
-func NewSet(options SetOptions, detectors ...Detector) (*Set, error) {
-	allow := make([]*regexp.Regexp, 0, len(options.Allow))
-	for _, pattern := range options.Allow {
-		compiled, err := regexp.Compile(`^(?:` + pattern + `)$`)
-		if err != nil {
-			return nil, err
-		}
-		allow = append(allow, compiled)
-	}
-	return &Set{detectors: detectors, minLength: options.MinLength, allow: allow, allowText: options.Allow, skip: options.Skip}, nil
 }
 
 // MinLength returns the shortest value the set reports.
@@ -64,7 +39,7 @@ func (s *Set) MinLength() int {
 
 // Reasons why a value that a rule found is not replaced.
 const (
-	// MissAllowed: an allow pattern fully matches the value.
+	// MissAllowed: an allow rule matches the whole value.
 	MissAllowed = "allowed"
 	// MissTooShort: the value is shorter than the shortest secret.
 	MissTooShort = "too_short"
@@ -74,8 +49,8 @@ const (
 	MissWatch = "watch"
 )
 
-// Miss is a value that a rule found but that is not replaced. Detail names
-// the allow pattern for MissAllowed.
+// Miss is a value that a rule found but that is not replaced. Detail is the
+// key of the allow rule for MissAllowed.
 type Miss struct {
 	Finding
 	Reason string
@@ -91,7 +66,7 @@ func (s *Set) Detect(text string) []Finding {
 	return found
 }
 
-// Inspect returns the findings of Detect, and the values that the allow list
+// Inspect returns the findings of Detect, and the values that the allow rules
 // or the length limit dropped, sorted by value. A value in both lists is only
 // a finding.
 func (s *Set) Inspect(text string) ([]Finding, []Miss) {
@@ -103,27 +78,26 @@ func (s *Set) inspect(text string, withMisses bool) ([]Finding, []Miss) {
 	if s.skip != nil {
 		skipSpans = s.skip.FindAllStringIndex(text, -1)
 	}
+	allowed := s.allowed(text)
 	byValue := map[string]string{}
 	missed := map[string]Miss{}
-	for _, detector := range s.detectors {
-		for _, finding := range detector.Detect(text) {
-			reason, detail, ok := s.check(text, finding.Value, skipSpans)
-			if !ok {
-				continue
-			}
-			if reason != "" {
-				if withMisses {
-					if existing, ok := missed[finding.Value]; !ok || finding.Rule < existing.Rule {
-						missed[finding.Value] = Miss{Finding: finding, Reason: reason, Detail: detail}
-					}
+	for _, finding := range s.detector.Detect(text) {
+		reason, detail, ok := s.check(text, finding.Value, skipSpans, allowed)
+		if !ok {
+			continue
+		}
+		if reason != "" {
+			if withMisses {
+				if existing, ok := missed[finding.Value]; !ok || finding.Rule < existing.Rule {
+					missed[finding.Value] = Miss{Finding: finding, Reason: reason, Detail: detail}
 				}
-				continue
 			}
-			// Several rules can report one value. Keep the smallest rule ID so
-			// the result does not depend on detector or map order.
-			if existing, ok := byValue[finding.Value]; !ok || finding.Rule < existing {
-				byValue[finding.Value] = finding.Rule
-			}
+			continue
+		}
+		// Several rules can report one value. Keep the smallest rule key so
+		// the result does not depend on the order of the rules.
+		if existing, ok := byValue[finding.Value]; !ok || finding.Rule < existing {
+			byValue[finding.Value] = finding.Rule
 		}
 	}
 	var findings []Finding
@@ -141,17 +115,38 @@ func (s *Set) inspect(text string, withMisses bool) ([]Finding, []Miss) {
 	return findings, misses
 }
 
+// allowed returns a function that names the allow rule whose match covers a
+// value. The allow rules run once per text, and only when there is a value
+// to check.
+func (s *Set) allowed(text string) func(value string) string {
+	var matches []Finding
+	scanned := false
+	return func(value string) string {
+		if s.allow == nil {
+			return ""
+		}
+		if !scanned {
+			matches, scanned = s.allow.Detect(text), true
+			sort.Slice(matches, func(i, j int) bool { return matches[i].Rule < matches[j].Rule })
+		}
+		for _, match := range matches {
+			if strings.Contains(match.Value, value) {
+				return match.Rule
+			}
+		}
+		return ""
+	}
+}
+
 // check tells whether a value counts: ok is false for a value that is not a
 // value at all, such as one inside a placeholder. A value that counts but is
 // not replaced gets a reason.
-func (s *Set) check(text, value string, skipSpans [][]int) (reason, detail string, ok bool) {
+func (s *Set) check(text, value string, skipSpans [][]int, allowed func(string) string) (reason, detail string, ok bool) {
 	if value == "" || strings.TrimSpace(value) != value || !s.outsideSkip(text, value, skipSpans) {
 		return "", "", false
 	}
-	for index, allow := range s.allow {
-		if allow.MatchString(value) {
-			return MissAllowed, s.allowText[index], true
-		}
+	if rule := allowed(value); rule != "" {
+		return MissAllowed, rule, true
 	}
 	if len(value) < s.minLength {
 		return MissTooShort, "", true

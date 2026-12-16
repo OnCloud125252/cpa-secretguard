@@ -28,18 +28,18 @@ func finding(id, value string, exposed bool) Finding {
 
 func TestMask(t *testing.T) {
 	cases := []struct {
-		value, rule, head, tail string
-		length                  int
+		value, head, tail string
+		length            int
 	}{
-		{"abcdefg", "rule", "", "", 7},
-		{"abcdefgh", "rule", "a", "h", 8},
-		{"abcdefghijklmnop", "rule", "ab", "op", 16},
-		{strings.Repeat("x", 30) + "abcdefghij", "rule", "xxxx", "ghij", 40},
-		{"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----", "private-key", "", "", 58},
-		{"äöüäöüäöü", "rule", "ä", "ü", 9},
+		{"abcdefg", "", "", 7},
+		{"abcdefgh", "a", "h", 8},
+		{"abcdefghijklmnop", "ab", "op", 16},
+		{strings.Repeat("x", 30) + "abcdefghij", "xxxx", "ghij", 40},
+		{"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----", "", "", 58},
+		{"äöüäöüäöü", "ä", "ü", 9},
 	}
 	for _, test := range cases {
-		head, tail, length := Mask(test.value, test.rule)
+		head, tail, length := Mask(test.value)
 		if head != test.head || tail != test.tail || length != test.length {
 			t.Errorf("Mask(%q) = %q %q %d, want %q %q %d", test.value, head, tail, length, test.head, test.tail, test.length)
 		}

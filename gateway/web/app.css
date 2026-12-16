@@ -829,6 +829,100 @@ code,
   }
 }
 
+/* Rule sections: rulesets and extra rules */
+
+.card__body--divided {
+  border-top: 1px solid var(--border);
+}
+
+.rule-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rule-group + .rule-group {
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.rule-group__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.rule-group__title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.rule-group > .field__help {
+  margin: 0;
+}
+
+.rule-list:empty {
+  display: none;
+}
+
+.ruleset-editor__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  align-items: start;
+  gap: 14px 12px;
+  padding: 14px;
+}
+
+.ruleset-editor__body > :nth-child(n + 3) {
+  grid-column: 1 / -1;
+}
+
+.ruleset-editor__body .textarea:not(.ruleset-editor__toml) {
+  min-height: 0;
+}
+
+@media (max-width: 720px) {
+  .ruleset-editor__body {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ruleset-editor__bundled {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-card);
+}
+
+.ruleset-editor__bundled .field__help {
+  flex: 1 1 320px;
+  margin: 0;
+}
+
+.ruleset-editor__toml-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ruleset-editor__tools {
+  display: flex;
+  gap: 8px;
+}
+
+.ruleset-editor__toml {
+  min-height: 220px;
+}
+
 .empty-editor {
   padding: 18px;
   border: 1px dashed var(--border-strong);

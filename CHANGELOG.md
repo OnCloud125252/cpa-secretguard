@@ -20,7 +20,7 @@ The newest release is at the top.
 - The trends and the rule counts keep the last 48 hours, and both have a 48 h range.
   The page asks the status only for the history that it shows, with `?range=<seconds>`.
 - While the list of recent secrets is on, the plugin also lists values that no rule replaced, as **Not replaced**, so you can see what the rules miss:
-  values of rules that are turned off, values that `allow` or `min_length` let through, values after key names such as `DB_PASSWORD=`, long random strings, and values of your own `watch_rules`.
+  values of replace rules that are turned off, values that `min_length` lets through, values after key names such as `DB_PASSWORD=`, long random strings, and values of your own watch rules.
   It never replaces these values.
   Each row has a fix: turn the rule on, or add an extra rule for the key name.
   **Not a secret** hides a value until the list is turned off or CLIProxyAPI restarts.
@@ -34,6 +34,19 @@ The newest release is at the top.
   The Scan cache card shows the memory of the cache.
 
 ### Changed
+
+- **Breaking:** the rules move under one `rules` key, with 3 sections: `replace`, `allow`, and `watch`.
+  Each section has `rulesets`, gitleaks configurations in TOML with their own list of rules to turn off, and `extra` rules.
+  The plugin comes with 3 rulesets: `gitleaks`, `secretguard` for its own rules, and `secretguard-watch`.
+  You can use an edited copy of each, or add your own configurations, such as the one of your company.
+  The keys `allow`, `disabled_rules`, and `extra_rules` are gone. A configuration with one of them is an error: move them under `rules`.
+  See [Rules](README.md#rules).
+- Rule IDs on the status page have the name of their ruleset, such as `gitleaks/github-pat`.
+- An allow rule finds values in the text, as other rules do, and allows a value when its match covers the whole value. Before, an `allow` pattern had to match the whole value.
+  Allowed values are not in the list of recent secrets.
+- The Settings tab has a **General** card with the limits and the switch for the recent secrets, and one card for each section of the rules.
+  A ruleset that comes with the plugin has **Edit a copy**, and a TOML can come from a file.
+- The private key detector is a rule of the `secretguard` ruleset. A private key keeps no characters in the recent secrets, whatever rule finds it.
 
 - **Sent unchanged** on the status page counts requests, not signed values. One request with a secret in 3 thinking blocks counts once.
 - The Requests, Memory, and Plugin cards are now one compact Details card below the Rules table, so the recent secrets come right after the requests chart. The memory chart is in the Details card, with the parts of the memory. The version and the start time are in the page header only.

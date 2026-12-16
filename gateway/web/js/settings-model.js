@@ -39,20 +39,29 @@ export const NUMBER_SETTINGS = [
   },
 ];
 
-export const LIST_SETTINGS = ['allow', 'disabled_rules'];
-
 // The keys that this page owns. Other keys of the plugin object, such as
 // enabled and priority, belong to CLIProxyAPI and stay as they are.
-export const OWN_KEYS = ['key_file', ...NUMBER_SETTINGS.map((setting) => setting.name), ...LIST_SETTINGS, 'extra_rules', 'show_recent_secrets', 'watch_rules'];
+export const OWN_KEYS = ['key_file', ...NUMBER_SETTINGS.map((setting) => setting.name), 'show_recent_secrets', 'rules'];
 
-// RULE_LISTS are the settings that hold rules in gitleaks terms, with the
-// name that their errors use.
-export const RULE_LISTS = [
-  { name: 'extra_rules', noun: 'extra rule' },
-  { name: 'watch_rules', noun: 'watch rule' },
-];
+// RULE_SECTIONS are the kinds of rules, by what they do with a value.
+export const RULE_SECTIONS = ['replace', 'allow', 'watch'];
 
-// EMPTY_RULE is the raw text of a new rule in the form.
+// BUNDLED_RULESETS come with the plugin. A ruleset with one of these names
+// and no TOML uses the bundled rules.
+export const BUNDLED_RULESETS = ['gitleaks', 'secretguard', 'secretguard-watch'];
+
+// DEFAULT_RULESETS are the rulesets of each section when the settings name
+// none. They match DefaultReplace and DefaultWatch in the detect package.
+export const DEFAULT_RULESETS = { replace: ['gitleaks', 'secretguard'], allow: [], watch: ['secretguard-watch'] };
+
+// RULESET_NAME is the form of a ruleset name, as CheckRulesetName in the
+// detect package checks it. extra is the name in the keys of extra rules.
+const RULESET_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+// EMPTY_RULESET is the raw text of a new ruleset in the form.
+export const EMPTY_RULESET = { name: '', toml: '', disabled: '' };
+
+// EMPTY_RULE is the raw text of a new extra rule in the form.
 export const EMPTY_RULE = { id: '', regex: '', keywords: '', secret_group: '', entropy: '' };
 
 const WHOLE_NUMBER = /^(?:\d+|\d{1,3}(?:,\d{3})+)$/;
@@ -99,58 +108,88 @@ export function formValues(config) {
   for (const setting of NUMBER_SETTINGS) {
     numbers[setting.name] = config[setting.name] === undefined ? '' : String(config[setting.name]);
   }
-  const list = (value) => (Array.isArray(value) ? value.join('\n') : '');
   const text = (value) => (value === undefined || value === null ? '' : String(value));
-  return {
-    key_file: text(config.key_file),
-    numbers,
-    lists: { allow: list(config.allow), disabled_rules: list(config.disabled_rules) },
-    show_recent_secrets: config.show_recent_secrets === true,
-    ...Object.fromEntries(
-      RULE_LISTS.map(({ name }) => [
-        name,
-        (Array.isArray(config[name]) ? config[name] : []).map((rule) => ({
-          id: text(rule.id),
-          regex: text(rule.regex),
-          keywords: Array.isArray(rule.keywords) ? rule.keywords.join(', ') : '',
-          secret_group: text(rule.secret_group),
-          entropy: text(rule.entropy),
-        })),
-      ]),
-    ),
-  };
+  const rules = {};
+  for (const section of RULE_SECTIONS) {
+    const settings = config.rules?.[section] ?? {};
+    const rulesets = Array.isArray(settings.rulesets) ? settings.rulesets : DEFAULT_RULESETS[section].map((name) => ({ name }));
+    rules[section] = {
+      rulesets: rulesets.map((ruleset) => ({
+        name: text(ruleset.name),
+        toml: text(ruleset.toml),
+        disabled: Array.isArray(ruleset.disabled) ? ruleset.disabled.join('\n') : '',
+      })),
+      extra: (Array.isArray(settings.extra) ? settings.extra : []).map((rule) => ({
+        id: text(rule.id),
+        regex: text(rule.regex),
+        keywords: Array.isArray(rule.keywords) ? rule.keywords.join(', ') : '',
+        secret_group: text(rule.secret_group),
+        entropy: text(rule.entropy),
+      })),
+    };
+  }
+  return { key_file: text(config.key_file), numbers, show_recent_secrets: config.show_recent_secrets === true, rules };
 }
 
-// parseRules reads one list of rules. Its errors name extra_rules.<index>.<field>
-// or watch_rules.<index>.<field>.
-function parseRules({ name, noun }, rawRules, fail) {
-  const rules = rawRules.map((raw, index) => {
-    const field = (key) => `${name}.${index}.${key}`;
-    const rule = { id: raw.id.trim(), regex: raw.regex.trim() };
-    if (!rule.id) fail(field('id'), 'Enter a rule ID.');
-    if (!rule.regex) fail(field('regex'), 'Enter a regular expression.');
-    const group = parseWholeNumber(raw.secret_group, { minimum: 0 });
-    if (group.error) fail(field('secret_group'), group.error);
-    else if (group.value) rule.secret_group = group.value;
-    const keywords = splitKeywords(raw.keywords);
-    if (keywords.length) rule.keywords = keywords;
-    const entropy = parseDecimal(raw.entropy);
-    if (entropy.error) fail(field('entropy'), entropy.error);
-    else if (entropy.value) rule.entropy = entropy.value;
-    return rule;
-  });
-  const seen = new Set();
-  rules.forEach((rule, index) => {
-    if (!rule.id) return;
-    if (seen.has(rule.id)) fail(`${name}.${index}.id`, `Another ${noun} has this ID.`);
-    seen.add(rule.id);
-  });
-  return rules.length ? rules : undefined;
+// parseExtraRule reads one extra rule. field names an error field.
+function parseExtraRule(raw, field, fail) {
+  const rule = { id: raw.id.trim(), regex: raw.regex.trim() };
+  if (!rule.id) fail(field('id'), 'Enter a rule ID.');
+  else if (rule.id.includes('/')) fail(field('id'), 'A rule ID cannot have a slash.');
+  if (!rule.regex) fail(field('regex'), 'Enter a regular expression.');
+  const group = parseWholeNumber(raw.secret_group, { minimum: 0 });
+  if (group.error) fail(field('secret_group'), group.error);
+  else if (group.value) rule.secret_group = group.value;
+  const keywords = splitKeywords(raw.keywords);
+  if (keywords.length) rule.keywords = keywords;
+  const entropy = parseDecimal(raw.entropy);
+  if (entropy.error) fail(field('entropy'), entropy.error);
+  else if (entropy.value) rule.entropy = entropy.value;
+  return rule;
+}
+
+// parseRules reads the rules of each section. A section keeps only what
+// differs from its defaults, so the plugin picks up new default rulesets of a
+// later version. Errors name rules.<section>.rulesets.<index>.<field> and
+// rules.<section>.extra.<index>.<field>.
+function parseRules(rawRules, fail) {
+  const rules = {};
+  const names = new Set();
+  const extraIds = new Set();
+  for (const section of RULE_SECTIONS) {
+    const raw = rawRules[section];
+    const rulesets = raw.rulesets.map((rawRuleset, index) => {
+      const field = (name) => `rules.${section}.rulesets.${index}.${name}`;
+      const ruleset = { name: rawRuleset.name.trim() };
+      if (!ruleset.name) fail(field('name'), 'Enter a name.');
+      else if (ruleset.name === 'extra') fail(field('name'), 'The name extra is for the extra rules.');
+      else if (!RULESET_NAME.test(ruleset.name)) fail(field('name'), 'Use small letters, digits, dots, dashes, and underscores. Start with a letter or a digit.');
+      else if (names.has(ruleset.name)) fail(field('name'), 'Another ruleset has this name.');
+      names.add(ruleset.name);
+      if (rawRuleset.toml.trim()) ruleset.toml = rawRuleset.toml;
+      else if (!BUNDLED_RULESETS.includes(ruleset.name)) fail(field('toml'), 'Paste the TOML of the rules.');
+      const disabled = splitLines(rawRuleset.disabled);
+      if (disabled.length) ruleset.disabled = disabled;
+      return ruleset;
+    });
+    const extra = raw.extra.map((rawRule, index) => {
+      const rule = parseExtraRule(rawRule, (name) => `rules.${section}.extra.${index}.${name}`, fail);
+      if (rule.id && extraIds.has(rule.id)) fail(`rules.${section}.extra.${index}.id`, 'Another extra rule has this ID.');
+      extraIds.add(rule.id);
+      return rule;
+    });
+    const isDefault = JSON.stringify(rulesets) === JSON.stringify(DEFAULT_RULESETS[section].map((name) => ({ name })));
+    const settings = {};
+    if (!isDefault) settings.rulesets = rulesets;
+    if (extra.length) settings.extra = extra;
+    if (Object.keys(settings).length) rules[section] = settings;
+  }
+  return Object.keys(rules).length ? rules : undefined;
 }
 
 // parseSettings turns raw field text into plugin settings. An empty field
 // gives undefined: the key is removed and the plugin uses its default. Errors
-// name their field: a setting name, or <rule list>.<index>.<field>.
+// name their field: a setting name, or a field of a ruleset or extra rule.
 export function parseSettings(values) {
   const settings = {};
   const errors = [];
@@ -164,16 +203,23 @@ export function parseSettings(values) {
     else settings[setting.name] = parsed.value;
   }
 
-  for (const name of LIST_SETTINGS) {
-    const lines = splitLines(values.lists[name]);
-    settings[name] = lines.length ? lines : undefined;
-  }
-
-  for (const list of RULE_LISTS) settings[list.name] = parseRules(list, values[list.name], fail);
   // Off is the default, so off removes the key.
   settings.show_recent_secrets = values.show_recent_secrets ? true : undefined;
+  settings.rules = parseRules(values.rules, fail);
 
   return { settings, errors };
+}
+
+// disabledRuleKeys returns the keys, <ruleset>/<rule ID>, of the replace
+// rules that the raw values turn off.
+export function disabledRuleKeys(values) {
+  return new Set(values.rules.replace.rulesets.flatMap((ruleset) => splitLines(ruleset.disabled).map((id) => `${ruleset.name.trim()}/${id}`)));
+}
+
+// splitRuleKey returns the ruleset name and rule ID of a rule key.
+export function splitRuleKey(key) {
+  const slash = key.indexOf('/');
+  return slash < 0 ? { ruleset: '', id: key } : { ruleset: key.slice(0, slash), id: key.slice(slash + 1) };
 }
 
 // mergeSettings applies the settings to the plugin object. Only the page's own

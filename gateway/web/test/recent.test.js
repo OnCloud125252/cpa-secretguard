@@ -4,9 +4,9 @@ import { describe, it } from 'node:test';
 import { exposure, filterItems, maskedValue, missReason, pinnedTooOld, searchQuery, seenIn, stateOf, suggestedRule, withState } from '../js/recent-model.js';
 
 const items = [
-  { id: '[[SECRET_ABCD2345EFGH6723IJKLMNOP]]', rule: 'github-pat', head: 'ghp_', tail: 'x9Q2', length: 40 },
-  { id: '[[SECRET_QRST2345UVWX6723YZABCDEF]]', rule: 'aws-access-token', head: 'AK', tail: 'Z7', length: 20 },
-  { id: '[[SECRET_MNOP2345UVWX6723YZABCDEF]]', rule: 'private-key', head: '', tail: '', length: 1700 },
+  { id: '[[SECRET_ABCD2345EFGH6723IJKLMNOP]]', rule: 'gitleaks/github-pat', head: 'ghp_', tail: 'x9Q2', length: 40 },
+  { id: '[[SECRET_QRST2345UVWX6723YZABCDEF]]', rule: 'gitleaks/aws-access-token', head: 'AK', tail: 'Z7', length: 20 },
+  { id: '[[SECRET_MNOP2345UVWX6723YZABCDEF]]', rule: 'secretguard/private-key', head: '', tail: '', length: 1700 },
 ];
 
 describe('searchQuery', () => {
@@ -25,13 +25,13 @@ describe('searchQuery', () => {
 
 describe('filterItems', () => {
   it('finds the long placeholder from the short one', () => {
-    assert.deepEqual(filterItems(items, searchQuery('[[SECRET_ABCD2345]]')).map((item) => item.rule), ['github-pat']);
-    assert.deepEqual(filterItems(items, searchQuery('[[SECRET_ABCD2345EFGH6723IJKLMNOP]]')).map((item) => item.rule), ['github-pat']);
+    assert.deepEqual(filterItems(items, searchQuery('[[SECRET_ABCD2345]]')).map((item) => item.rule), ['gitleaks/github-pat']);
+    assert.deepEqual(filterItems(items, searchQuery('[[SECRET_ABCD2345EFGH6723IJKLMNOP]]')).map((item) => item.rule), ['gitleaks/github-pat']);
     assert.deepEqual(filterItems(items, searchQuery('[[SECRET_ZZZZ2345]]')), []);
   });
 
   it('finds rules by a part of the ID', () => {
-    assert.deepEqual(filterItems(items, searchQuery('access')).map((item) => item.rule), ['aws-access-token']);
+    assert.deepEqual(filterItems(items, searchQuery('access')).map((item) => item.rule), ['gitleaks/aws-access-token']);
     assert.equal(filterItems(items, null).length, 3);
   });
 });
@@ -79,7 +79,7 @@ describe('seenIn', () => {
 describe('state and reason of a row', () => {
   const rows = [
     { exposed: true, not_replaced: '' },
-    { exposed: false, not_replaced: 'watch', rule: 'watch-assignment' },
+    { exposed: false, not_replaced: 'watch', rule: 'secretguard-watch/assignment' },
     { exposed: false, not_replaced: '' },
   ];
 
@@ -92,7 +92,6 @@ describe('state and reason of a row', () => {
   it('explains each reason', () => {
     assert.match(missReason(rows[1]).why, /key name/);
     assert.match(missReason({ not_replaced: 'watch', rule: 'mine' }).why, /watch rule mine/);
-    assert.match(missReason({ not_replaced: 'allowed', rule: 'r', detail: 'sk-test-.*' }).why, /sk-test-\.\*/);
     assert.match(missReason({ not_replaced: 'rule_off', rule: 'jwt' }).fix, /Turn the rule on/);
   });
 

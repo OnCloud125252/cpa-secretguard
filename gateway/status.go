@@ -60,12 +60,13 @@ type CacheStatus struct {
 	Bytes    uint64 `json:"bytes"`
 }
 
-// RuleStatus is one rule and the secrets it replaced since the plugin
-// started. Source is gitleaks, builtin, extra, or removed for a rule that
-// replaced secrets and is no longer in the settings.
+// RuleStatus is one replace rule and the secrets it replaced since the
+// plugin started. ID is the key <ruleset>/<rule ID>. Ruleset is the name of
+// its ruleset, extra for an extra rule, or removed for a rule that replaced
+// secrets and is no longer in the settings.
 type RuleStatus struct {
 	ID       string `json:"id"`
-	Source   string `json:"source"`
+	Ruleset  string `json:"ruleset"`
 	Disabled bool   `json:"disabled"`
 	Hits     uint64 `json:"hits"`
 }
@@ -111,7 +112,7 @@ func (g *Gateway) Status(historySeconds int) Status {
 			MemoryLimitBytes:    debug.SetMemoryLimit(-1),
 		},
 		History: snapshot.History,
-		Rules:   ruleStatuses(config.effective, snapshot.RuleHits),
+		Rules:   ruleStatuses(config.rules, snapshot.RuleHits),
 		Stops:   g.stops(),
 		// The counts only: the list has its own route.
 		RecentSecrets: g.recent.Summary(),
@@ -146,34 +147,26 @@ func (g *Gateway) stops() StopsStatus {
 	return StopsStatus{Items: items}
 }
 
-// ruleStatuses lists every rule the settings can run, and rules that replaced
-// secrets before the settings changed.
-func ruleStatuses(settings *Effective, hits map[string]uint64) []RuleStatus {
-	catalog, _ := detect.Catalog()
-	var disabled []string
-	var extra []detect.Rule
-	if settings != nil {
-		disabled, extra = settings.DisabledRules, settings.ExtraRules
-	}
-	rules := make([]RuleStatus, 0, len(catalog)+len(extra))
+// ruleStatuses lists every replace rule of the settings, and rules that
+// replaced secrets before the settings changed.
+func ruleStatuses(rules []detect.RuleInfo, hits map[string]uint64) []RuleStatus {
+	statuses := make([]RuleStatus, 0, len(rules))
 	listed := map[string]bool{}
-	add := func(id, source string) {
-		if listed[id] {
-			return
+	for _, rule := range rules {
+		listed[rule.Key] = true
+		statuses = append(statuses, RuleStatus{ID: rule.Key, Ruleset: rule.Ruleset, Disabled: rule.Disabled, Hits: hits[rule.Key]})
+	}
+	var removed []string
+	for key := range hits {
+		if !listed[key] {
+			removed = append(removed, key)
 		}
-		listed[id] = true
-		rules = append(rules, RuleStatus{ID: id, Source: source, Disabled: slices.Contains(disabled, id), Hits: hits[id]})
 	}
-	for _, rule := range extra {
-		add(rule.ID, detect.SourceExtra)
+	slices.Sort(removed)
+	for _, key := range removed {
+		statuses = append(statuses, RuleStatus{ID: key, Ruleset: sourceRemoved, Hits: hits[key]})
 	}
-	for _, rule := range catalog {
-		add(rule.ID, rule.Source)
-	}
-	for id := range hits {
-		add(id, sourceRemoved)
-	}
-	return rules
+	return statuses
 }
 
 // RecentStatus is the answer of the recent secrets routes. Items is empty

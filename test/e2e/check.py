@@ -192,15 +192,21 @@ def test_status():
     check("status: a bad range is refused", code == 400)
     check("status: memory and limit", current.get("memory", {}).get("memory_bytes", 0) > 0 and current["memory"].get("memory_limit_bytes") == 256 << 20)
 
-    code, _, raw = management("POST", "/v0/management/secretguard/validate", {"allow": ["("], "disabled_rules": ["no-such-rule"]})
+    bad_rules = {"rules": {
+        "allow": {"extra": [{"id": "x", "regex": "("}]},
+        "replace": {"rulesets": [{"name": "gitleaks", "disabled": ["no-such-rule"]}]},
+    }}
+    code, _, raw = management("POST", "/v0/management/secretguard/validate", bad_rules)
     result = json.loads(raw) if code == 200 else {}
     fields = sorted(error["field"] for error in result.get("errors", []))
-    check("validate: names the bad fields", result.get("ok") is False and "allow.0" in fields and "disabled_rules.0" in fields)
+    check("validate: names the bad fields", result.get("ok") is False and "rules.allow.extra.0.regex" in fields and "rules.replace.rulesets.0.disabled.0" in fields)
+    code, _, raw = management("POST", "/v0/management/secretguard/validate", {"disabled_rules": ["generic-api-key"]})
+    check("validate: refuses a removed key", code == 200 and json.loads(raw).get("ok") is False)
 
     code, _, raw = management("POST", "/v0/management/secretguard/test", {"settings": {}, "value": "token " + GITHUB})
     result = json.loads(raw) if code == 200 else {}
     rules = [finding["rule"] for finding in result.get("findings", []) if finding.get("replaced")]
-    check("test: finds the secret with the saved rules", result.get("ok") is True and "github-pat" in rules)
+    check("test: finds the secret with the saved rules", result.get("ok") is True and "gitleaks/github-pat" in rules)
 
 
 def save_setting(name, value):
@@ -238,6 +244,28 @@ def test_save_applies():
     check("save: the plugin applies it without a restart", applied is not None and applied["effective"]["min_length"] == 9)
 
 
+def test_rules():
+    code, _, body = management("GET", "/v0/management/secretguard/rulesets/bundled?name=secretguard")
+    check("rules: the page can read a bundled ruleset", code == 200 and b'id = "sk-prefixed-key"' in body)
+    token = "itk_" + "".join(rng.choice(ALNUM) for _ in range(32))
+    toml = "[[rules]]\nid = \"internal-token\"\nregex = '''\\b(itk_[A-Za-z0-9]{32})\\b'''\nkeywords = [\"itk_\"]\n"
+    rules = {
+        "replace": {"rulesets": [{"name": "gitleaks"}, {"name": "secretguard"}, {"name": "company", "toml": toml}]},
+        "watch": {"rulesets": []},
+    }
+    applied = save_setting("rules", rules)
+    check("rules: the plugin applies an own ruleset", applied is not None and applied["ok"] is True)
+    code, _, raw = management("GET", PLUGIN_CONFIG)
+    check("rules: config.yaml keeps the TOML and an empty list", code == 200 and json.loads(raw).get("rules") == rules)
+    clear_received()
+    post("/v1/chat/completions", {"model": "mock-model", "messages": [{"role": "user", "content": "use " + token}]})
+    upstream = received()
+    check("rules: the own ruleset replaces its token", bool(upstream) and all(token.encode() not in body for body in upstream))
+    rule = next((rule for rule in (status() or {}).get("rules", []) if rule["id"] == "company/internal-token"), {})
+    check("rules: the status names the rule by its ruleset", rule.get("ruleset") == "company" and rule.get("hits", 0) >= 1)
+    save_setting("rules", None)
+
+
 def recent():
     code, _, raw = management("GET", RECENT)
     return (json.loads(raw) if code == 200 else None), raw
@@ -261,7 +289,7 @@ def test_recent_secrets():
     ]})
     listed, raw = recent()
     items = {item["rule"]: item for item in (listed or {}).get("items", [])}
-    github, aws = items.get("github-pat", {}), items.get("aws-access-token", {})
+    github, aws = items.get("gitleaks/github-pat", {}), items.get("gitleaks/aws-access-token", {})
     check("recent: lists each secret once", listed is not None and listed["enabled"] is True and len(listed["items"]) == 2)
     check("recent: holds no whole secret", no_secret(raw))
     check("recent: shows the ends only", github.get("head") == GITHUB[:4] and github.get("tail") == GITHUB[-4:] and github.get("length") == 40)
@@ -277,7 +305,7 @@ def test_recent_secrets():
 
     code, _, raw = management("POST", RECENT + "/forget", {"id": aws.get("id", "")})
     after = json.loads(raw) if code == 200 else {}
-    check("recent: forget removes one secret", [item["rule"] for item in after.get("items", [])] == ["github-pat"])
+    check("recent: forget removes one secret", [item["rule"] for item in after.get("items", [])] == ["gitleaks/github-pat"])
 
     # A value that only a watch rule finds goes upstream unchanged and shows as
     # not replaced, with its key name.
@@ -288,7 +316,7 @@ def test_recent_secrets():
     check("watch: the value goes upstream unchanged", any(password.encode() in raw for raw in received()))
     listed, raw = recent()
     watched = [item for item in (listed or {}).get("items", []) if item.get("not_replaced")]
-    check("watch: the list shows it as not replaced", len(watched) == 1 and watched[0]["rule"] == "watch-assignment" and watched[0]["context"] == "DB_PASSWORD")
+    check("watch: the list shows it as not replaced", len(watched) == 1 and watched[0]["rule"] == "secretguard-watch/assignment" and watched[0]["context"] == "DB_PASSWORD")
     check("watch: the list holds no whole value", password.encode() not in raw)
     code, _, _ = management("POST", RECENT + "/dismiss", {"id": watched[0]["id"] if watched else ""})
     check("watch: not a secret removes it", code == 200 and not any(item.get("not_replaced") for item in (recent()[0] or {}).get("items", [])))
@@ -345,6 +373,7 @@ if __name__ == "__main__":
         test_page()
         test_status()
         test_save_applies()
+        test_rules()
         test_recent_secrets()
     elif mode == "broken-key":
         test_blocked("secretguard is not configured")

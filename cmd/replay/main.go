@@ -45,10 +45,11 @@ func main() {
 		os.Exit(2)
 	}
 
-	detector, err := redact.NewDetector(detect.Options{})
+	engine, err := redact.NewEngine(detect.Options{})
 	if err != nil {
 		fatal(err)
 	}
+	detector := engine.Replace
 	sessionDetector = detector
 	redactor, err := redact.New(redact.Config{Key: bytes.Repeat([]byte{7}, 32), Detector: detector})
 	if err != nil {

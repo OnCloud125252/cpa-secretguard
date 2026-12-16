@@ -1,7 +1,18 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { changedKeys, formValues, mergeSettings, parseSettings, parseWholeNumber, sameValues, withRuleDisabled } from '../js/settings-model.js';
+import {
+  changedKeys,
+  disabledRuleKeys,
+  formValues,
+  mergeSettings,
+  parseSettings,
+  parseWholeNumber,
+  RULE_SECTIONS,
+  sameValues,
+  splitRuleKey,
+  withRuleDisabled,
+} from '../js/settings-model.js';
 
 describe('parseWholeNumber', () => {
   it('accepts digits with spaces, underscores and comma groups', () => {
@@ -32,27 +43,48 @@ describe('parseWholeNumber', () => {
 describe('parseSettings', () => {
   const empty = formValues({});
 
-  it('turns empty fields into undefined, so the defaults apply', () => {
+  it('turns empty fields and default rules into undefined, so the defaults apply', () => {
     const { settings, errors } = parseSettings(empty);
     assert.deepEqual(errors, []);
     for (const value of Object.values(settings)) assert.equal(value, undefined);
   });
 
-  it('reads lists, numbers and extra rules', () => {
+  it('shows the default rulesets when the settings name none', () => {
+    assert.deepEqual(
+      RULE_SECTIONS.map((section) => empty.rules[section].rulesets.map((ruleset) => ruleset.name)),
+      [['gitleaks', 'secretguard'], [], ['secretguard-watch']],
+    );
+  });
+
+  it('reads numbers, rulesets and extra rules', () => {
     const values = formValues({
       key_file: ' /run/secrets/key ',
       min_length: 12,
-      allow: ['a+', 'b+'],
-      extra_rules: [{ id: 'token', regex: 'tok_[a-z]+', secret_group: 1, keywords: ['tok_'], entropy: 3.5 }],
+      rules: {
+        replace: {
+          rulesets: [{ name: 'gitleaks', disabled: ['generic-api-key'] }, { name: 'company', toml: '[[rules]]\nid = "x"' }],
+          extra: [{ id: 'token', regex: 'tok_[a-z]+', secret_group: 1, keywords: ['tok_'], entropy: 3.5 }],
+        },
+        allow: { extra: [{ id: 'test-keys', regex: 'sk-test-.+' }] },
+      },
     });
-    values.lists.disabled_rules = 'generic-api-key\n\n  jwt  \n';
+    values.rules.replace.rulesets[0].disabled += '\n\n  jwt  \n';
     const { settings, errors } = parseSettings(values);
     assert.deepEqual(errors, []);
     assert.equal(settings.key_file, '/run/secrets/key');
     assert.equal(settings.min_length, 12);
-    assert.deepEqual(settings.allow, ['a+', 'b+']);
-    assert.deepEqual(settings.disabled_rules, ['generic-api-key', 'jwt']);
-    assert.deepEqual(settings.extra_rules, [{ id: 'token', regex: 'tok_[a-z]+', secret_group: 1, keywords: ['tok_'], entropy: 3.5 }]);
+    assert.deepEqual(settings.rules, {
+      replace: {
+        rulesets: [{ name: 'gitleaks', disabled: ['generic-api-key', 'jwt'] }, { name: 'company', toml: '[[rules]]\nid = "x"' }],
+        extra: [{ id: 'token', regex: 'tok_[a-z]+', secret_group: 1, keywords: ['tok_'], entropy: 3.5 }],
+      },
+      allow: { extra: [{ id: 'test-keys', regex: 'sk-test-.+' }] },
+    });
+  });
+
+  it('keeps an empty list of rulesets, which turns the defaults off', () => {
+    const values = formValues({ rules: { watch: { rulesets: [] } } });
+    assert.deepEqual(parseSettings(values).settings.rules, { watch: { rulesets: [] } });
   });
 
   it('keeps show_recent_secrets only when it is on', () => {
@@ -64,42 +96,51 @@ describe('parseSettings', () => {
   });
 
   it('leaves out group 0 and entropy 0, which are the defaults', () => {
-    const values = formValues({ extra_rules: [{ id: 'x', regex: 'y', secret_group: 0, entropy: 0 }] });
-    assert.deepEqual(parseSettings(values).settings.extra_rules, [{ id: 'x', regex: 'y' }]);
+    const values = formValues({ rules: { watch: { extra: [{ id: 'x', regex: 'y', secret_group: 0, entropy: 0 }] } } });
+    assert.deepEqual(parseSettings(values).settings.rules.watch.extra, [{ id: 'x', regex: 'y' }]);
   });
 
   it('names the field of each error', () => {
     const values = formValues({});
     values.numbers.min_length = '1,5';
-    values.extra_rules = [
+    values.rules.replace.extra = [
       { id: '', regex: '', keywords: '', secret_group: 'one', entropy: 'high' },
       { id: 'same', regex: 'a', keywords: '', secret_group: '', entropy: '' },
-      { id: 'same', regex: 'b', keywords: '', secret_group: '', entropy: '' },
+    ];
+    values.rules.watch.extra = [{ id: 'same', regex: 'b', keywords: '', secret_group: '', entropy: '' }];
+    values.rules.allow.rulesets = [
+      { name: 'mine', toml: ' ', disabled: '' },
+      { name: 'gitleaks', toml: '', disabled: '' },
+      { name: 'Mine', toml: 'x', disabled: '' },
     ];
     const fields = parseSettings(values).errors.map((error) => error.field);
     assert.deepEqual(fields.sort(), [
-      'extra_rules.0.entropy',
-      'extra_rules.0.id',
-      'extra_rules.0.regex',
-      'extra_rules.0.secret_group',
-      'extra_rules.2.id',
       'min_length',
+      'rules.allow.rulesets.0.toml',
+      'rules.allow.rulesets.1.name',
+      'rules.allow.rulesets.2.name',
+      'rules.replace.extra.0.entropy',
+      'rules.replace.extra.0.id',
+      'rules.replace.extra.0.regex',
+      'rules.replace.extra.0.secret_group',
+      'rules.watch.extra.0.id',
     ]);
   });
+});
 
-  it('reads watch rules as extra rules, with their own field names', () => {
-    const values = formValues({ watch_rules: [{ id: 'w', regex: 'zz_([a-z]+)', secret_group: 1, keywords: ['zz_'] }] });
-    assert.deepEqual(parseSettings(values).settings.watch_rules, [{ id: 'w', regex: 'zz_([a-z]+)', secret_group: 1, keywords: ['zz_'] }]);
-    values.watch_rules.push({ id: 'w', regex: '', keywords: '', secret_group: '', entropy: '' });
-    assert.deepEqual(parseSettings(values).errors.map((error) => error.field).sort(), ['watch_rules.1.id', 'watch_rules.1.regex']);
-    assert.equal(parseSettings(formValues({})).settings.watch_rules, undefined);
+describe('disabledRuleKeys and splitRuleKey', () => {
+  it('names the turned-off replace rules by key', () => {
+    const values = formValues({ rules: { replace: { rulesets: [{ name: 'gitleaks', disabled: ['jwt'] }, { name: 'mine', toml: 'x', disabled: ['a'] }] } } });
+    assert.deepEqual([...disabledRuleKeys(values)], ['gitleaks/jwt', 'mine/a']);
+    assert.deepEqual(splitRuleKey('gitleaks/github-pat'), { ruleset: 'gitleaks', id: 'github-pat' });
+    assert.deepEqual(splitRuleKey('a/b/c'), { ruleset: 'a', id: 'b/c' });
   });
 });
 
 describe('mergeSettings', () => {
   it('keeps the keys that CLIProxyAPI owns', () => {
-    const current = { enabled: true, priority: 100, min_length: 8, allow: ['x'] };
-    const next = mergeSettings(current, { min_length: 10, allow: undefined, key_file: undefined });
+    const current = { enabled: true, priority: 100, min_length: 8, rules: { allow: { extra: [] } } };
+    const next = mergeSettings(current, { min_length: 10, rules: undefined, key_file: undefined });
     assert.deepEqual(next, { enabled: true, priority: 100, min_length: 10 });
   });
 
@@ -116,10 +157,10 @@ describe('mergeSettings', () => {
 
 describe('sameValues', () => {
   it('treats text that gives the same settings as the same', () => {
-    const original = formValues({ min_length: 8, allow: ['a'] });
+    const original = formValues({ min_length: 8, rules: { replace: { rulesets: [{ name: 'gitleaks', disabled: ['a'] }] } } });
     const typed = structuredClone(original);
     typed.numbers.min_length = ' 8 ';
-    typed.lists.allow = 'a\n';
+    typed.rules.replace.rulesets[0].disabled = 'a\n';
     assert.ok(sameValues(original, typed));
   });
 

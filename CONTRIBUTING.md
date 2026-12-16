@@ -88,7 +88,7 @@ go run ./cmd/replay -sessions ~/.pi/agent/sessions -every 10
 | [`runs`](runs) | The stop history, which lasts across restarts. |
 | [`recent`](recent) | The list of recent secrets for the status page, with the first and last characters of each value. |
 | [`redact`](redact) | JSON scanning, placeholders, request edits, restore, and error responses. |
-| [`detect`](detect) | The gitleaks rules, the built-in rules, and the private key detector. |
+| [`detect`](detect) | The rulesets and extra rules of the 3 sections, compiled into one gitleaks detector per section, and the bundled rulesets in `detect/rulesets`. |
 | [`test/e2e`](test/e2e) | The end-to-end test. |
 
 ## Release a version

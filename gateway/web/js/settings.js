@@ -1,15 +1,18 @@
 import { alert, badge, card, element, replaceContent } from './dom.js';
 import { formatNumber, formatTime } from './format.js';
 import {
+  BUNDLED_RULESETS,
   changedKeys,
+  disabledRuleKeys,
   EMPTY_RULE,
+  EMPTY_RULESET,
   formValues,
   mergeSettings,
   NUMBER_SETTINGS,
   parseSettings,
-  RULE_LISTS,
+  RULE_SECTIONS,
   sameValues,
-  splitLines,
+  splitRuleKey,
   withRuleDisabled,
 } from './settings-model.js';
 
@@ -17,6 +20,38 @@ const FORM_ID = 'settings-form';
 // After a save, the page waits this long for the plugin to read the new
 // settings from config.yaml.
 const APPLY_TIMEOUT_MS = 30_000;
+
+// What each kind of rules does, as its card says.
+const SECTION_INFO = {
+  replace: {
+    title: 'Replace rules',
+    intro:
+      'The plugin replaces each value that these rules find with a placeholder, and restores it in the answers. The Rules table on the Overview tab counts them, and its switches turn rules off here.',
+    emptyRulesets: 'No rulesets. Only the extra rules replace values.',
+    emptyExtra: 'No extra rules.',
+  },
+  allow: {
+    title: 'Allow rules',
+    intro:
+      'The plugin never replaces a value when the match of an allow rule covers the whole value, such as a test key. The list of recent secrets does not show these values. Allow rules come first, before the replace and watch rules.',
+    emptyRulesets: 'No rulesets.',
+    emptyExtra: 'No extra rules. Add one for values that are not secret, such as sk-test-[A-Za-z0-9]+.',
+  },
+  watch: {
+    title: 'Watch rules',
+    intro:
+      'Watch rules find values that no replace rule replaces, so you can see what the plugin misses. The list of recent secrets shows them as Not replaced, and they go to the model API as they are. The replace rules that are turned off also run here. Watch rules run only while Show recent secrets is on, and a scan of a new text then takes about 1.6 times as long.',
+    emptyRulesets: 'No rulesets. Only the extra rules and the replace rules that are off watch values.',
+    emptyExtra: 'No extra rules.',
+  },
+};
+
+// BUNDLED_TEXT says what each bundled ruleset holds.
+const BUNDLED_TEXT = {
+  gitleaks: 'The default rules of gitleaks, about 220, for the keys of many services. They come with the plugin, so a plugin update can add rules.',
+  secretguard: 'The rules of the plugin for what the gitleaks rules miss: sk- keys, tokens in URLs, passwords in connection URLs, and private keys that are cut.',
+  'secretguard-watch': 'Loose rules for values after key names such as DB_PASSWORD=, and for long random strings.',
+};
 
 // createSettings returns the Settings tab. It edits the plugin object in
 // config.yaml through the management API: the plugin checks the settings
@@ -34,8 +69,8 @@ export function createSettings({ client, onSaved, onDraftChange }) {
   let applyWait = null;
   let ruleCount = 0;
   let lastStatus = null;
-  // The editors of each rule list, by setting name: extra_rules, watch_rules.
-  const ruleLists = new Map();
+  // The editors of each kind of rules: { rulesets, extra } lists by section.
+  const sections = new Map();
   const helpNodes = new Map();
   const fields = new Map();
 
@@ -59,35 +94,44 @@ export function createSettings({ client, onSaved, onDraftChange }) {
   function readValues() {
     const numbers = {};
     for (const setting of NUMBER_SETTINGS) numbers[setting.name] = fields.get(setting.name).value;
+    const rules = {};
+    for (const section of RULE_SECTIONS) {
+      const { rulesets, extra } = sections.get(section);
+      rules[section] = {
+        rulesets: [...rulesets.list.children].map((editor) => {
+          const value = (field) => editor.querySelector(`[data-ruleset-field="${field}"]`).value;
+          return { name: value('name'), toml: value('toml'), disabled: value('disabled') };
+        }),
+        extra: [...extra.list.children].map((editor) => {
+          const value = (field) => editor.querySelector(`[data-rule-field="${field}"]`).value;
+          return { id: value('id'), regex: value('regex'), keywords: value('keywords'), secret_group: value('secret_group'), entropy: value('entropy') };
+        }),
+      };
+    }
     return {
       key_file: fields.get('key_file').value,
       numbers,
-      lists: { allow: fields.get('allow').value, disabled_rules: fields.get('disabled_rules').value },
       show_recent_secrets: fields.get('show_recent_secrets').checked,
-      ...Object.fromEntries(
-        RULE_LISTS.map(({ name }) => [
-          name,
-          [...ruleLists.get(name).list.children].map((editor) => {
-            const value = (field) => editor.querySelector(`[data-rule-field="${field}"]`).value;
-            return { id: value('id'), regex: value('regex'), keywords: value('keywords'), secret_group: value('secret_group'), entropy: value('entropy') };
-          }),
-        ]),
-      ),
+      rules,
     };
   }
 
   // fieldFor finds the input of an error field, and a prefix for an item of a
-  // list: "allow.2" is line 3 of the allow box.
+  // list: "rules.replace.rulesets.0.disabled.2" is line 3 of the turned-off
+  // rules of the first replace ruleset.
   function fieldFor(key) {
-    const rule = /^(extra_rules|watch_rules)\.(\d+)\.(\w+)$/.exec(key);
-    if (rule) return { input: ruleLists.get(rule[1])?.list.children[Number(rule[2])]?.querySelector(`[data-rule-field="${rule[3]}"]`) };
-    const item = /^(allow|disabled_rules)\.(\d+)$/.exec(key);
-    if (item) return { input: fields.get(item[1]), prefix: `Line ${Number(item[2]) + 1}: ` };
+    const extra = /^rules\.(\w+)\.extra\.(\d+)\.(\w+)$/.exec(key);
+    if (extra) return { input: sections.get(extra[1])?.extra.list.children[Number(extra[2])]?.querySelector(`[data-rule-field="${extra[3]}"]`) };
+    const ruleset = /^rules\.(\w+)\.rulesets\.(\d+)\.(name|toml|disabled)(?:\.(\d+))?$/.exec(key);
+    if (ruleset) {
+      const input = sections.get(ruleset[1])?.rulesets.list.children[Number(ruleset[2])]?.querySelector(`[data-ruleset-field="${ruleset[3]}"]`);
+      return { input, prefix: ruleset[4] === undefined ? '' : `Line ${Number(ruleset[4]) + 1}: ` };
+    }
     return { input: fields.get(key) };
   }
 
   function draftDisabled() {
-    return dirty ? new Set(splitLines(fields.get('disabled_rules').value)) : null;
+    return dirty ? disabledRuleKeys(readValues()) : null;
   }
 
   function updateDirty(event) {
@@ -176,9 +220,7 @@ export function createSettings({ client, onSaved, onDraftChange }) {
   function build(values) {
     fields.clear();
     helpNodes.clear();
-    ruleLists.clear();
-    const extraRules = ruleListEditor('extra_rules', values.extra_rules, 'No extra rules. The plugin uses the gitleaks rules and its built-in rules.');
-    const watchRules = ruleListEditor('watch_rules', values.watch_rules, 'No watch rules of your own. The built-in watch rules still run.');
+    sections.clear();
 
     const form = element(
       'form',
@@ -215,7 +257,7 @@ export function createSettings({ client, onSaved, onDraftChange }) {
         ),
       ),
       card(
-        'Limits',
+        'General',
         null,
         element(
           'div',
@@ -233,47 +275,9 @@ export function createSettings({ client, onSaved, onDraftChange }) {
             ),
           ),
         ),
+        recentSecretsField(values.show_recent_secrets),
       ),
-      card(
-        'Detection',
-        null,
-        element(
-          'div',
-          { class: 'card__body' },
-          element(
-            'div',
-            { class: 'fields' },
-            listField('allow', 'Allowed values', values.lists.allow, {
-              help: 'One regular expression per line, in Go syntax, such as (?i)sk-test-[a-z0-9]+. The plugin never replaces a value that fully matches one.',
-              placeholder: 'sk-test-[A-Za-z0-9]+',
-            }),
-            listField('disabled_rules', 'Rules turned off', values.lists.disabled_rules, {
-              help: 'One rule ID per line. You can also use the switches in the Rules table on the Overview tab.',
-              placeholder: 'generic-api-key',
-            }),
-          ),
-        ),
-      ),
-      card('Extra rules', extraRules.addButton, element('div', { class: 'card__body' }, extraRules.list, extraRules.empty)),
-      recentSecretsCard(values.show_recent_secrets),
-      card(
-        'Watch rules',
-        watchRules.addButton,
-        element(
-          'div',
-          { class: 'card__body stack' },
-          element(
-            'p',
-            { class: 'field__help' },
-            'A watch rule finds values that no rule replaces, so you can see what the plugin misses. ',
-            'The list of recent secrets shows them as Not replaced, and they go to the model API as they are. ',
-            'Besides your rules, the plugin watches with the rules that are turned off, with key names such as DB_PASSWORD=, and for long random strings. ',
-            'Watch rules run only while Show recent secrets is on, and then a scan of a new text takes about 3 times as long.',
-          ),
-          watchRules.list,
-          watchRules.empty,
-        ),
-      ),
+      RULE_SECTIONS.map((section) => ruleSectionCard(section, values.rules[section])),
     );
     replaceContent(formHost, form);
     initialValues = readValues();
@@ -283,104 +287,306 @@ export function createSettings({ client, onSaved, onDraftChange }) {
     onDraftChange(null);
   }
 
-  // ruleListEditor makes the editors of one rule list, with its Add rule
-  // button.
-  function ruleListEditor(name, rules, emptyText) {
-    const list = element('div', { class: 'stack' });
+  // ruleSectionCard makes the card of one kind of rules: its rulesets and
+  // its extra rules.
+  function ruleSectionCard(section, values) {
+    const info = SECTION_INFO[section];
+    const rulesets = editorList(info.emptyRulesets, (ruleset, onRemove) => rulesetEditor(ruleset, onRemove), 'Ruleset');
+    const extra = editorList(info.emptyExtra, (rule, onRemove) => ruleEditor(rule, onRemove), 'Rule');
+    for (const ruleset of values.rulesets) rulesets.add(ruleset);
+    for (const rule of values.extra) extra.add(rule);
+    sections.set(section, { rulesets, extra });
+    const addButton = (label, list, empty) =>
+      element(
+        'button',
+        {
+          class: 'button button--small',
+          type: 'button',
+          onclick: () => {
+            list.add({ ...empty });
+            list.list.lastElementChild.querySelector('input').focus();
+            updateDirty();
+          },
+        },
+        label,
+      );
+    return card(
+      info.title,
+      null,
+      element(
+        'div',
+        { class: 'card__body stack' },
+        element('p', { class: 'field__help' }, info.intro),
+        element(
+          'section',
+          { class: 'rule-group' },
+          element('div', { class: 'rule-group__header' }, element('h3', { class: 'rule-group__title' }, 'Rulesets'), addButton('Add ruleset', rulesets, EMPTY_RULESET)),
+          element(
+            'p',
+            { class: 'field__help' },
+            `gitleaks configurations in TOML. Each rule has the key <ruleset name>/<rule ID>. A ruleset named ${BUNDLED_RULESETS.join(', ')} with no TOML uses the rules that come with the plugin.`,
+          ),
+          rulesets.list,
+          rulesets.empty,
+        ),
+        element(
+          'section',
+          { class: 'rule-group' },
+          element('div', { class: 'rule-group__header' }, element('h3', { class: 'rule-group__title' }, 'Extra rules'), addButton('Add rule', extra, EMPTY_RULE)),
+          element('p', { class: 'field__help' }, 'Single rules in gitleaks terms. Their keys are extra/<rule ID>.'),
+          extra.list,
+          extra.empty,
+        ),
+      ),
+    );
+  }
+
+  // editorList keeps a list of editors with a numbered header and an empty
+  // state.
+  function editorList(emptyText, makeEditor, noun) {
+    const list = element('div', { class: 'rule-list' });
     const empty = element('div', { class: 'empty-editor' }, emptyText);
     const sync = () => {
       empty.hidden = list.children.length > 0;
       [...list.children].forEach((editor, index) => {
-        editor.querySelector('.rule-editor__index').textContent = `Rule ${index + 1}`;
+        editor.querySelector('.rule-editor__index').textContent = `${noun} ${index + 1}`;
       });
     };
-    const add = (rule) => {
+    const add = (value) => {
       list.append(
-        ruleEditor(rule, () => {
+        makeEditor(value, () => {
           sync();
           updateDirty();
         }),
       );
       sync();
     };
-    for (const rule of rules) add(rule);
-    const addButton = element(
+    sync();
+    return { list, empty, add };
+  }
+
+  // rulesetEditor edits one ruleset. A ruleset with a bundled name and no
+  // TOML uses the bundled rules: the editor then shows what they are, and
+  // Edit a copy fills in their TOML.
+  function rulesetEditor(ruleset, onRemove) {
+    ruleCount += 1;
+    const prefix = `ruleset-${ruleCount}`;
+    const field = (name, label, control, help) =>
+      element(
+        'div',
+        { class: 'field' },
+        element('label', { class: 'field__label', for: `${prefix}-${name}` }, label),
+        control,
+        help ? element('p', { class: 'field__help', id: `${prefix}-${name}-help` }, help) : null,
+      );
+    const name = element('input', {
+      class: 'input mono',
+      id: `${prefix}-name`,
+      'data-ruleset-field': 'name',
+      value: ruleset.name,
+      placeholder: 'company',
+      spellcheck: 'false',
+      autocomplete: 'off',
+    });
+    const toml = element('textarea', {
+      class: 'textarea ruleset-editor__toml',
+      id: `${prefix}-toml`,
+      'data-ruleset-field': 'toml',
+      rows: 12,
+      spellcheck: 'false',
+      placeholder: "[[rules]]\nid = \"internal-token\"\nregex = '''\\b(itk_[A-Za-z0-9]{32})\\b'''\nkeywords = [\"itk_\"]",
+      'aria-describedby': `${prefix}-toml-help`,
+      value: ruleset.toml,
+    });
+    const disabled = element('textarea', {
+      class: 'textarea',
+      id: `${prefix}-disabled`,
+      'data-ruleset-field': 'disabled',
+      rows: 2,
+      spellcheck: 'false',
+      placeholder: 'rule-id',
+      'aria-describedby': `${prefix}-disabled-help`,
+      value: ruleset.disabled,
+    });
+    const kind = element('span');
+    const bundledText = element('p', { class: 'field__help' });
+    const fileInput = element('input', {
+      type: 'file',
+      accept: '.toml,text/plain',
+      hidden: true,
+      onchange: async () => {
+        const file = fileInput.files[0];
+        fileInput.value = '';
+        if (!file) return;
+        toml.value = await file.text();
+        changed();
+      },
+    });
+    const copyButton = element(
+      'button',
+      {
+        class: 'button button--small',
+        type: 'button',
+        onclick: async () => {
+          copyButton.disabled = true;
+          try {
+            toml.value = await client.bundledRuleset(name.value.trim());
+            changed();
+            toml.setSelectionRange(0, 0);
+            toml.focus();
+            toml.scrollTop = 0;
+          } catch (error) {
+            bundledText.textContent = `The bundled rules cannot be loaded: ${error.message}`;
+          } finally {
+            copyButton.disabled = false;
+          }
+        },
+      },
+      'Edit a copy',
+    );
+    const resetButton = element(
       'button',
       {
         class: 'button button--small',
         type: 'button',
         onclick: () => {
-          add({ ...EMPTY_RULE });
-          list.lastElementChild.querySelector('input').focus();
-          updateDirty();
+          toml.value = '';
+          changed();
         },
       },
-      'Add rule',
+      'Use the bundled rules',
     );
-    const editor = { list, empty, add, addButton };
-    ruleLists.set(name, editor);
+    const bundledPanel = element('div', { class: 'ruleset-editor__bundled' }, bundledText, element('div', null, copyButton));
+    const tomlField = element(
+      'div',
+      { class: 'field' },
+      element(
+        'div',
+        { class: 'ruleset-editor__toml-header' },
+        element('label', { class: 'field__label', for: `${prefix}-toml` }, 'TOML'),
+        element(
+          'div',
+          { class: 'ruleset-editor__tools' },
+          element('button', { class: 'button button--small', type: 'button', onclick: () => fileInput.click() }, 'Load a file'),
+          resetButton,
+          fileInput,
+        ),
+      ),
+      toml,
+      element(
+        'p',
+        { class: 'field__help', id: `${prefix}-toml-help` },
+        'A gitleaks configuration: [[rules]] with an id and a regex, and optional keywords, entropy, secretGroup, and allowlists. [extend] is not supported: add the other configuration as its own ruleset.',
+      ),
+    );
+    // sync shows the bundled rules or the TOML, after the name or the TOML
+    // changed.
+    const sync = () => {
+      const bundledName = BUNDLED_RULESETS.includes(name.value.trim());
+      const usesBundled = bundledName && !toml.value.trim();
+      bundledPanel.hidden = !usesBundled;
+      tomlField.hidden = usesBundled;
+      resetButton.hidden = !bundledName || usesBundled;
+      bundledText.textContent = usesBundled ? BUNDLED_TEXT[name.value.trim()] : '';
+      let label = 'Own TOML';
+      if (usesBundled) label = 'Bundled with the plugin';
+      else if (bundledName) label = 'Edited copy';
+      replaceContent(kind, badge(usesBundled ? 'success' : '', label));
+    };
+    const changed = () => {
+      sync();
+      updateDirty();
+    };
+    const editor = element(
+      'div',
+      { class: 'rule-editor', oninput: sync },
+      element(
+        'div',
+        { class: 'rule-editor__header' },
+        element('span', { class: 'rule-editor__index' }),
+        kind,
+        element(
+          'button',
+          {
+            class: 'button button--ghost button--small button--danger',
+            type: 'button',
+            onclick: () => {
+              editor.remove();
+              onRemove();
+            },
+          },
+          'Remove',
+        ),
+      ),
+      element(
+        'div',
+        { class: 'ruleset-editor__body' },
+        field('name', 'Name', name),
+        field('disabled', 'Rules turned off', disabled, 'One rule ID per line, without the ruleset name.'),
+        bundledPanel,
+        tomlField,
+      ),
+    );
+    sync();
     return editor;
   }
 
   // The warning sits next to the switch, so it is read before the list is on.
-  function recentSecretsCard(checked) {
+  function recentSecretsField(checked) {
     const id = 'setting-show_recent_secrets';
     const input = element('input', { class: 'checkbox', type: 'checkbox', id, name: 'show_recent_secrets', checked, 'aria-describedby': `${id}-help ${id}-memory ${id}-risk` });
     fields.set('show_recent_secrets', input);
-    return card(
-      'Recent secrets',
-      null,
+    return element(
+      'div',
+      { class: 'card__body card__body--divided stack recent-setting' },
       element(
         'div',
-        { class: 'card__body stack recent-setting' },
+        { class: 'field' },
+        element(
+          'label',
+          { class: 'check', for: id },
+          input,
+          element('span', { class: 'field__label' }, 'Show recent secrets', element('code', null, 'show_recent_secrets')),
+        ),
+        element(
+          'p',
+          { class: 'field__help', id: `${id}-help` },
+          'The Overview tab lists the secrets that the plugin replaced in the last hour, with only the first and last characters of each. ',
+          'It marks the secrets that went to the model API unchanged, so you know which ones to rotate. ',
+          'It also lists the values that the watch rules find.',
+        ),
+      ),
+      element(
+        'div',
+        { class: 'alert', id: `${id}-memory` },
         element(
           'div',
-          { class: 'field' },
-          element(
-            'label',
-            { class: 'check', for: id },
-            input,
-            element('span', { class: 'field__label' }, 'Show recent secrets', element('code', null, 'show_recent_secrets')),
-          ),
+          null,
+          element('p', { class: 'alert__title' }, 'The list is in memory only'),
           element(
             'p',
-            { class: 'field__help', id: `${id}-help` },
-            'The Overview tab lists the secrets that the plugin replaced in the last hour, with only the first and last characters of each. ',
-            'It marks the secrets that went to the model API unchanged, so you know which ones to rotate.',
+            null,
+            'The plugin keeps the list in its memory and never writes it to disk. ',
+            'The request log of CLIProxyAPI does not record answers of the management API. ',
+            'The list is cleared when you turn this off, when the settings break, and when CLIProxyAPI restarts. ',
+            'A secret that went to the model API unchanged stays in the list until you forget it, up to 100 secrets in total.',
           ),
         ),
+      ),
+      element(
+        'div',
+        { class: 'alert alert--warning', id: `${id}-risk` },
         element(
           'div',
-          { class: 'alert', id: `${id}-memory` },
+          null,
+          element('p', { class: 'alert__title' }, 'It is still a security risk'),
           element(
-            'div',
-            null,
-            element('p', { class: 'alert__title' }, 'The list is in memory only'),
-            element(
-              'p',
-              null,
-              'The plugin keeps the list in its memory and never writes it to disk. ',
-              'The request log of CLIProxyAPI does not record answers of the management API. ',
-              'The list is cleared when you turn this off, when the settings break, and when CLIProxyAPI restarts. ',
-              'A secret that went to the model API unchanged stays in the list until you forget it, up to 100 secrets in total.',
-            ),
-          ),
-        ),
-        element(
-          'div',
-          { class: 'alert alert--warning', id: `${id}-risk` },
-          element(
-            'div',
-            null,
-            element('p', { class: 'alert__title' }, 'It is still a security risk'),
-            element(
-              'ul',
-              { class: 'alert__list' },
-              element('li', null, 'Anyone with the management key can read the list.'),
-              element('li', null, 'A part of a secret makes it easier to guess. Each end shows at most 4 characters, and at most a quarter of the value in total.'),
-              element('li', null, 'On a CLIProxyAPI that other people use, you also see parts of their secrets.'),
-              element('li', null, 'The operating system can still write the memory of CLIProxyAPI to swap or to a crash dump.'),
-            ),
+            'ul',
+            { class: 'alert__list' },
+            element('li', null, 'Anyone with the management key can read the list.'),
+            element('li', null, 'A part of a secret makes it easier to guess. Each end shows at most 4 characters, and at most a quarter of the value in total.'),
+            element('li', null, 'On a CLIProxyAPI that other people use, you also see parts of their secrets.'),
+            element('li', null, 'The operating system can still write the memory of CLIProxyAPI to swap or to a crash dump.'),
           ),
         ),
       ),
@@ -419,29 +625,6 @@ export function createSettings({ client, onSaved, onDraftChange }) {
       ),
       control,
       help,
-    );
-  }
-
-  function listField(name, label, value, options) {
-    const id = `setting-${name}`;
-    const helpId = `${id}-help`;
-    const textarea = element('textarea', {
-      class: 'textarea',
-      id,
-      name,
-      rows: 5,
-      spellcheck: 'false',
-      placeholder: options.placeholder,
-      'aria-describedby': helpId,
-      value,
-    });
-    fields.set(name, textarea);
-    return element(
-      'div',
-      { class: 'field' },
-      element('label', { class: 'field__label', for: id }, label, element('code', null, name)),
-      textarea,
-      element('p', { class: 'field__help', id: helpId }, options.help),
     );
   }
 
@@ -491,7 +674,7 @@ export function createSettings({ client, onSaved, onDraftChange }) {
       element(
         'div',
         { class: 'rule-editor__body' },
-        input('id', 'Rule ID', rule.id, { placeholder: 'internal-token', help: 'A new ID. It names the rule in the Rules table and in the list of recent secrets.' }),
+        input('id', 'Rule ID', rule.id, { placeholder: 'internal-token', help: 'The Rules table and the list of recent secrets name the rule extra/<ID>.' }),
         input('regex', 'Regular expression', rule.regex, {
           class: 'field--regex',
           placeholder: '\\b(itk_[A-Za-z0-9]{32})\\b',
@@ -743,11 +926,11 @@ export function createSettings({ client, onSaved, onDraftChange }) {
     load,
     isDirty: () => dirty,
     isWaiting: () => Boolean(applyWait),
-    // addExtraRule adds an extra rule to the draft and moves to it. It returns
-    // false when the settings are not loaded.
+    // addExtraRule adds an extra replace rule to the draft and moves to it.
+    // It returns false when the settings are not loaded.
     addExtraRule(rule) {
       if (!config) return false;
-      const extra = ruleLists.get('extra_rules');
+      const extra = sections.get('replace').extra;
       extra.add({ ...EMPTY_RULE, ...rule });
       updateDirty();
       const editor = extra.list.lastElementChild;
@@ -755,11 +938,15 @@ export function createSettings({ client, onSaved, onDraftChange }) {
       editor.querySelector('input').focus();
       return true;
     },
-    // setRuleDisabled changes the draft list of turned-off rules. It returns
-    // false when the settings are not loaded.
-    setRuleDisabled(id, disabled) {
+    // setRuleDisabled turns a replace rule on or off in the draft, by its key
+    // <ruleset>/<rule ID>. It returns false when the settings are not loaded
+    // or no replace ruleset has that name.
+    setRuleDisabled(key, disabled) {
       if (!config) return false;
-      const box = fields.get('disabled_rules');
+      const { ruleset, id } = splitRuleKey(key);
+      const editor = [...sections.get('replace').rulesets.list.children].find((candidate) => candidate.querySelector('[data-ruleset-field="name"]').value.trim() === ruleset);
+      if (!editor) return false;
+      const box = editor.querySelector('[data-ruleset-field="disabled"]');
       box.value = withRuleDisabled(box.value, id, disabled);
       updateDirty();
       return true;
@@ -777,9 +964,10 @@ export function createSettings({ client, onSaved, onDraftChange }) {
 function findingList(findings) {
   if (!findings.length) return element('p', { class: 'field__help' }, 'No rule finds a secret in this text.');
   const outcome = (finding) => {
-    if (finding.reason === 'allowed') return [badge('', 'Not replaced'), ' Allowed by ', element('code', null, finding.allow)];
+    if (finding.reason === 'allowed') return [badge('', 'Not replaced'), ' The allow rule ', element('code', null, finding.allow), ' covers it.'];
     if (finding.reason === 'too_short') return [badge('', 'Not replaced'), ' Shorter than the shortest secret'];
-    if (finding.reason === 'watch') return [badge('warning', 'Not replaced'), ' Only a watch rule or a rule that is off finds it. The list of recent secrets shows it.'];
+    if (finding.reason === 'rule_off') return [badge('warning', 'Not replaced'), ' The rule is turned off. The list of recent secrets shows it.'];
+    if (finding.reason === 'watch') return [badge('warning', 'Not replaced'), ' Only a watch rule finds it. The list of recent secrets shows it.'];
     return [badge('success', 'Replaced')];
   };
   return element(

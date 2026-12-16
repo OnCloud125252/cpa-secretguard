@@ -8,16 +8,26 @@ import (
 	"secretguard/internal/fake"
 )
 
-func newTestSet(t *testing.T, options Options) *Set {
+func newTestEngine(t *testing.T, options Options) *Engine {
 	t.Helper()
 	if options.MinLength == 0 {
 		options.MinLength = 8
 	}
-	set, err := NewDefault(options)
+	engine, err := New(options)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return set
+	return engine
+}
+
+func newTestSet(t *testing.T, options Options) *Set {
+	t.Helper()
+	return newTestEngine(t, options).Replace
+}
+
+// disabling turns rules of the default replace rulesets off.
+func disabling(gitleaks []string, secretguard []string) Section {
+	return Section{Rulesets: []Ruleset{{Name: BundledGitleaks, Disabled: gitleaks}, {Name: BundledSecretguard, Disabled: secretguard}}}
 }
 
 func values(findings []Finding) []string {
@@ -39,7 +49,7 @@ func TestGitleaksRules(t *testing.T) {
 	}
 }
 
-func TestBuiltinRules(t *testing.T) {
+func TestSecretguardRules(t *testing.T) {
 	set := newTestSet(t, Options{})
 	skKey := "sk-" + "kimi-" + fake.Random(6, 48)
 	jwt := "ey" + "J" + fake.Random(7, 20) + ".ey" + "J" + fake.Random(8, 40) + "." + fake.Random(9, 43)
@@ -88,7 +98,7 @@ func TestPrivateKey(t *testing.T) {
 			t.Fatalf("want the key block, got %q", values(found))
 		})
 	}
-	if found := (PrivateKey{}).Detect(`if line == "` + lines[0] + `" {`); len(found) != 0 {
+	if found := set.Detect(`if line == "` + lines[0] + `" {`); len(found) != 0 {
 		t.Fatalf("a BEGIN line alone is not a key: %q", values(found))
 	}
 }
@@ -96,36 +106,42 @@ func TestPrivateKey(t *testing.T) {
 func TestFilters(t *testing.T) {
 	token := fake.GitHubToken(4)
 	t.Run("allow", func(t *testing.T) {
-		set := newTestSet(t, Options{Allow: []string{regexp.QuoteMeta(token)}})
+		set := newTestSet(t, Options{Allow: Section{Extra: []Rule{{ID: "this-token", Regex: regexp.QuoteMeta(token)}}}})
 		if found := set.Detect("token " + token); len(found) != 0 {
-			t.Fatalf("allowlisted value reported: %v", found)
+			t.Fatalf("allowed value reported: %v", found)
+		}
+	})
+	t.Run("allow must cover the whole value", func(t *testing.T) {
+		set := newTestSet(t, Options{Allow: Section{Extra: []Rule{{ID: "prefix", Regex: regexp.QuoteMeta(token[:12])}}}})
+		if found := set.Detect("token " + token); len(found) != 1 {
+			t.Fatalf("a part of the value must not allow it: %v", found)
 		}
 	})
 	t.Run("skip placeholder", func(t *testing.T) {
 		skip := regexp.MustCompile(`\[\[SECRET_[A-Z2-7]{8}\]\]`)
-		set := newTestSet(t, Options{Skip: skip, ExtraRules: []Rule{{ID: "anything-upper", Regex: `[A-Z0-9_]{12,}`}}})
+		set := newTestSet(t, Options{Skip: skip, Replace: Section{Rulesets: []Ruleset{}, Extra: []Rule{{ID: "anything-upper", Regex: `[A-Z0-9_]{12,}`}}}})
 		if found := set.Detect("value [[SECRET_ABCDEFGH]] here"); len(found) != 0 {
 			t.Fatalf("placeholder detected: %v", found)
 		}
 	})
 	t.Run("disabled rule", func(t *testing.T) {
-		set := newTestSet(t, Options{DisabledRules: []string{"github-pat"}})
+		set := newTestSet(t, Options{Replace: disabling([]string{"github-pat"}, nil)})
 		for _, finding := range set.Detect("token " + token) {
-			if finding.Rule == "github-pat" {
+			if finding.Rule == "gitleaks/github-pat" {
 				t.Fatalf("disabled rule reported: %v", finding)
 			}
 		}
 	})
 	t.Run("extra rule", func(t *testing.T) {
 		value := "corp_" + fake.Random(5, 20)
-		set := newTestSet(t, Options{ExtraRules: []Rule{{ID: "corp-token", Regex: `corp_[A-Za-z0-9]{20}`, Keywords: []string{"corp_"}}}})
+		set := newTestSet(t, Options{Replace: Section{Extra: []Rule{{ID: "corp-token", Regex: `corp_[A-Za-z0-9]{20}`, Keywords: []string{"corp_"}}}}})
 		found := set.Detect("use " + value)
-		if len(found) != 1 || found[0].Rule != "corp-token" || found[0].Value != value {
+		if len(found) != 1 || found[0].Rule != "extra/corp-token" || found[0].Value != value {
 			t.Fatalf("extra rule: %v", found)
 		}
 	})
 	t.Run("bad extra rule", func(t *testing.T) {
-		if _, err := NewDefault(Options{ExtraRules: []Rule{{ID: "bad", Regex: `(`}}}); err == nil {
+		if _, err := New(Options{Replace: Section{Extra: []Rule{{ID: "bad", Regex: `(`}}}}); err == nil {
 			t.Fatal("want an error")
 		}
 	})

@@ -14,6 +14,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 
+	"secretguard/detect"
 	stats "secretguard/metrics"
 )
 
@@ -36,6 +37,9 @@ const (
 	recentPath   = managementPrefix + "/recent"
 	forgetPath   = managementPrefix + "/recent/forget"
 	dismissPath  = managementPrefix + "/recent/dismiss"
+	// bundledPath answers the TOML of a bundled ruleset, ?name=<name>, so the
+	// settings page can show it and start an edited copy.
+	bundledPath = managementPrefix + "/rulesets/bundled"
 )
 
 // CLIProxyAPI serves resources without authentication. The page has no data:
@@ -110,6 +114,7 @@ func managementRoutes() managementRegistration {
 			{Method: http.MethodGet, Path: recentPath},
 			{Method: http.MethodPost, Path: forgetPath},
 			{Method: http.MethodPost, Path: dismissPath},
+			{Method: http.MethodGet, Path: bundledPath},
 		},
 	}
 	for route := range assets {
@@ -144,6 +149,16 @@ func (g *Gateway) handleManagement(request pluginapi.ManagementRequest) pluginap
 			return jsonResponse(http.StatusBadRequest, map[string]string{"error": `send {"id": "<id>"} or {"all": true}`})
 		}
 		return jsonResponse(http.StatusOK, list)
+	case http.MethodGet + " " + bundledPath:
+		text, ok := detect.Bundled(request.Query.Get("name"))
+		if !ok {
+			return jsonResponse(http.StatusNotFound, map[string]string{"error": "no bundled ruleset has this name"})
+		}
+		return pluginapi.ManagementResponse{
+			StatusCode: http.StatusOK,
+			Headers:    http.Header{"Content-Type": {"text/plain; charset=utf-8"}, "Cache-Control": {"no-store"}},
+			Body:       []byte(text),
+		}
 	case http.MethodPost + " " + dismissPath:
 		list, ok := g.Dismiss(request.Body)
 		if !ok {

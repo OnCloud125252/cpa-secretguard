@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"unsafe"
 
 	lru "github.com/hashicorp/golang-lru/v2"
 
@@ -58,18 +59,17 @@ type Config struct {
 // holds a secret after the request that carried it is done. A span with a
 // reason is a value that is not replaced, see detect.Miss.
 type span struct {
-	start, end     int
-	rule           string
-	reason, detail string
+	start, end int
+	rule       string
+	reason     string
 }
 
-// The memory of the scan cache, measured on amd64 and arm64 with 200,000
-// entries: an entry with its key, list element and map slot, and each span
-// that its value can hold. The strings of a span are shared with the
-// detector.
+// The memory of the scan cache: an entry with its key, list element and map
+// slot, measured on amd64 and arm64 with 200,000 entries, and each span that
+// its value can hold. The strings of a span are shared with the detector.
 const (
 	cacheEntryBytes = 176
-	cacheSpanBytes  = 64
+	cacheSpanBytes  = int(unsafe.Sizeof(span{}))
 )
 
 // Redactor is safe for concurrent use. It keeps no secret between requests.
@@ -168,8 +168,8 @@ type Secret struct {
 	ExposedIn []string
 	// Reason is empty for a replaced secret. For a value that went upstream
 	// unchanged because no rule replaces it, it is a detect.Miss reason, and
-	// Placeholder is empty. Detail is the allow pattern of detect.MissAllowed.
-	Reason, Detail string
+	// Placeholder is empty.
+	Reason string
 	// Context is the key name before the value, such as DB_PASSWORD, or empty.
 	Context string
 }
@@ -270,7 +270,7 @@ func (r *Redactor) RedactRequest(scope string, body []byte) (result RequestResul
 			continue
 		}
 		_, long := r.ids(scope, value)
-		secrets = append(secrets, Secret{Value: value, Rule: miss.rule, ID: long, Reason: miss.reason, Detail: miss.detail, Context: contexts[value]})
+		secrets = append(secrets, Secret{Value: value, Rule: miss.rule, ID: long, Reason: miss.reason, Context: contexts[value]})
 	}
 	return RequestResult{Edits: edits, Mapping: mapping, Replaced: replaced, Rules: ruleCounts, OpaqueExposures: exposures, Secrets: secrets}, nil
 }
@@ -368,29 +368,33 @@ func (r *Redactor) findings(value string) []span {
 	}
 	r.cacheMisses.Add(1)
 	var spans []span
-	add := func(found detect.Finding, reason, detail string) {
+	add := func(found detect.Finding, reason string) {
 		// Every occurrence is replaced later, so the first one is enough.
 		if start := strings.Index(value, found.Value); start >= 0 {
-			spans = append(spans, span{start: start, end: start + len(found.Value), rule: found.Rule, reason: reason, detail: detail})
+			spans = append(spans, span{start: start, end: start + len(found.Value), rule: found.Rule, reason: reason})
 		}
 	}
 	if r.config.Watch == nil {
 		for _, found := range r.config.Detector.Detect(value) {
-			add(found, "", "")
+			add(found, "")
 		}
 	} else {
 		found, misses := r.config.Detector.Inspect(value)
 		replaced := map[string]bool{}
 		for _, finding := range found {
-			add(finding, "", "")
+			add(finding, "")
 			replaced[finding.Value] = true
 		}
 		for _, miss := range misses {
-			add(miss.Finding, miss.Reason, miss.Detail)
+			// An allow rule says that the value is not a secret, so it is
+			// not listed.
+			if miss.Reason != detect.MissAllowed {
+				add(miss.Finding, miss.Reason)
+			}
 		}
 		for _, miss := range r.config.Watch.Detect(value) {
 			if !replaced[miss.Value] {
-				add(miss.Finding, miss.Reason, miss.Detail)
+				add(miss.Finding, miss.Reason)
 			}
 		}
 	}

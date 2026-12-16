@@ -36,6 +36,11 @@ func manage(t *testing.T, plugin *Plugin, method, path string, body any, headers
 	})
 }
 
+func manageQuery(t *testing.T, plugin *Plugin, path string, query url.Values) pluginapi.ManagementResponse {
+	t.Helper()
+	return call[pluginapi.ManagementResponse](t, plugin, pluginabi.MethodManagementHandle, pluginapi.ManagementRequest{Method: http.MethodGet, Path: path, Query: query})
+}
+
 func decodeJSON[T any](t *testing.T, response pluginapi.ManagementResponse) T {
 	t.Helper()
 	if response.StatusCode != http.StatusOK {
@@ -198,32 +203,54 @@ func TestStatusOfBrokenSettings(t *testing.T) {
 
 func TestValidate(t *testing.T) {
 	key := writeKey(t, strings.Repeat("0f", 32))
+	with := func(rules string) string { return `{"key_file":"` + key + `","rules":` + rules + `}` }
 	for name, test := range map[string]struct {
 		settings string
 		field    string
 	}{
-		"bad key file":          {`{"key_file":"/nonexistent/key"}`, "key_file"},
-		"negative number":       {`{"key_file":"` + key + `","min_length":-1}`, "min_length"},
-		"bad allow pattern":     {`{"key_file":"` + key + `","allow":["ok","("]}`, "allow.1"},
-		"unknown rule":          {`{"key_file":"` + key + `","disabled_rules":["github-pat","no-such-rule"]}`, "disabled_rules.1"},
-		"bad group":             {`{"key_file":"` + key + `","extra_rules":[{"id":"x","regex":"a(b)","secret_group":2}]}`, "extra_rules.0.secret_group"},
-		"entropy above 8":       {`{"key_file":"` + key + `","extra_rules":[{"id":"x","regex":"a","entropy":9}]}`, "extra_rules.0.entropy"},
-		"existing rule ID":      {`{"key_file":"` + key + `","extra_rules":[{"id":"github-pat","regex":"a"}]}`, "extra_rules.0.id"},
-		"duplicate extra ID":    {`{"key_file":"` + key + `","extra_rules":[{"id":"x","regex":"a"},{"id":"x","regex":"b"}]}`, "extra_rules.1.id"},
-		"extra rule turned off": {`{"key_file":"` + key + `","disabled_rules":["x"],"extra_rules":[{"id":"x","regex":"a"}]}`, "disabled_rules.0"},
+		"bad key file":         {`{"key_file":"/nonexistent/key"}`, "key_file"},
+		"negative number":      {`{"key_file":"` + key + `","min_length":-1}`, "min_length"},
+		"bad ruleset name":     {with(`{"allow":{"rulesets":[{"name":"Mine","toml":"[[rules]]\nid = 'x'\nregex = 'a'"}]}}`), "rules.allow.rulesets.0.name"},
+		"repeated name":        {with(`{"watch":{"rulesets":[{"name":"gitleaks"}]},"replace":{"rulesets":[{"name":"gitleaks"}]}}`), "rules.watch.rulesets.0.name"},
+		"no TOML":              {with(`{"replace":{"rulesets":[{"name":"mine"}]}}`), "rules.replace.rulesets.0.toml"},
+		"bad TOML":             {with(`{"replace":{"rulesets":[{"name":"mine","toml":"[[rules]"}]}}`), "rules.replace.rulesets.0.toml"},
+		"unknown rule":         {with(`{"replace":{"rulesets":[{"name":"gitleaks","disabled":["github-pat","no-such-rule"]}]}}`), "rules.replace.rulesets.0.disabled.1"},
+		"bad group":            {with(`{"replace":{"extra":[{"id":"x","regex":"a(b)","secret_group":2}]}}`), "rules.replace.extra.0.secret_group"},
+		"entropy above 8":      {with(`{"replace":{"extra":[{"id":"x","regex":"a","entropy":9}]}}`), "rules.replace.extra.0.entropy"},
+		"bad allow rule":       {with(`{"allow":{"extra":[{"id":"x","regex":"("}]}}`), "rules.allow.extra.0.regex"},
+		"repeated extra ID":    {with(`{"replace":{"extra":[{"id":"x","regex":"a"}]},"watch":{"extra":[{"id":"x","regex":"b"}]}}`), "rules.watch.extra.0.id"},
+		"removed allow key":    {`{"key_file":"` + key + `","allow":["a"]}`, ""},
+		"removed disabled key": {`{"key_file":"` + key + `","disabled_rules":["github-pat"]}`, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			result := Validate([]byte(test.settings))
 			if result.OK || len(result.Errors) == 0 || result.Errors[0].Field != test.field {
-				t.Fatalf("result = %+v, want field %s", result, test.field)
+				t.Fatalf("result = %+v, want field %q", result, test.field)
 			}
 		})
 	}
-	ok := Validate([]byte(`{"enabled":true,"priority":100,"key_file":"` + key + `","min_length":12,"allow":["(?i)sk-test-[a-z0-9]+"],` +
-		`"disabled_rules":["generic-api-key","sk-prefixed-key","private-key"],` +
-		`"extra_rules":[{"id":"internal-token","regex":"\\b(itk_[A-Za-z0-9]{32})\\b","secret_group":1,"keywords":["itk_"],"entropy":3}]}`))
-	if !ok.OK {
+	company := "[[rules]]\nid = 'internal-token'\nregex = '''\\b(itk_[A-Za-z0-9]{32})\\b'''\nkeywords = ['itk_']"
+	settings := map[string]any{
+		"enabled": true, "priority": 100, "key_file": key,
+		"rules": map[string]any{
+			"replace": map[string]any{
+				"rulesets": []map[string]any{
+					{"name": "gitleaks", "disabled": []string{"generic-api-key", "private-key"}},
+					{"name": "secretguard", "disabled": []string{"sk-prefixed-key"}},
+					{"name": "company", "toml": company},
+				},
+				"extra": []map[string]any{{"id": "other-token", "regex": `\b(otk_[A-Za-z0-9]{32})\b`, "secret_group": 1, "keywords": []string{"otk_"}, "entropy": 3}},
+			},
+			"allow": map[string]any{"extra": []map[string]any{{"id": "test-keys", "regex": "(?i)sk-test-[a-z0-9]+"}}},
+			"watch": map[string]any{"rulesets": []any{}},
+		},
+	}
+	raw, _ := json.Marshal(settings)
+	if ok := Validate(raw); !ok.OK {
 		t.Fatalf("valid settings: %+v", ok)
+	}
+	if ok := Validate([]byte(`{"enabled":true,"priority":100,"key_file":"` + key + `"}`)); !ok.OK {
+		t.Fatalf("the default rules: %+v", ok)
 	}
 }
 
@@ -232,8 +259,9 @@ func TestTestEndpoint(t *testing.T) {
 	key := writeKey(t, strings.Repeat("0f", 32))
 	token := fake.GitHubToken(90)
 	allowed := "itk_" + fake.Random(91, 32)
-	settings := json.RawMessage(`{"key_file":"` + key + `","min_length":45,` +
-		`"allow":["itk_.*"],"extra_rules":[{"id":"internal-token","regex":"itk_[A-Za-z0-9]{32}","keywords":["itk_"]}]}`)
+	settings := json.RawMessage(`{"key_file":"` + key + `","min_length":45,"rules":{` +
+		`"allow":{"extra":[{"id":"test-keys","regex":"itk_\\w+"}]},` +
+		`"replace":{"extra":[{"id":"internal-token","regex":"itk_[A-Za-z0-9]{32}","keywords":["itk_"]}]}}}`)
 	result := decodeJSON[TestResult](t, manage(t, plugin, http.MethodPost, testPath, TestRequest{Settings: settings, Value: "a " + token + " b " + allowed}, nil))
 	if !result.OK || len(result.Findings) != 2 {
 		t.Fatalf("result = %+v", result)
@@ -243,15 +271,26 @@ func TestTestEndpoint(t *testing.T) {
 		reasons[finding.Match] = finding
 	}
 	// 40 characters, below the minimum of 45 in these settings.
-	if finding := reasons[token]; finding.Replaced || finding.Reason != "too_short" || finding.Rule != "github-pat" {
+	if finding := reasons[token]; finding.Replaced || finding.Reason != "too_short" || finding.Rule != "gitleaks/github-pat" {
 		t.Fatalf("token: %+v", finding)
 	}
-	if finding := reasons[allowed]; finding.Replaced || finding.Reason != "allowed" || finding.Allow != "itk_.*" {
+	if finding := reasons[allowed]; finding.Replaced || finding.Reason != "allowed" || finding.Allow != "extra/test-keys" {
 		t.Fatalf("allowed: %+v", finding)
 	}
-	broken := decodeJSON[TestResult](t, manage(t, plugin, http.MethodPost, testPath, TestRequest{Settings: json.RawMessage(`{"allow":["("]}`), Value: "x"}, nil))
+	broken := decodeJSON[TestResult](t, manage(t, plugin, http.MethodPost, testPath, TestRequest{Settings: json.RawMessage(`{"rules":{"allow":{"extra":[{"id":"x","regex":"("}]}}}`), Value: "x"}, nil))
 	if broken.OK || len(broken.Errors) == 0 {
 		t.Fatalf("broken settings: %+v", broken)
+	}
+}
+
+func TestBundledRulesets(t *testing.T) {
+	plugin := configured(t)
+	response := manageQuery(t, plugin, bundledPath, url.Values{"name": {"secretguard"}})
+	if response.StatusCode != http.StatusOK || !strings.Contains(string(response.Body), `id = "sk-prefixed-key"`) || response.Headers.Get("Content-Type") != "text/plain; charset=utf-8" {
+		t.Fatalf("bundled = %d %s", response.StatusCode, response.Body)
+	}
+	if missing := manageQuery(t, plugin, bundledPath, url.Values{"name": {"mine"}}); missing.StatusCode != http.StatusNotFound {
+		t.Fatalf("an unknown name: %d", missing.StatusCode)
 	}
 }
 
@@ -345,7 +384,7 @@ func TestRecentSecrets(t *testing.T) {
 		}
 	}
 	top := list.Items[0]
-	if !top.Exposed || strings.Join(top.ExposedIn, ",") != "thinking" || top.Rule != "github-pat" || top.Head != exposed[:4] || top.Tail != exposed[36:] || top.Length != 40 || top.Requests != 2 {
+	if !top.Exposed || strings.Join(top.ExposedIn, ",") != "thinking" || top.Rule != "gitleaks/github-pat" || top.Head != exposed[:4] || top.Tail != exposed[36:] || top.Length != 40 || top.Requests != 2 {
 		t.Fatalf("exposed item = %+v", top)
 	}
 	if !strings.HasPrefix(top.ID, "[[SECRET_") || !strings.HasPrefix(top.ID, strings.TrimSuffix(top.Placeholder, "]]")) {
@@ -390,7 +429,7 @@ func TestRecentSecrets(t *testing.T) {
 func TestWatchRulesInRecentSecrets(t *testing.T) {
 	keyLine := "key_file: " + writeKey(t, strings.Repeat("0f", 32)+"\n") + "\n"
 	plugin := NewPlugin()
-	register(t, plugin, keyLine+"show_recent_secrets: true\nwatch_rules:\n  - id: zz-token\n    regex: '\\bzz_([a-z0-9]{10,})'\n    secret_group: 1\n")
+	register(t, plugin, keyLine+"show_recent_secrets: true\nrules:\n  watch:\n    extra:\n      - id: zz-token\n        regex: '\\bzz_([a-z0-9]{10,})'\n        secret_group: 1\n")
 	password, custom := "Tr0ub4dor-3x", "zz_abcdef123456"
 	body := `{"messages":[{"role":"user","content":` + quote("DB_PASSWORD="+password+" and "+custom) + `}]}`
 	reply := intercept(t, plugin, pluginabi.MethodRequestInterceptBefore, pluginapi.RequestInterceptRequest{RequestID: "watch", SourceFormat: "openai", Body: []byte(body)})
@@ -405,17 +444,17 @@ func TestWatchRulesInRecentSecrets(t *testing.T) {
 	for _, item := range list.Items {
 		byRule[item.Rule] = item
 	}
-	if got := byRule["watch-assignment"]; got.NotReplaced != "watch" || got.Context != "DB_PASSWORD" || got.Placeholder != "" {
+	if got := byRule["secretguard-watch/assignment"]; got.NotReplaced != "watch" || got.Context != "DB_PASSWORD" || got.Placeholder != "" {
 		t.Fatalf("assignment = %+v", got)
 	}
-	if got := byRule["zz-token"]; got.NotReplaced != "watch" {
+	if got := byRule["extra/zz-token"]; got.NotReplaced != "watch" {
 		t.Fatalf("watch rule = %+v", got)
 	}
 	if summary := status(t, plugin).RecentSecrets; summary.NotReplaced != 2 {
 		t.Fatalf("summary = %+v", summary)
 	}
 
-	dismissed := decodeJSON[RecentStatus](t, manage(t, plugin, http.MethodPost, dismissPath, map[string]any{"id": byRule["zz-token"].ID}, nil))
+	dismissed := decodeJSON[RecentStatus](t, manage(t, plugin, http.MethodPost, dismissPath, map[string]any{"id": byRule["extra/zz-token"].ID}, nil))
 	if len(dismissed.Items) != 1 {
 		t.Fatalf("dismiss: %+v", dismissed)
 	}
@@ -428,32 +467,9 @@ func TestWatchRulesInRecentSecrets(t *testing.T) {
 	}
 }
 
-func TestValidateWatchRules(t *testing.T) {
-	result := decodeJSON[ValidationResult](t, manage(t, configured(t), http.MethodPost, validatePath, map[string]any{
-		"extra_rules": []map[string]any{{"id": "mine", "regex": "a"}},
-		"watch_rules": []map[string]any{
-			{"id": "github-pat", "regex": "a"},
-			{"id": "mine", "regex": "a"},
-			{"id": "watch-high-entropy", "regex": "a"},
-			{"id": "bad", "regex": "("},
-			{"id": "twice", "regex": "a"},
-			{"id": "twice", "regex": "a"},
-		},
-	}, nil))
-	fields := map[string]bool{}
-	for _, failure := range result.Errors {
-		fields[failure.Field] = true
-	}
-	for _, field := range []string{"watch_rules.0.id", "watch_rules.1.id", "watch_rules.2.id", "watch_rules.3.regex", "watch_rules.5.id"} {
-		if !fields[field] {
-			t.Errorf("no error for %s: %+v", field, result.Errors)
-		}
-	}
-}
-
 func TestTestEndpointShowsWatchValues(t *testing.T) {
 	result := decodeJSON[TestResult](t, manage(t, configured(t), http.MethodPost, testPath, map[string]any{"settings": map[string]any{"key_file": writeKey(t, strings.Repeat("0f", 32))}, "value": "DB_PASSWORD=Tr0ub4dor-3x"}, nil))
-	if len(result.Findings) != 1 || result.Findings[0].Reason != "watch" || result.Findings[0].Replaced || result.Findings[0].Rule != "watch-assignment" {
+	if len(result.Findings) != 1 || result.Findings[0].Reason != "watch" || result.Findings[0].Replaced || result.Findings[0].Rule != "secretguard-watch/assignment" {
 		t.Fatalf("findings = %+v", result.Findings)
 	}
 }

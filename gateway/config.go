@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -21,12 +23,6 @@ type Config struct {
 	MaxBodyBytes int `yaml:"max_body_bytes"`
 	// MinLength drops shorter findings. It defaults to redact.DefaultMinLength.
 	MinLength int `yaml:"min_length"`
-	// Allow lists regular expressions for values that are never replaced.
-	Allow []string `yaml:"allow"`
-	// DisabledRules lists gitleaks or built-in rule IDs to turn off.
-	DisabledRules []string `yaml:"disabled_rules"`
-	// ExtraRules adds rules in gitleaks terms.
-	ExtraRules []detect.Rule `yaml:"extra_rules"`
 	// ScanCacheEntries is the number of string values whose scan result is kept.
 	ScanCacheEntries int `yaml:"scan_cache_entries"`
 	// MemoryLimitMiB is a soft limit for the plugin's own Go heap. Above it the
@@ -38,9 +34,27 @@ type Config struct {
 	// ShowRecentSecrets keeps a list of the recent secrets, with only their
 	// first and last characters, in memory for the status page.
 	ShowRecentSecrets bool `yaml:"show_recent_secrets"`
-	// WatchRules are rules in gitleaks terms whose values are listed in the
-	// recent secrets but never replaced. They run only with ShowRecentSecrets.
-	WatchRules []detect.Rule `yaml:"watch_rules"`
+	// Rules are the rules of each section.
+	Rules RulesConfig `yaml:"rules"`
+}
+
+// RulesConfig holds the rules by what they do with a value. Replace rules
+// replace it with a placeholder. Allow rules keep a value as it is when their
+// match covers it. Watch rules only list it in the recent secrets, and run
+// only with ShowRecentSecrets.
+type RulesConfig struct {
+	Replace detect.Section `yaml:"replace"`
+	Allow   detect.Section `yaml:"allow"`
+	Watch   detect.Section `yaml:"watch"`
+}
+
+// removedKeys are keys of earlier versions. The plugin does not read them,
+// so settings with them are an error and not rules that silently stop.
+var removedKeys = map[string]string{
+	"allow":          "rules.allow.extra",
+	"disabled_rules": "the disabled list of each ruleset in rules.replace.rulesets",
+	"extra_rules":    "rules.replace.extra",
+	"watch_rules":    "rules.watch.extra",
 }
 
 // Defaults for the settings without a default in another package.
@@ -52,17 +66,13 @@ const (
 // Effective is the configuration that the plugin uses, with the defaults in
 // place, as the status page shows it.
 type Effective struct {
-	KeyFile           string        `json:"key_file"`
-	MaxBodyBytes      int           `json:"max_body_bytes"`
-	MinLength         int           `json:"min_length"`
-	ScanCacheEntries  int           `json:"scan_cache_entries"`
-	MemoryLimitMiB    int           `json:"memory_limit_mib"`
-	RequestTTLSeconds int           `json:"request_ttl_seconds"`
-	ShowRecentSecrets bool          `json:"show_recent_secrets"`
-	Allow             []string      `json:"allow"`
-	DisabledRules     []string      `json:"disabled_rules"`
-	ExtraRules        []detect.Rule `json:"extra_rules"`
-	WatchRules        []detect.Rule `json:"watch_rules"`
+	KeyFile           string `json:"key_file"`
+	MaxBodyBytes      int    `json:"max_body_bytes"`
+	MinLength         int    `json:"min_length"`
+	ScanCacheEntries  int    `json:"scan_cache_entries"`
+	MemoryLimitMiB    int    `json:"memory_limit_mib"`
+	RequestTTLSeconds int    `json:"request_ttl_seconds"`
+	ShowRecentSecrets bool   `json:"show_recent_secrets"`
 }
 
 func effective(config Config) Effective {
@@ -72,18 +82,6 @@ func effective(config Config) Effective {
 		}
 		return fallback
 	}
-	nonNil := func(values []string) []string {
-		if values == nil {
-			return []string{}
-		}
-		return values
-	}
-	rulesOrEmpty := func(rules []detect.Rule) []detect.Rule {
-		if rules == nil {
-			return []detect.Rule{}
-		}
-		return rules
-	}
 	return Effective{
 		KeyFile:           config.KeyFile,
 		MaxBodyBytes:      positive(config.MaxBodyBytes, redact.DefaultMaxBodyBytes),
@@ -92,10 +90,6 @@ func effective(config Config) Effective {
 		MemoryLimitMiB:    positive(config.MemoryLimitMiB, defaultMemoryLimitMiB),
 		RequestTTLSeconds: positive(config.RequestTTLSeconds, defaultRequestTTLSeconds),
 		ShowRecentSecrets: config.ShowRecentSecrets,
-		Allow:             nonNil(config.Allow),
-		DisabledRules:     nonNil(config.DisabledRules),
-		ExtraRules:        rulesOrEmpty(config.ExtraRules),
-		WatchRules:        rulesOrEmpty(config.WatchRules),
 	}
 }
 
@@ -104,12 +98,26 @@ type setup struct {
 	redactor  *redact.Redactor
 	ttl       time.Duration
 	effective Effective
+	// rules are the replace rules, for the Rules table of the status page.
+	rules []detect.RuleInfo
 }
 
 func parseConfig(raw []byte) (Config, error) {
 	var config Config
 	if err := yaml.Unmarshal(raw, &config); err != nil {
 		return Config{}, fmt.Errorf("configuration is not valid YAML: %w", err)
+	}
+	var keys map[string]any
+	_ = yaml.Unmarshal(raw, &keys)
+	var removed []string
+	for key, replacement := range removedKeys {
+		if _, ok := keys[key]; ok {
+			removed = append(removed, fmt.Sprintf("move %s to %s", key, replacement))
+		}
+	}
+	if len(removed) > 0 {
+		slices.Sort(removed)
+		return Config{}, fmt.Errorf("the settings use keys that the plugin no longer reads: %s", strings.Join(removed, ", "))
 	}
 	return config, nil
 }
@@ -122,26 +130,17 @@ func build(config Config) (setup, error) {
 		return setup{}, err
 	}
 	settings := effective(config)
-	detector, err := redact.NewDetector(detect.Options{
-		MinLength:     settings.MinLength,
-		Allow:         settings.Allow,
-		DisabledRules: settings.DisabledRules,
-		ExtraRules:    settings.ExtraRules,
-	})
-	if err != nil {
-		return setup{}, fmt.Errorf("detector configuration: %w", err)
-	}
-	watch, err := newWatch(settings)
+	engine, err := newEngine(config)
 	if err != nil {
 		return setup{}, err
 	}
 	var watching *detect.Watch
 	if settings.ShowRecentSecrets {
-		watching = watch
+		watching = engine.Watch
 	}
 	redactor, err := redact.New(redact.Config{
 		Key:          key,
-		Detector:     detector,
+		Detector:     engine.Replace,
 		MaxBodyBytes: settings.MaxBodyBytes,
 		CacheEntries: settings.ScanCacheEntries,
 		Watch:        watching,
@@ -153,21 +152,22 @@ func build(config Config) (setup, error) {
 		redactor:  redactor,
 		ttl:       time.Duration(settings.RequestTTLSeconds) * time.Second,
 		effective: settings,
+		rules:     engine.Rules,
 	}, nil
 }
 
-// newWatch makes the watch detector of the settings. build makes it also when
-// the list of recent secrets is off, so a broken watch rule is an error at
-// once and not when someone turns the list on.
-func newWatch(settings Effective) (*detect.Watch, error) {
-	watch, err := detect.NewWatch(detect.WatchOptions{
-		DisabledRules: settings.DisabledRules,
-		Rules:         settings.WatchRules,
-		Allow:         settings.Allow,
-		Skip:          redact.PlaceholderPattern,
+// newEngine compiles the rules of the settings. It also compiles the watch
+// rules while the list of recent secrets is off, so a broken watch rule is an
+// error at once and not when someone turns the list on.
+func newEngine(config Config) (*detect.Engine, error) {
+	engine, err := redact.NewEngine(detect.Options{
+		MinLength: effective(config).MinLength,
+		Replace:   config.Rules.Replace,
+		Allow:     config.Rules.Allow,
+		Watch:     config.Rules.Watch,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("watch rules: %w", err)
+		return nil, fmt.Errorf("rules: %w", err)
 	}
-	return watch, nil
+	return engine, nil
 }

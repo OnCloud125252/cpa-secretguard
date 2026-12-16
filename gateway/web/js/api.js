@@ -9,6 +9,7 @@ export const PATHS = {
   recent: '/v0/management/secretguard/recent',
   forget: '/v0/management/secretguard/recent/forget',
   dismiss: '/v0/management/secretguard/recent/dismiss',
+  bundled: '/v0/management/secretguard/rulesets/bundled',
   pluginConfig: '/v8/management/config/plugins/configs/secretguard',
   pluginsConfig: '/v8/management/config/plugins',
   shutdownTimeout: '/v8/management/config/server/shutdown-timeout',
@@ -90,6 +91,11 @@ export function createClient(keys) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id }),
       });
+    },
+    // bundledRuleset returns the TOML of a ruleset that comes with the plugin.
+    async bundledRuleset(name) {
+      const response = await request(`${PATHS.bundled}?${new URLSearchParams({ name })}`);
+      return response.text();
     },
     async shutdownTimeout() {
       try {

@@ -10,8 +10,8 @@ function placeholderCore(placeholder) {
 
 // searchQuery reads the search text. A placeholder, a part of one, or an ID in
 // capitals searches placeholders: the short placeholder is the start of the
-// long one, so one prefix finds both. Rule IDs are in small letters, so other
-// text searches rule IDs.
+// long one, so one prefix finds both. Rule keys, such as gitleaks/github-pat,
+// are in small letters, so other text searches rule keys.
 export function searchQuery(text) {
   const trimmed = String(text ?? '').trim();
   if (!trimmed) return null;
@@ -42,7 +42,8 @@ export function pinnedTooOld(pinned, nowSeconds, idleSeconds) {
 // maskedValue describes the characters that the plugin kept of a value.
 export function maskedValue(item) {
   if (item.head || item.tail) return { shown: true, text: `${item.head}…${item.tail}` };
-  if (item.rule === 'private-key') return { shown: false, text: 'Private key' };
+  // The plugin keeps no characters of a PEM block: its ends are fixed lines.
+  if (/(?:^|\/)private-key$/.test(item.rule)) return { shown: false, text: 'Private key' };
   return { shown: false, text: 'Too short to show' };
 }
 
@@ -111,20 +112,15 @@ export function withState(items, state) {
   return state === 'all' ? items : items.filter((item) => stateOf(item) === state);
 }
 
-const BUILT_IN_WATCH = {
-  'watch-assignment': 'It comes after a key name that sounds like a secret, such as PASSWORD= or api_key:.',
-  'watch-high-entropy': 'It is a long random string, as generated keys are.',
+const BUNDLED_WATCH = {
+  'secretguard-watch/assignment': 'It comes after a key name that sounds like a secret, such as PASSWORD= or api_key:.',
+  'secretguard-watch/high-entropy': 'It is a long random string, as generated keys are.',
 };
 
 // missReason explains a value that went upstream because no rule replaced it.
 // why says what found it, fix says what to do if it is a secret.
 export function missReason(item) {
   switch (item.not_replaced) {
-    case 'allowed':
-      return {
-        why: `The rule ${item.rule} found it, but it fully matches the allowed value ${item.detail}.`,
-        fix: 'Make the allowed value narrower on the Settings tab.',
-      };
     case 'too_short':
       return {
         why: `The rule ${item.rule} found it, but it is shorter than the shortest secret (min_length).`,
@@ -132,13 +128,13 @@ export function missReason(item) {
       };
     case 'rule_off':
       return {
-        why: `The rule ${item.rule} found it, but the settings turn this rule off.`,
+        why: `The replace rule ${item.rule} found it, but the settings turn this rule off.`,
         fix: 'Turn the rule on again.',
       };
     default:
       return {
-        why: BUILT_IN_WATCH[item.rule] ?? `Your watch rule ${item.rule} found it.`,
-        fix: 'Add an extra rule that finds it, so the plugin replaces it from now on.',
+        why: BUNDLED_WATCH[item.rule] ?? `The watch rule ${item.rule} found it.`,
+        fix: 'Add a replace rule that finds it, so the plugin replaces it from now on.',
       };
   }
 }
@@ -147,7 +143,7 @@ function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-// suggestedRule returns the raw text of an extra rule that finds the values
+// suggestedRule returns the raw text of an extra replace rule that finds the values
 // after the key name of an item, or null without a key name.
 export function suggestedRule(item) {
   if (!item.context) return null;

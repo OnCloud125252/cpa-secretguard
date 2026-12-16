@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -16,10 +17,11 @@ var testKey = []byte("0123456789abcdef0123456789abcdef")
 
 func newTestRedactor(t *testing.T) *Redactor {
 	t.Helper()
-	detector, err := NewDetector(detect.Options{})
+	engine, err := NewEngine(detect.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	detector := engine.Replace
 	redactor, err := New(Config{Key: testKey, Detector: detector})
 	if err != nil {
 		t.Fatal(err)
@@ -245,10 +247,11 @@ func TestGeminiThoughtsAreOpaque(t *testing.T) {
 }
 
 func TestBlockingErrors(t *testing.T) {
-	detector, err := NewDetector(detect.Options{})
+	engine, err := NewEngine(detect.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	detector := engine.Replace
 	redactor, err := New(Config{Key: testKey, Detector: detector, MaxBodyBytes: 128})
 	if err != nil {
 		t.Fatal(err)
@@ -438,10 +441,11 @@ func TestExposedInNamesTheOpaqueField(t *testing.T) {
 }
 
 func TestCacheBytesFollowAddsAndEvictions(t *testing.T) {
-	detector, err := NewDetector(detect.Options{})
+	engine, err := NewEngine(detect.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	detector := engine.Replace
 	redactor, err := New(Config{Key: testKey, Detector: detector, CacheEntries: 2})
 	if err != nil {
 		t.Fatal(err)
@@ -458,18 +462,13 @@ func TestCacheBytesFollowAddsAndEvictions(t *testing.T) {
 	}
 }
 
-func newWatchRedactor(t *testing.T, options detect.Options, watch detect.WatchOptions) *Redactor {
+func newWatchRedactor(t *testing.T, options detect.Options) *Redactor {
 	t.Helper()
-	detector, err := NewDetector(options)
+	engine, err := NewEngine(options)
 	if err != nil {
 		t.Fatal(err)
 	}
-	watch.DisabledRules, watch.Allow, watch.Skip = options.DisabledRules, options.Allow, PlaceholderPattern
-	watcher, err := detect.NewWatch(watch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	redactor, err := New(Config{Key: testKey, Detector: detector, Watch: watcher})
+	redactor, err := New(Config{Key: testKey, Detector: engine.Replace, Watch: engine.Watch})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -477,7 +476,7 @@ func newWatchRedactor(t *testing.T, options detect.Options, watch detect.WatchOp
 }
 
 func TestWatchListsValuesThatAreNotReplaced(t *testing.T) {
-	redactor := newWatchRedactor(t, detect.Options{DisabledRules: []string{"aws-access-token"}}, detect.WatchOptions{})
+	redactor := newWatchRedactor(t, detect.Options{Replace: detect.Section{Rulesets: []detect.Ruleset{{Name: detect.BundledGitleaks, Disabled: []string{"aws-access-token"}}}}})
 	github, aws, password := fake.GitHubToken(50), fake.AWSKeyID(51), "Tr0ub4dor-3x"
 	body := mustJSON(t, map[string]any{"messages": []any{
 		map[string]any{"role": "user", "content": "GITHUB_TOKEN=" + github + "\nAWS_KEY_ID=" + aws + "\nDB_PASSWORD=" + password},
@@ -496,7 +495,7 @@ func TestWatchListsValuesThatAreNotReplaced(t *testing.T) {
 	if got := byValue[github]; got.Reason != "" || got.Placeholder == "" || got.Context != "GITHUB_TOKEN" {
 		t.Fatalf("github = %+v", got)
 	}
-	if got := byValue[aws]; got.Reason != detect.MissRuleOff || got.Rule != "aws-access-token" || got.Placeholder != "" || got.Context != "AWS_KEY_ID" {
+	if got := byValue[aws]; got.Reason != detect.MissRuleOff || got.Rule != "gitleaks/aws-access-token" || got.Placeholder != "" || got.Context != "AWS_KEY_ID" {
 		t.Fatalf("aws = %+v", got)
 	}
 	if got := byValue[password]; got.Reason != detect.MissWatch || got.Rule != detect.WatchAssignment || got.Context != "DB_PASSWORD" {
@@ -534,5 +533,17 @@ func TestKeyBefore(t *testing.T) {
 		if got := keyBefore(before+"VALUE", len(before)); got != want {
 			t.Errorf("keyBefore(%q) = %q, want %q", before, got, want)
 		}
+	}
+}
+
+func TestAllowedValuesAreNotListed(t *testing.T) {
+	token := fake.GitHubToken(52)
+	redactor := newWatchRedactor(t, detect.Options{Allow: detect.Section{Extra: []detect.Rule{{ID: "test-token", Regex: regexp.QuoteMeta(token)}}}})
+	result, err := redactTest(redactor, "caller", mustJSON(t, map[string]any{"content": "GITHUB_TOKEN=" + token}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(result.Body, []byte(token)) || len(result.Secrets) != 0 {
+		t.Fatalf("an allowed value is not replaced and not listed: %+v", result.Secrets)
 	}
 }
