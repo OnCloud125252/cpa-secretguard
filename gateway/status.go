@@ -1,0 +1,168 @@
+package gateway
+
+import (
+	"runtime/debug"
+	"slices"
+	"time"
+
+	"secretguard/detect"
+	"secretguard/runs"
+
+	stats "secretguard/metrics"
+)
+
+// Status is the answer of GET /v0/management/secretguard/status.
+type Status struct {
+	Version   string        `json:"version"`
+	StartedAt time.Time     `json:"started_at"`
+	Now       time.Time     `json:"now"`
+	Config    ConfigStatus  `json:"config"`
+	Counters  stats.Totals  `json:"counters"`
+	Memory    MemoryStatus  `json:"memory"`
+	History   stats.History `json:"history"`
+	Rules     []RuleStatus  `json:"rules"`
+	Stops     StopsStatus   `json:"stops"`
+}
+
+// ConfigStatus describes the last configuration that CLIProxyAPI sent.
+// Generation grows with each configuration, so a client can wait until the
+// plugin applies a change that it saved.
+type ConfigStatus struct {
+	OK         bool       `json:"ok"`
+	Error      string     `json:"error"`
+	Generation uint64     `json:"generation"`
+	AppliedAt  time.Time  `json:"applied_at"`
+	Key        KeyInfo    `json:"key"`
+	Effective  *Effective `json:"effective"`
+}
+
+// MemoryStatus describes open requests and memory. MemoryBytes is the memory
+// that the Go memory limit counts.
+type MemoryStatus struct {
+	InFlight            int         `json:"in_flight"`
+	InFlightWithSecrets int         `json:"in_flight_with_secrets"`
+	MemoryBytes         uint64      `json:"memory_bytes"`
+	MemoryLimitBytes    int64       `json:"memory_limit_bytes"`
+	Cache               CacheStatus `json:"cache"`
+}
+
+// CacheStatus describes the scan cache.
+type CacheStatus struct {
+	Entries  int    `json:"entries"`
+	Capacity int    `json:"capacity"`
+	Hits     uint64 `json:"hits"`
+	Misses   uint64 `json:"misses"`
+}
+
+// RuleStatus is one rule and the secrets it replaced since the plugin
+// started. Source is gitleaks, builtin, extra, or removed for a rule that
+// replaced secrets and is no longer in the settings.
+type RuleStatus struct {
+	ID       string `json:"id"`
+	Source   string `json:"source"`
+	Disabled bool   `json:"disabled"`
+	Hits     uint64 `json:"hits"`
+}
+
+// StopsStatus is the stop history, newest first. Error tells why the history
+// is not available.
+type StopsStatus struct {
+	Error string      `json:"error"`
+	Items []runs.Stop `json:"items"`
+}
+
+const sourceRemoved = "removed"
+
+// Status returns the state of the plugin. It holds counts, rule IDs and
+// settings, never a secret.
+func (g *Gateway) Status() Status {
+	snapshot := g.metrics.Snapshot()
+	open, withSecrets := g.inFlight()
+
+	g.mu.Lock()
+	config := g.config
+	setupError := g.setupError
+	redactor := g.redactor
+	g.mu.Unlock()
+
+	status := Status{
+		Version:   Version,
+		StartedAt: g.startedAt,
+		Now:       g.now(),
+		Config: ConfigStatus{
+			OK:         setupError == nil,
+			Generation: config.generation,
+			AppliedAt:  config.appliedAt,
+			Key:        config.key,
+			Effective:  config.effective,
+		},
+		Counters: snapshot.Totals,
+		Memory: MemoryStatus{
+			InFlight:            open,
+			InFlightWithSecrets: withSecrets,
+			MemoryBytes:         memoryInUse(),
+			MemoryLimitBytes:    debug.SetMemoryLimit(-1),
+		},
+		History: snapshot.History,
+		Rules:   ruleStatuses(config.effective, snapshot.RuleHits),
+		Stops:   g.stops(),
+	}
+	if setupError != nil {
+		status.Config.Error = setupError.Error()
+	}
+	if redactor != nil && setupError == nil {
+		cache := redactor.CacheStats()
+		status.Memory.Cache = CacheStatus{Entries: cache.Entries, Capacity: cache.Capacity, Hits: cache.Hits, Misses: cache.Misses}
+	}
+	return status
+}
+
+func (g *Gateway) stops() StopsStatus {
+	g.lifecycle.Lock()
+	store, failure := g.runs, g.runsError
+	g.lifecycle.Unlock()
+	if failure != nil {
+		return StopsStatus{Error: failure.Error(), Items: []runs.Stop{}}
+	}
+	if store == nil {
+		return StopsStatus{Items: []runs.Stop{}}
+	}
+	items, err := store.Stops()
+	if err != nil {
+		return StopsStatus{Error: err.Error(), Items: []runs.Stop{}}
+	}
+	if items == nil {
+		items = []runs.Stop{}
+	}
+	return StopsStatus{Items: items}
+}
+
+// ruleStatuses lists every rule the settings can run, and rules that replaced
+// secrets before the settings changed.
+func ruleStatuses(settings *Effective, hits map[string]uint64) []RuleStatus {
+	catalog, _ := detect.Catalog()
+	var disabled []string
+	var extra []detect.Rule
+	if settings != nil {
+		disabled, extra = settings.DisabledRules, settings.ExtraRules
+	}
+	rules := make([]RuleStatus, 0, len(catalog)+len(extra))
+	listed := map[string]bool{}
+	add := func(id, source string) {
+		if listed[id] {
+			return
+		}
+		listed[id] = true
+		rules = append(rules, RuleStatus{ID: id, Source: source, Disabled: slices.Contains(disabled, id), Hits: hits[id]})
+	}
+	for _, rule := range extra {
+		add(rule.ID, detect.SourceExtra)
+	}
+	for _, rule := range catalog {
+		add(rule.ID, rule.Source)
+	}
+	for id := range hits {
+		add(id, sourceRemoved)
+	}
+	return rules
+}

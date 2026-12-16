@@ -73,4 +73,12 @@ echo "--- restart with the same own key"
 wait_ready
 python3 "$here/check.py" own-key-again || status=1
 
+# A kill gives the plugin no shutdown call. The next start must record an
+# unclean stop from the last checkpoint.
+echo "--- kill and start again"
+"${compose[@]}" kill cpa > /dev/null
+"${compose[@]}" start cpa > /dev/null
+wait_ready
+python3 "$here/check.py" after-kill || status=1
+
 exit "$status"

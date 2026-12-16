@@ -38,12 +38,36 @@ func loadKey(keyFile string) ([]byte, error) {
 	return key, nil
 }
 
-// generatedKeyPath returns <plugins.dir>/data/secretguard/key. CLIProxyAPI
-// loads plugins from copies in a temporary directory, so the path of the
-// library does not lead to the plugin directory. The plugin reads plugins.dir
-// from the CLIProxyAPI config file instead, as CLIProxyAPI does: a relative
-// directory is relative to the working directory.
+// KeyInfo tells where the placeholder key comes from: "file" for key_file,
+// "own" for the key that the plugin makes. Path is empty when the plugin
+// cannot find its data directory.
+type KeyInfo struct {
+	Source string `json:"source"`
+	Path   string `json:"path"`
+}
+
+func keyInfo(keyFile string) KeyInfo {
+	if strings.TrimSpace(keyFile) != "" {
+		return KeyInfo{Source: "file", Path: keyFile}
+	}
+	path, _ := generatedKeyPath()
+	return KeyInfo{Source: "own", Path: path}
+}
+
 func generatedKeyPath() (string, error) {
+	dir, err := dataDirectory()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "key"), nil
+}
+
+// dataDirectory returns <plugins.dir>/data/secretguard. CLIProxyAPI loads
+// plugins from copies in a temporary directory, so the path of the library
+// does not lead to the plugin directory. The plugin reads plugins.dir from the
+// CLIProxyAPI config file instead, as CLIProxyAPI does: a relative directory
+// is relative to the working directory.
+func dataDirectory() (string, error) {
 	workDir, err := hostWorkDir()
 	if err != nil {
 		return "", err
@@ -75,7 +99,7 @@ func generatedKeyPath() (string, error) {
 	if !filepath.IsAbs(dir) {
 		dir = filepath.Join(workDir, dir)
 	}
-	return filepath.Join(dir, "data", Name, "key"), nil
+	return filepath.Join(dir, "data", Name), nil
 }
 
 // hostConfigPath returns the value of the -config flag, or config.yaml in the
@@ -147,6 +171,26 @@ func loadOrCreateKey(path string) ([]byte, error) {
 			return readKey(path)
 		}
 		return nil, errors.Unwrap(err)
+	}
+	return key, nil
+}
+
+func readKey(path string) ([]byte, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("key_file is not set")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		// The error names the path only, never file content.
+		return nil, fmt.Errorf("cannot read key_file %s: %w", path, errors.Unwrap(err))
+	}
+	text := strings.TrimSpace(string(raw))
+	if len(text) < 64 {
+		return nil, fmt.Errorf("key_file %s must hold 64 or more hex characters", path)
+	}
+	key, err := hex.DecodeString(text)
+	if err != nil {
+		return nil, fmt.Errorf("key_file %s is not hex", path)
 	}
 	return key, nil
 }

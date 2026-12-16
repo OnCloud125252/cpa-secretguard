@@ -3,6 +3,7 @@ package gateway
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
@@ -74,6 +75,8 @@ type capabilities struct {
 	// then runs without the plugin.
 	ResponseInterceptorOmitRequestBodies     bool `json:"response_interceptor_omit_request_bodies"`
 	StreamChunkOmitRequestBodiesOnHeaderInit bool `json:"stream_chunk_omit_request_bodies_on_header_init"`
+	// The status and settings page, and the routes it reads.
+	ManagementAPI bool `json:"management_api"`
 }
 
 // Handle answers one RPC call. It returns the envelope and whether the call
@@ -93,11 +96,12 @@ func (p *Plugin) Handle(method string, body []byte) (raw []byte, ok bool) {
 			return success(p.registration())
 		}
 		_ = p.gateway.Configure(request.ConfigYAML)
+		p.gateway.Start()
 		return success(p.registration())
 	case pluginabi.MethodRequestInterceptBefore, pluginabi.MethodRequestInterceptAfter:
 		var request pluginapi.RequestInterceptRequest
 		if err := json.Unmarshal(body, &request); err != nil {
-			return success(Block("", fmt.Errorf("%w: cannot decode the request hook call: %v", redact.ErrInternal, err)))
+			return success(p.gateway.Block("", fmt.Errorf("%w: cannot decode the request hook call: %v", redact.ErrInternal, err)))
 		}
 		return success(p.gateway.InterceptRequest(request))
 	case pluginabi.MethodResponseInterceptAfter:
@@ -118,7 +122,18 @@ func (p *Plugin) Handle(method string, body []byte) (raw []byte, ok bool) {
 			p.gateway.Complete(completion)
 		}
 		return success(struct{}{})
-	case pluginabi.MethodPluginQuiesce, pluginabi.MethodPluginShutdown:
+	case pluginabi.MethodManagementRegister:
+		return success(managementRoutes())
+	case pluginabi.MethodManagementHandle:
+		var request pluginapi.ManagementRequest
+		if err := json.Unmarshal(body, &request); err != nil {
+			return success(jsonResponse(http.StatusBadRequest, map[string]string{"error": "invalid_request"}))
+		}
+		return success(p.gateway.handleManagement(request))
+	case pluginabi.MethodPluginShutdown:
+		p.Shutdown()
+		return success(struct{}{})
+	case pluginabi.MethodPluginQuiesce:
 		return success(struct{}{})
 	default:
 		return failure("unknown_method", "unknown method: "+method), false
@@ -133,16 +148,19 @@ func (p *Plugin) recovered(method string, body []byte, value any) ([]byte, bool)
 	case pluginabi.MethodRequestInterceptBefore, pluginabi.MethodRequestInterceptAfter:
 		var request struct{ SourceFormat string }
 		_ = json.Unmarshal(body, &request)
-		return success(Block(request.SourceFormat, fmt.Errorf("%w: %v", redact.ErrInternal, value)))
+		return success(p.gateway.Block(request.SourceFormat, fmt.Errorf("%w: %v", redact.ErrInternal, value)))
 	case pluginabi.MethodPluginRegister, pluginabi.MethodPluginReconfigure:
 		return success(p.registration())
+	case pluginabi.MethodManagementHandle:
+		return success(jsonResponse(http.StatusInternalServerError, map[string]string{"error": "internal_error"}))
 	default:
 		return success(struct{}{})
 	}
 }
 
-// Shutdown forgets all requests.
+// Shutdown records the stop and forgets all requests.
 func (p *Plugin) Shutdown() {
+	p.gateway.Stop()
 	p.gateway.Reset()
 }
 
@@ -155,17 +173,8 @@ func (p *Plugin) registration() registration {
 			Author:  "OnCloud",
 			// CLIProxyAPI rejects a registration without a repository.
 			GitHubRepository: Repository,
-			ConfigFields: []pluginapi.ConfigField{
-				{Name: "key_file", Type: pluginapi.ConfigFieldTypeString, Description: "File with the placeholder key: 64 or more hex characters. When it is not set, the plugin makes its own key in <plugins dir>/data/secretguard/key. Requests are blocked while the key cannot be read."},
-				{Name: "max_body_bytes", Type: pluginapi.ConfigFieldTypeInteger, Description: "Largest request body to scan. Larger requests are blocked. Default 1 GiB."},
-				{Name: "min_length", Type: pluginapi.ConfigFieldTypeInteger, Description: "Shortest secret to replace. Default 8."},
-				{Name: "allow", Type: pluginapi.ConfigFieldTypeArray, Description: "Regular expressions for values that are never replaced."},
-				{Name: "disabled_rules", Type: pluginapi.ConfigFieldTypeArray, Description: "Rule IDs to turn off."},
-				{Name: "extra_rules", Type: pluginapi.ConfigFieldTypeArray, Description: "Extra rules: id, regex, secret_group, keywords, entropy."},
-				{Name: "scan_cache_entries", Type: pluginapi.ConfigFieldTypeInteger, Description: "String values whose scan result is cached. Default 200000."},
-				{Name: "memory_limit_mib", Type: pluginapi.ConfigFieldTypeInteger, Description: "Soft limit for the plugin's Go heap in MiB. Default 256."},
-				{Name: "request_ttl_seconds", Type: pluginapi.ConfigFieldTypeInteger, Description: "Forget a request with no completion after this idle time. Default 3600."},
-			},
+			// No ConfigFields: the plugin's own page edits its settings and checks
+			// them first. The generic form of the management center cannot.
 		},
 		Capabilities: capabilities{
 			RequestInterceptor:                       true,
@@ -175,6 +184,7 @@ func (p *Plugin) registration() registration {
 			StreamChunkInterceptor:                   true,
 			ResponseInterceptorOmitRequestBodies:     true,
 			StreamChunkOmitRequestBodiesOnHeaderInit: true,
+			ManagementAPI:                            true,
 		},
 	}
 }

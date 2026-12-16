@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <!-- The policy that the plugin will send, so the demo shows CSP problems. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+    <link rel="icon" href="data:,">
+    <title>secretguard (demo)</title>
+    <link rel="stylesheet" href="../app.css">
+    <link rel="stylesheet" href="demo.css">
+  </head>
+  <body>
+    <div class="demo-banner">
+      Demo with sample data. Any management key works, except <code>wrong</code>.
+      URL options: <code>?broken</code> broken settings, <code>?gate</code> start without a key,
+      <code>?conflict</code> the first save meets a change by someone else, <code>?config-error</code> the settings cannot be loaded, <code>?expire</code> the first save meets a rejected key.
+    </div>
+    <main id="app" class="app"></main>
+    <script src="mock.js"></script>
+    <script src="../vendor/uplot/uPlot.iife.min.js"></script>
+    <script type="module" src="../js/main.js"></script>
+  </body>
+</html>

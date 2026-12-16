@@ -45,6 +45,8 @@ func writeKey(t *testing.T, content string) string {
 }
 
 func register(t *testing.T, plugin *Plugin, config string) registration {
+	// Registration starts the memory samples and the stop history.
+	t.Cleanup(plugin.Shutdown)
 	return call[registration](t, plugin, pluginabi.MethodPluginRegister, map[string]any{"config_yaml": []byte(config), "schema_version": pluginabi.SchemaVersion})
 }
 

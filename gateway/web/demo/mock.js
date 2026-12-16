@@ -1,0 +1,409 @@
+'use strict';
+
+// Sample answers of the management API, so the page runs without CLIProxyAPI.
+// The answers follow the plugin: the counts agree with each other, saved
+// settings apply after a short delay, and the checks match the plugin's
+// checks. Regular expressions are checked with JavaScript, which is close to
+// Go syntax but not the same. Not part of the plugin.
+
+(() => {
+  const PARAMETERS = new URLSearchParams(location.search);
+  const BROKEN = PARAMETERS.has('broken');
+  const CONFLICT = PARAMETERS.has('conflict');
+  const CONFIG_ERROR = PARAMETERS.has('config-error');
+  const EXPIRE = PARAMETERS.has('expire');
+  // The demo opens signed in. "Sign out" shows the key form.
+  if (!PARAMETERS.has('gate') && !sessionStorage.getItem('secretguard.managementKey')) {
+    sessionStorage.setItem('secretguard.managementKey', 'demo');
+  }
+
+  const HOUR = 3600 * 1000;
+  const STARTED_AT = Date.now() - (30 * HOUR + 12 * 60 * 1000);
+  const HISTORY_MINUTES = 24 * 60;
+  const APPLY_DELAY_MS = 1500;
+  const DEFAULTS = { max_body_bytes: 1073741824, min_length: 8, scan_cache_entries: 200000, memory_limit_mib: 256, request_ttl_seconds: 3600 };
+  // The rule IDs of gitleaks v8.30.1, which the plugin uses.
+  const GITLEAKS_RULES = [
+    '1password-secret-key', '1password-service-account-token', 'adafruit-api-key', 'adobe-client-id',
+    'adobe-client-secret', 'age-secret-key', 'airtable-api-key', 'airtable-personnal-access-token',
+    'algolia-api-key', 'alibaba-access-key-id', 'alibaba-secret-key', 'anthropic-admin-api-key', 'anthropic-api-key',
+    'artifactory-api-key', 'artifactory-reference-token', 'asana-client-id', 'asana-client-secret',
+    'atlassian-api-token', 'authress-service-client-access-key', 'aws-access-token',
+    'aws-amazon-bedrock-api-key-long-lived', 'aws-amazon-bedrock-api-key-short-lived', 'azure-ad-client-secret',
+    'beamer-api-token', 'bitbucket-client-id', 'bitbucket-client-secret', 'bittrex-access-key', 'bittrex-secret-key',
+    'cisco-meraki-api-key', 'clickhouse-cloud-api-secret-key', 'clojars-api-token', 'cloudflare-api-key',
+    'cloudflare-global-api-key', 'cloudflare-origin-ca-key', 'codecov-access-token', 'cohere-api-token',
+    'coinbase-access-token', 'confluent-access-token', 'confluent-secret-key', 'contentful-delivery-api-token',
+    'curl-auth-header', 'curl-auth-user', 'databricks-api-token', 'datadog-access-token',
+    'defined-networking-api-token', 'digitalocean-access-token', 'digitalocean-pat', 'digitalocean-refresh-token',
+    'discord-api-token', 'discord-client-id', 'discord-client-secret', 'doppler-api-token', 'droneci-access-token',
+    'dropbox-api-token', 'dropbox-long-lived-api-token', 'dropbox-short-lived-api-token', 'duffel-api-token',
+    'dynatrace-api-token', 'easypost-api-token', 'easypost-test-api-token', 'etsy-access-token',
+    'facebook-access-token', 'facebook-page-access-token', 'facebook-secret', 'fastly-api-token',
+    'finicity-api-token', 'finicity-client-secret', 'finnhub-access-token', 'flickr-access-token',
+    'flutterwave-encryption-key', 'flutterwave-public-key', 'flutterwave-secret-key', 'flyio-access-token',
+    'frameio-api-token', 'freemius-secret-key', 'freshbooks-access-token', 'gcp-api-key', 'generic-api-key',
+    'github-app-token', 'github-fine-grained-pat', 'github-oauth', 'github-pat', 'github-refresh-token',
+    'gitlab-cicd-job-token', 'gitlab-deploy-token', 'gitlab-feature-flag-client-token', 'gitlab-feed-token',
+    'gitlab-incoming-mail-token', 'gitlab-kubernetes-agent-token', 'gitlab-oauth-app-secret', 'gitlab-pat',
+    'gitlab-pat-routable', 'gitlab-ptt', 'gitlab-rrt', 'gitlab-runner-authentication-token',
+    'gitlab-runner-authentication-token-routable', 'gitlab-scim-token', 'gitlab-session-cookie',
+    'gitter-access-token', 'gocardless-api-token', 'grafana-api-key', 'grafana-cloud-api-token',
+    'grafana-service-account-token', 'harness-api-key', 'hashicorp-tf-api-token', 'hashicorp-tf-password',
+    'heroku-api-key', 'heroku-api-key-v2', 'hubspot-api-key', 'huggingface-access-token',
+    'huggingface-organization-api-token', 'infracost-api-token', 'intercom-api-key', 'intra42-client-secret',
+    'jfrog-api-key', 'jfrog-identity-token', 'jwt', 'jwt-base64', 'kraken-access-token', 'kubernetes-secret-yaml',
+    'kucoin-access-token', 'kucoin-secret-key', 'launchdarkly-access-token', 'linear-api-key',
+    'linear-client-secret', 'linkedin-client-id', 'linkedin-client-secret', 'lob-api-key', 'lob-pub-api-key',
+    'looker-client-id', 'looker-client-secret', 'mailchimp-api-key', 'mailgun-private-api-token', 'mailgun-pub-key',
+    'mailgun-signing-key', 'mapbox-api-token', 'mattermost-access-token', 'maxmind-license-key',
+    'messagebird-api-token', 'messagebird-client-id', 'microsoft-teams-webhook', 'netlify-access-token',
+    'new-relic-browser-api-token', 'new-relic-insert-key', 'new-relic-user-api-id', 'new-relic-user-api-key',
+    'notion-api-token', 'npm-access-token', 'nuget-config-password', 'nytimes-access-token',
+    'octopus-deploy-api-key', 'okta-access-token', 'openai-api-key', 'openshift-user-token', 'perplexity-api-key',
+    'pkcs12-file', 'plaid-api-token', 'plaid-client-id', 'plaid-secret-key', 'planetscale-api-token',
+    'planetscale-oauth-token', 'planetscale-password', 'postman-api-token', 'prefect-api-token', 'private-key',
+    'privateai-api-token', 'pulumi-api-token', 'pypi-upload-token', 'rapidapi-access-token', 'readme-api-token',
+    'rubygems-api-token', 'scalingo-api-token', 'sendbird-access-id', 'sendbird-access-token', 'sendgrid-api-token',
+    'sendinblue-api-token', 'sentry-access-token', 'sentry-org-token', 'sentry-user-token',
+    'settlemint-application-access-token', 'settlemint-personal-access-token', 'settlemint-service-access-token',
+    'shippo-api-token', 'shopify-access-token', 'shopify-custom-access-token', 'shopify-private-app-access-token',
+    'shopify-shared-secret', 'sidekiq-secret', 'sidekiq-sensitive-url', 'slack-app-token', 'slack-bot-token',
+    'slack-config-access-token', 'slack-config-refresh-token', 'slack-legacy-bot-token', 'slack-legacy-token',
+    'slack-legacy-workspace-token', 'slack-user-token', 'slack-webhook-url', 'snyk-api-token', 'sonar-api-token',
+    'sourcegraph-access-token', 'square-access-token', 'squarespace-access-token', 'stripe-access-token',
+    'sumologic-access-id', 'sumologic-access-token', 'telegram-bot-api-token', 'travisci-access-token',
+    'twilio-api-key', 'twitch-api-token', 'twitter-access-secret', 'twitter-access-token', 'twitter-api-key',
+    'twitter-api-secret', 'twitter-bearer-token', 'typeform-api-token', 'vault-batch-token', 'vault-service-token',
+    'yandex-access-token', 'yandex-api-key', 'yandex-aws-access-token', 'zendesk-secret-key',
+  ];
+  const BUILTIN_RULES = ['sk-prefixed-key', 'jwt-any-boundary', 'url-credentials'];
+  // In the demo, the key files that exist. With ?broken, the configured file is missing.
+  const KEY_FILES = new Set(BROKEN ? [] : ['/run/secrets/secretguard/key']);
+  const OWN_KEY = '/CLIProxyAPI/plugins/data/secretguard/key';
+
+  let etag = 1;
+  let config = {
+    enabled: true,
+    priority: 100,
+    key_file: '/run/secrets/secretguard/key',
+    allow: ['sk-test-[A-Za-z0-9]+'],
+    disabled_rules: ['generic-api-key'],
+    extra_rules: [{ id: 'internal-token', regex: '\\b(itk_[A-Za-z0-9]{32})\\b', secret_group: 1, keywords: ['itk_'], entropy: 3 }],
+  };
+  let conflictShown = false;
+  let expireShown = false;
+  const applied = { generation: 0, at: new Date(STARTED_AT).toISOString(), error: '', effective: null, key: null };
+  applyConfig(config);
+
+  // Go regular expressions in JavaScript: flag groups such as (?i) become
+  // flags, and (?P<name> becomes (?<name>.
+  function goRegExp(pattern, anchored = false) {
+    let flags = '';
+    let source = pattern.replace(/^\(\?([imsU]+)\)/, (_match, groupFlags) => {
+      flags = groupFlags.replace('U', '');
+      return '';
+    });
+    source = source.replaceAll('(?P<', '(?<');
+    return new RegExp(anchored ? `^(?:${source})$` : source, `${flags}g`);
+  }
+
+  function catalogIDs() {
+    return new Set([...GITLEAKS_RULES, ...BUILTIN_RULES]);
+  }
+
+  function validateConfig(candidate) {
+    const errors = [];
+    const fail = (field, message) => errors.push({ field, message });
+    for (const name of Object.keys(DEFAULTS)) {
+      if (candidate[name] !== undefined && candidate[name] < 0) fail(name, 'Must be 0 or more. 0 or an empty value means the default.');
+    }
+    if (candidate.key_file && !KEY_FILES.has(candidate.key_file)) {
+      fail('key_file', `Cannot read key_file ${candidate.key_file}: no such file or directory`);
+    }
+    (candidate.allow ?? []).forEach((pattern, index) => {
+      try {
+        goRegExp(pattern, true);
+      } catch (error) {
+        fail(`allow.${index}`, error.message);
+      }
+    });
+    const known = catalogIDs();
+    const disabled = new Set(candidate.disabled_rules ?? []);
+    (candidate.disabled_rules ?? []).forEach((id, index) => {
+      if (!known.has(id)) fail(`disabled_rules.${index}`, `No rule has the ID "${id}". To stop an extra rule, remove it.`);
+    });
+    const seen = new Set();
+    (candidate.extra_rules ?? []).forEach((rule, index) => {
+      const field = (name) => `extra_rules.${index}.${name}`;
+      if (!rule.id) return fail(field('id'), 'Needs an id');
+      if (!rule.regex) return fail(field('regex'), 'Needs a regex');
+      let groups = 0;
+      try {
+        groups = new RegExp(`${goRegExp(rule.regex).source}|`).exec('').length - 1;
+      } catch (error) {
+        return fail(field('regex'), error.message);
+      }
+      if ((rule.secret_group ?? 0) > groups) return fail(field('secret_group'), `Secret_group ${rule.secret_group} does not exist: the regex has ${groups} capture groups`);
+      if ((rule.entropy ?? 0) < 0 || (rule.entropy ?? 0) > 8) return fail(field('entropy'), 'Entropy must be from 0 to 8 bits per character');
+      if (seen.has(rule.id)) fail(field('id'), `Another extra rule has the ID "${rule.id}".`);
+      else if (known.has(rule.id) && !disabled.has(rule.id)) fail(field('id'), `The rule "${rule.id}" exists already. Use another ID, or turn that rule off first.`);
+      seen.add(rule.id);
+    });
+    return errors;
+  }
+
+  // The plugin reads config.yaml a moment after a save, as CLIProxyAPI does.
+  function applyConfig(candidate) {
+    const errors = validateConfig(candidate);
+    applied.generation += 1;
+    applied.at = new Date().toISOString();
+    applied.key = candidate.key_file ? { source: 'file', path: candidate.key_file } : { source: 'own', path: OWN_KEY };
+    if (errors.length) {
+      applied.error = errors[0].message.replace(/^Cannot/, 'cannot');
+      applied.effective = null;
+      return;
+    }
+    applied.error = '';
+    applied.effective = {
+      ...DEFAULTS,
+      ...Object.fromEntries(Object.keys(DEFAULTS).filter((name) => candidate[name] > 0).map((name) => [name, candidate[name]])),
+      key_file: candidate.key_file ?? '',
+      allow: candidate.allow ?? [],
+      disabled_rules: candidate.disabled_rules ?? [],
+      extra_rules: candidate.extra_rules ?? [],
+    };
+  }
+
+  // Deterministic noise: the same minute always gets the same values.
+  function noise(seed) {
+    let value = (seed * 2654435761) >>> 0;
+    value ^= value >>> 15;
+    value = Math.imul(value, 2246822507) >>> 0;
+    value ^= value >>> 13;
+    value = Math.imul(value, 3266489909) >>> 0;
+    return ((value ^ (value >>> 16)) >>> 0) / 4294967296;
+  }
+
+  // Shares of the replaced secrets per rule.
+  const RULE_SHARES = [
+    ['sk-prefixed-key', 412], ['url-credentials', 187], ['github-pat', 96], ['jwt-any-boundary', 58], ['aws-access-token', 31],
+    ['private-key', 12], ['slack-webhook-url', 9], ['internal-token', 7], ['stripe-access-token', 4], ['gcp-api-key', 3],
+    ['npm-access-token', 2], ['openai-api-key', 2], ['anthropic-api-key', 1], ['linear-api-key', 1],
+  ];
+  const SHARE_TOTAL = RULE_SHARES.reduce((total, [, weight]) => total + weight, 0);
+
+  function pickRule(seed) {
+    let point = noise(seed) * SHARE_TOTAL;
+    for (const [rule, weight] of RULE_SHARES) {
+      point -= weight;
+      if (point < 0) return rule;
+    }
+    return RULE_SHARES[0][0];
+  }
+
+  const minuteCache = new Map();
+  function minuteBucket(minute) {
+    if (minuteCache.has(minute)) return minuteCache.get(minute);
+    const date = new Date(minute * 60000);
+    const hour = date.getHours() + date.getMinutes() / 60;
+    // Busy in work hours, quiet at night.
+    const daylight = Math.max(0, Math.sin(((hour - 7) / 14) * Math.PI));
+    const burst = noise(minute + 7) > 0.97 ? 2 + noise(minute + 11) * 3 : 1;
+    const scanned = Math.round((1 + daylight * 16 * (0.6 + noise(minute) * 0.8)) * burst);
+    const withSecrets = Math.round(scanned * (0.04 + noise(minute + 3) * 0.08));
+    const rules = {};
+    for (let index = 0; index < Math.round(withSecrets * 1.44); index += 1) {
+      const rule = pickRule(minute * 31 + index);
+      rules[rule] = (rules[rule] ?? 0) + 1;
+    }
+    const blocked = noise(minute + 5) > 0.996 ? 1 + Math.round(noise(minute + 9) * 2) : 0;
+    const large = noise(minute + 13) > 0.993;
+    const memory = (34 + daylight * 18 + noise(minute + 17) * 10 + (large ? 90 + noise(minute + 19) * 70 : 0)) * 1024 * 1024;
+    const opaque = noise(minute + 29) > 0.9985 ? 1 : 0;
+    const bucket = { scanned, withSecrets, rules, blocked, memory, opaque };
+    minuteCache.set(minute, bucket);
+    return bucket;
+  }
+
+  const startMinute = Math.ceil(STARTED_AT / 60000);
+  function completeMinutes() {
+    const lastMinute = Math.floor(Date.now() / 60000) - 1;
+    const minutes = [];
+    for (let minute = startMinute; minute <= lastMinute; minute += 1) minutes.push(minute);
+    return minutes;
+  }
+
+  function history() {
+    const minutes = completeMinutes().slice(-HISTORY_MINUTES);
+    const buckets = minutes.map(minuteBucket);
+    const ruleHits = {};
+    buckets.forEach((bucket, offset) => {
+      for (const [rule, count] of Object.entries(bucket.rules)) (ruleHits[rule] ??= []).push([offset, count]);
+    });
+    return {
+      interval_seconds: 60,
+      start: minutes[0] * 60,
+      requests_scanned: buckets.map((bucket) => bucket.scanned),
+      requests_with_secrets: buckets.map((bucket) => bucket.withSecrets),
+      requests_blocked: buckets.map((bucket) => bucket.blocked),
+      memory_bytes_max: buckets.map((bucket) => Math.round(bucket.memory)),
+      rule_hits: ruleHits,
+    };
+  }
+
+  function totals() {
+    const sums = { scanned: 0, withSecrets: 0, blocked: 0, opaque: 0, rules: {} };
+    for (const minute of completeMinutes()) {
+      const bucket = minuteBucket(minute);
+      sums.scanned += bucket.scanned;
+      sums.withSecrets += bucket.withSecrets;
+      sums.blocked += bucket.blocked;
+      sums.opaque += bucket.opaque;
+      for (const [rule, count] of Object.entries(bucket.rules)) sums.rules[rule] = (sums.rules[rule] ?? 0) + count;
+    }
+    return sums;
+  }
+
+  const cache = { entries: 61250, hits: 412904, misses: 65311 };
+  const iso = (millisecondsAgo) => new Date(Date.now() - millisecondsAgo).toISOString();
+  const stops = [
+    { started_at: iso(30.2 * HOUR + 26 * HOUR), stopped_at: iso(30.21 * HOUR), clean: true, requests_cut: 3, requests_cut_with_secrets: 1 },
+    { started_at: iso(56.5 * HOUR + 50 * HOUR), stopped_at: iso(56.5 * HOUR), clean: false, requests_cut: 5, requests_cut_with_secrets: 2 },
+    { started_at: iso(107 * HOUR + 2 * HOUR), stopped_at: iso(107 * HOUR), clean: true, requests_cut: 0, requests_cut_with_secrets: 0 },
+  ];
+
+  function status() {
+    const sums = totals();
+    const secretsReplaced = Object.values(sums.rules).reduce((total, count) => total + count, 0);
+    cache.hits += Math.floor(Math.random() * 40);
+    cache.misses += Math.floor(Math.random() * 6);
+    cache.entries = Math.min(200000, cache.entries + Math.floor(Math.random() * 6));
+    const effective = applied.effective;
+    const disabled = new Set(effective?.disabled_rules ?? []);
+    const extra = effective?.extra_rules ?? [];
+    const listed = new Set();
+    const rules = [];
+    const add = (id, source) => {
+      if (listed.has(id)) return;
+      listed.add(id);
+      rules.push({ id, source, disabled: disabled.has(id), hits: sums.rules[id] ?? 0 });
+    };
+    extra.forEach((rule) => add(rule.id, 'extra'));
+    GITLEAKS_RULES.forEach((id) => add(id, id === 'private-key' ? 'builtin' : 'gitleaks'));
+    BUILTIN_RULES.forEach((id) => add(id, 'builtin'));
+    Object.keys(sums.rules).forEach((id) => add(id, 'removed'));
+    const limit = (effective?.memory_limit_mib ?? 256) * 1024 * 1024;
+    return {
+      version: '0.4.0',
+      started_at: new Date(STARTED_AT).toISOString(),
+      now: new Date().toISOString(),
+      config: { ok: !applied.error, error: applied.error, generation: applied.generation, applied_at: applied.at, key: applied.key, effective },
+      counters: {
+        requests_scanned: sums.scanned,
+        requests_with_secrets: sums.withSecrets,
+        secrets_replaced: secretsReplaced,
+        opaque_exposures: sums.opaque,
+        blocked: { secretguard_malformed_json: sums.blocked, secretguard_internal: applied.error ? 42 : 0 },
+        restored_response: Math.round(secretsReplaced * 0.13),
+        restored_stream: Math.round(secretsReplaced * 1.09),
+        canceled: Math.round(sums.scanned * 0.002),
+        expired: 0,
+      },
+      memory: {
+        in_flight: 4 + Math.floor(Math.random() * 3),
+        in_flight_with_secrets: 1 + Math.floor(Math.random() * 2),
+        memory_bytes: Math.round((38 + Math.random() * 6) * 1024 * 1024),
+        memory_limit_bytes: limit,
+        cache: { ...cache, capacity: effective?.scan_cache_entries ?? 200000 },
+      },
+      history: history(),
+      rules,
+      stops: { error: '', items: stops },
+    };
+  }
+
+  // The test endpoint, with a few patterns that stand for the plugin's rules.
+  const SAMPLE_PATTERNS = [
+    ['github-pat', /ghp_[A-Za-z0-9]{36}/g],
+    ['aws-access-token', /\b(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}\b/g],
+    ['sk-prefixed-key', /\bsk-[A-Za-z0-9_-]*[0-9][A-Za-z0-9_-]*/g],
+    ['jwt-any-boundary', /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g],
+  ];
+
+  function test(candidate, value) {
+    const errors = validateConfig(candidate);
+    if (errors.length) return { ok: false, errors, findings: [] };
+    const disabled = new Set(candidate.disabled_rules ?? []);
+    const found = new Map();
+    for (const [rule, pattern] of SAMPLE_PATTERNS) {
+      if (disabled.has(rule)) continue;
+      for (const match of value.matchAll(pattern)) if (!found.has(match[0])) found.set(match[0], rule);
+    }
+    for (const rule of candidate.extra_rules ?? []) {
+      for (const match of value.matchAll(goRegExp(rule.regex))) {
+        const secret = match[rule.secret_group ?? 0];
+        if (secret && !found.has(secret)) found.set(secret, rule.id);
+      }
+    }
+    const minimum = candidate.min_length > 0 ? candidate.min_length : DEFAULTS.min_length;
+    const findings = [...found].map(([match, rule]) => {
+      const allow = (candidate.allow ?? []).find((pattern) => goRegExp(pattern, true).test(match));
+      if (allow) return { rule, match, replaced: false, reason: 'allowed', allow };
+      if (match.length < minimum) return { rule, match, replaced: false, reason: 'too_short' };
+      return { rule, match, replaced: true, reason: 'replaced' };
+    });
+    return { ok: true, errors: [], findings };
+  }
+
+  function json(value, init = {}) {
+    return new Response(init.status === 304 ? null : JSON.stringify(value), {
+      status: init.status ?? 200,
+      headers: { 'Content-Type': 'application/json', ...(init.headers ?? {}) },
+    });
+  }
+
+  window.fetch = async (input, options = {}) => {
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const path = new URL(String(input), 'http://demo.invalid').pathname;
+    const method = (options.method ?? 'GET').toUpperCase();
+    const headers = new Headers(options.headers);
+    const key = headers.get('Authorization')?.replace(/^Bearer /, '') ?? '';
+    if (key === 'wrong') return json({ error: 'invalid management key' }, { status: 401 });
+    if (path === '/v0/management/secretguard/status') return json(status());
+    if (path === '/v0/management/secretguard/validate' && method === 'POST') {
+      const errors = validateConfig(JSON.parse(options.body));
+      return json({ ok: errors.length === 0, errors });
+    }
+    if (path === '/v0/management/secretguard/test' && method === 'POST') {
+      const request = JSON.parse(options.body);
+      return json(test(request.settings, request.value));
+    }
+    if (path === '/v8/management/config/server/shutdown-timeout') return json({ error: 'not_found' }, { status: 404 });
+    if (path === '/v8/management/config/plugins') return json({ enabled: true }, { headers: { ETag: `"${etag}"` } });
+    if (path === '/v8/management/config/plugins/configs/secretguard') {
+      if (method === 'PUT') {
+        if (EXPIRE && !expireShown) {
+          // The management key changed while the page was open.
+          expireShown = true;
+          return json({ error: 'invalid management key' }, { status: 401 });
+        }
+        if (CONFLICT && !conflictShown) {
+          // Someone else saved config.yaml in the meantime.
+          conflictShown = true;
+          etag += 1;
+          config = { ...config, min_length: 10, enabled: true };
+        }
+        if (headers.get('If-Match') !== `"${etag}"`) return json({ error: 'precondition_failed' }, { status: 412 });
+        config = JSON.parse(options.body);
+        etag += 1;
+        const saved = config;
+        setTimeout(() => applyConfig(saved), APPLY_DELAY_MS);
+        return json({ status: 'ok' }, { headers: { ETag: `"${etag}"` } });
+      }
+      if (CONFIG_ERROR) return json({ error: 'read_failed' }, { status: 500 });
+      return json(config, { headers: { ETag: `"${etag}"` } });
+    }
+    return json({ error: 'not found' }, { status: 404 });
+  };
+})();

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	lru "github.com/hashicorp/golang-lru/v2"
 
@@ -20,6 +21,10 @@ import (
 // the host process is the real bound: scanning holds about three copies of the
 // body.
 const DefaultMaxBodyBytes = 1 << 30
+
+// DefaultCacheEntries is the default number of string values whose scan
+// result is kept.
+const DefaultCacheEntries = 200_000
 
 // Detector finds secrets in one string value.
 type Detector interface {
@@ -54,7 +59,25 @@ type Redactor struct {
 	cache  *lru.Cache[[sha256.Size]byte, []span]
 	// ids returns the short and long placeholder of a value. Tests replace it to
 	// force collisions.
-	ids func(scope, value string) (short, long string)
+	ids         func(scope, value string) (short, long string)
+	cacheHits   atomic.Uint64
+	cacheMisses atomic.Uint64
+}
+
+// CacheStats describes the scan cache.
+type CacheStats struct {
+	Entries, Capacity int
+	Hits, Misses      uint64
+}
+
+// CacheStats returns the size and the lookups of the scan cache.
+func (r *Redactor) CacheStats() CacheStats {
+	return CacheStats{
+		Entries:  r.cache.Len(),
+		Capacity: r.config.CacheEntries,
+		Hits:     r.cacheHits.Load(),
+		Misses:   r.cacheMisses.Load(),
+	}
 }
 
 // New returns a Redactor.
@@ -69,7 +92,7 @@ func New(config Config) (*Redactor, error) {
 		config.MaxBodyBytes = DefaultMaxBodyBytes
 	}
 	if config.CacheEntries <= 0 {
-		config.CacheEntries = 200_000
+		config.CacheEntries = DefaultCacheEntries
 	}
 	cache, err := lru.New[[sha256.Size]byte, []span](config.CacheEntries)
 	if err != nil {
@@ -203,8 +226,10 @@ func (r *Redactor) findings(value string) []span {
 	}
 	key := sha256.Sum256([]byte(value))
 	if cached, ok := r.cache.Get(key); ok {
+		r.cacheHits.Add(1)
 		return cached
 	}
+	r.cacheMisses.Add(1)
 	var spans []span
 	for _, finding := range r.config.Detector.Detect(value) {
 		// Every occurrence is replaced later, so the first one is enough.

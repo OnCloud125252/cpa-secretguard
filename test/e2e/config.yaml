@@ -7,6 +7,13 @@ access:
   api-keys:
     - "e2e-client-key"
 
+# The test reaches CLIProxyAPI through the Docker port mapping, which is not
+# localhost. The key exists only in this test.
+management:
+  allow-remote: true
+  secret-key: "e2e-management-key"
+  disable-control-panel: true
+
 api-keys:
   openai-compatibility:
     - name: "mock"

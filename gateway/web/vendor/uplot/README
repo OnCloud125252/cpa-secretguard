@@ -1,0 +1,3 @@
+uPlot 1.6.32 from the npm package "uplot", file dist/uPlot.iife.min.js, MIT license (see LICENSE).
+https://github.com/leeoniya/uPlot
+The page does not load dist/uPlot.min.css. app.css has its own uPlot styles.

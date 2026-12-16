@@ -1,56 +1,41 @@
 // Package gateway connects the redactor to the CLIProxyAPI plugin interface. It
 // keeps the mapping of each request from the request hooks to the completion
-// hook, and turns every failure into a blocked request.
+// hook, turns every failure into a blocked request, and counts what it does
+// for the status page.
 package gateway
 
 import (
 	"bytes"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime/debug"
-	"strings"
+	"runtime/metrics"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
-	"gopkg.in/yaml.v3"
 
-	"secretguard/detect"
 	"secretguard/redact"
+	"secretguard/runs"
+
+	stats "secretguard/metrics"
 )
 
-// Config is the plugin configuration under plugins.configs.secretguard.
-type Config struct {
-	// KeyFile holds the placeholder key as hex, 64 characters or more. Mount it
-	// as a file. An environment variable would show in /proc and child processes.
-	// Without it, the plugin makes its own key under the CLIProxyAPI plugin
-	// directory, see loadKey.
-	KeyFile string `yaml:"key_file"`
-	// MaxBodyBytes defaults to redact.DefaultMaxBodyBytes.
-	MaxBodyBytes int `yaml:"max_body_bytes"`
-	// MinLength drops shorter findings. It defaults to redact.DefaultMinLength.
-	MinLength int `yaml:"min_length"`
-	// Allow lists regular expressions for values that are never replaced.
-	Allow []string `yaml:"allow"`
-	// DisabledRules lists gitleaks or built-in rule IDs to turn off.
-	DisabledRules []string `yaml:"disabled_rules"`
-	// ExtraRules adds rules in gitleaks terms.
-	ExtraRules []detect.Rule `yaml:"extra_rules"`
-	// ScanCacheEntries is the number of string values whose scan result is kept.
-	ScanCacheEntries int `yaml:"scan_cache_entries"`
-	// MemoryLimitMiB is a soft limit for the plugin's own Go heap. Above it the
-	// plugin collects garbage more often. It defaults to 256.
-	MemoryLimitMiB int `yaml:"memory_limit_mib"`
-	// RequestTTLSeconds drops the mapping of a request that has seen no hook for
-	// this long and got no completion. It defaults to one hour.
-	RequestTTLSeconds int `yaml:"request_ttl_seconds"`
-}
-
-const defaultRequestTTL = time.Hour
+const (
+	// sampleInterval is how often the plugin samples its memory.
+	sampleInterval = 5 * time.Second
+	// checkpointInterval is how often the plugin saves its open requests, so a
+	// stop without a shutdown can tell how many requests it cut.
+	checkpointInterval = 10 * time.Second
+	// cancelWindow: CLIProxyAPI closes the connections of open requests before
+	// it stops the plugin, so requests that ended as canceled just before the
+	// stop count as cut by the stop.
+	cancelWindow = 10 * time.Second
+)
 
 // Gateway is safe for concurrent use.
 type Gateway struct {
@@ -63,97 +48,79 @@ type Gateway struct {
 	requests   map[string]*request
 	lastSweep  time.Time
 	now        func() time.Time
+	config     configState
+	cancels    []cancel
+
+	metrics   *stats.Recorder
+	startedAt time.Time
+
+	lifecycle sync.Mutex
+	runs      *runs.Store
+	runsError error
+	stopLoop  chan struct{}
+	loopDone  chan struct{}
 }
 
+// configState describes the last configuration that CLIProxyAPI sent.
+type configState struct {
+	generation uint64
+	appliedAt  time.Time
+	key        KeyInfo
+	// effective is nil while the configuration is broken: the plugin then uses
+	// no settings and blocks every request.
+	effective *Effective
+}
+
+// request is one request between its first hook and its completion. mapping is
+// nil when the request has no secret.
 type request struct {
 	mapping *redact.Mapping
 	stream  *redact.StreamRestorer
 	seen    time.Time
 }
 
+type cancel struct {
+	at          time.Time
+	withSecrets bool
+}
+
 // New returns a gateway that blocks every request until Configure succeeds.
 func New() *Gateway {
-	return &Gateway{
+	g := &Gateway{
 		setupError: errors.New("the plugin has no configuration yet"),
-		ttl:        defaultRequestTTL,
+		ttl:        defaultRequestTTLSeconds * time.Second,
 		requests:   map[string]*request{},
 		now:        time.Now,
 	}
+	g.metrics = stats.New(func() time.Time { return g.now() })
+	g.startedAt = g.now()
+	return g
 }
 
 // Configure applies the plugin configuration. A broken configuration does not
 // fail registration: CLIProxyAPI would then run without the plugin and send
 // secrets upstream. Instead the gateway blocks requests and says why.
 func (g *Gateway) Configure(raw []byte) error {
-	redactor, ttl, err := build(raw)
+	config, err := parseConfig(raw)
+	var ready setup
+	if err == nil {
+		ready, err = build(config)
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.config.generation++
+	g.config.appliedAt = g.now()
+	g.config.key = keyInfo(config.KeyFile)
 	if err != nil {
 		g.setupError = err
+		g.config.effective = nil
 		return err
 	}
+	debug.SetMemoryLimit(int64(ready.effective.MemoryLimitMiB) << 20)
 	// Mappings of requests in flight stay valid: they hold their own values.
-	g.redactor, g.ttl, g.setupError = redactor, ttl, nil
+	g.redactor, g.ttl, g.setupError = ready.redactor, ready.ttl, nil
+	g.config.effective = &ready.effective
 	return nil
-}
-
-func build(raw []byte) (*redact.Redactor, time.Duration, error) {
-	var config Config
-	if err := yaml.Unmarshal(raw, &config); err != nil {
-		return nil, 0, fmt.Errorf("configuration is not valid YAML: %w", err)
-	}
-	key, err := loadKey(config.KeyFile)
-	if err != nil {
-		return nil, 0, err
-	}
-	detector, err := redact.NewDetector(detect.Options{
-		MinLength:     config.MinLength,
-		Allow:         config.Allow,
-		DisabledRules: config.DisabledRules,
-		ExtraRules:    config.ExtraRules,
-	})
-	if err != nil {
-		return nil, 0, fmt.Errorf("detector configuration: %w", err)
-	}
-	redactor, err := redact.New(redact.Config{
-		Key:          key,
-		Detector:     detector,
-		MaxBodyBytes: config.MaxBodyBytes,
-		CacheEntries: config.ScanCacheEntries,
-	})
-	if err != nil {
-		return nil, 0, err
-	}
-	limit := 256
-	if config.MemoryLimitMiB > 0 {
-		limit = config.MemoryLimitMiB
-	}
-	debug.SetMemoryLimit(int64(limit) << 20)
-	ttl := defaultRequestTTL
-	if config.RequestTTLSeconds > 0 {
-		ttl = time.Duration(config.RequestTTLSeconds) * time.Second
-	}
-	return redactor, ttl, nil
-}
-
-func readKey(path string) ([]byte, error) {
-	if strings.TrimSpace(path) == "" {
-		return nil, errors.New("key_file is not set")
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		// The error names the path only, never file content.
-		return nil, fmt.Errorf("cannot read key_file %s: %w", path, errors.Unwrap(err))
-	}
-	text := strings.TrimSpace(string(raw))
-	if len(text) < 64 {
-		return nil, fmt.Errorf("key_file %s must hold 64 or more hex characters", path)
-	}
-	key, err := hex.DecodeString(text)
-	if err != nil {
-		return nil, fmt.Errorf("key_file %s is not hex", path)
-	}
-	return key, nil
 }
 
 func (g *Gateway) current() (*redact.Redactor, error) {
@@ -167,12 +134,13 @@ func (g *Gateway) current() (*redact.Redactor, error) {
 func (g *Gateway) InterceptRequest(req pluginapi.RequestInterceptRequest) (response pluginapi.RequestInterceptResponse) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			response = Block(req.SourceFormat, fmt.Errorf("%w: %v", redact.ErrInternal, recovered))
+			response = g.Block(req.SourceFormat, fmt.Errorf("%w: %v", redact.ErrInternal, recovered))
 		}
 	}()
+	g.track(req.RequestID)
 	redactor, setupError := g.current()
 	if setupError != nil {
-		return Block(req.SourceFormat, fmt.Errorf("%w: secretguard is not configured: %v", redact.ErrInternal, setupError))
+		return g.Block(req.SourceFormat, fmt.Errorf("%w: secretguard is not configured: %v", redact.ErrInternal, setupError))
 	}
 	body := bytes.TrimSpace(req.Body)
 	// Only JSON bodies carry prompts to a model API. Multipart uploads, such as
@@ -182,11 +150,13 @@ func (g *Gateway) InterceptRequest(req pluginapi.RequestInterceptRequest) (respo
 	}
 	result, err := redactor.RedactRequest(scope(req), req.Body)
 	if err != nil {
-		return Block(req.SourceFormat, err)
+		return g.Block(req.SourceFormat, err)
 	}
 	if err := g.remember(req.RequestID, result.Mapping); err != nil {
-		return Block(req.SourceFormat, err)
+		return g.Block(req.SourceFormat, err)
 	}
+	g.metrics.Scanned(result.Rules, result.OpaqueExposures)
+	g.metrics.Memory(memoryInUse())
 	defer releaseMemory(len(req.Body))
 	if len(result.Edits) == 0 {
 		return pluginapi.RequestInterceptResponse{}
@@ -210,9 +180,10 @@ func scope(req pluginapi.RequestInterceptRequest) string {
 	return ""
 }
 
-func (g *Gateway) remember(requestID string, mapping *redact.Mapping) error {
-	if requestID == "" || mapping.Len() == 0 {
-		return nil
+// track notes a request, so the status can count open requests.
+func (g *Gateway) track(requestID string) {
+	if requestID == "" {
+		return
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -220,39 +191,62 @@ func (g *Gateway) remember(requestID string, mapping *redact.Mapping) error {
 	g.sweep(now)
 	entry := g.requests[requestID]
 	if entry == nil {
-		entry = &request{mapping: mapping, stream: redact.NewStreamRestorer()}
+		entry = &request{}
 		g.requests[requestID] = entry
-	} else {
-		merged, err := entry.mapping.Merge(mapping)
-		if err != nil {
-			return err
-		}
-		entry.mapping = merged
 	}
 	entry.seen = now
+}
+
+func (g *Gateway) remember(requestID string, mapping *redact.Mapping) error {
+	if requestID == "" || mapping.Len() == 0 {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	entry := g.requests[requestID]
+	if entry == nil {
+		entry = &request{}
+		g.requests[requestID] = entry
+	}
+	entry.seen = g.now()
+	if entry.mapping == nil {
+		entry.mapping, entry.stream = mapping, redact.NewStreamRestorer()
+		return nil
+	}
+	merged, err := entry.mapping.Merge(mapping)
+	if err != nil {
+		return err
+	}
+	entry.mapping = merged
 	return nil
 }
 
-// sweep drops requests that got no completion, at most once a minute.
+// sweep drops requests that got no completion, at most once a minute. The
+// caller holds mu.
 func (g *Gateway) sweep(now time.Time) {
 	if now.Sub(g.lastSweep) < time.Minute {
 		return
 	}
 	g.lastSweep = now
+	expired := 0
 	for id, entry := range g.requests {
 		if now.Sub(entry.seen) > g.ttl {
 			delete(g.requests, id)
+			expired++
 		}
 	}
+	g.metrics.Expired(expired)
 }
 
+// lookup returns the request with a mapping, or nil.
 func (g *Gateway) lookup(requestID string) *request {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	entry := g.requests[requestID]
-	if entry != nil {
-		entry.seen = g.now()
+	if entry == nil || entry.mapping == nil {
+		return nil
 	}
+	entry.seen = g.now()
 	return entry
 }
 
@@ -275,6 +269,7 @@ func (g *Gateway) InterceptResponse(req pluginapi.ResponseInterceptRequest) (res
 	if err != nil || result.Restored == 0 {
 		return pluginapi.ResponseInterceptResponse{}
 	}
+	g.metrics.Restored(result.Restored, false)
 	return pluginapi.ResponseInterceptResponse{Body: result.Body}
 }
 
@@ -295,7 +290,10 @@ func (g *Gateway) InterceptStreamChunk(req pluginapi.StreamChunkInterceptRequest
 	g.mu.Lock()
 	mapping := entry.mapping
 	g.mu.Unlock()
+	// CLIProxyAPI sends the chunks of one stream one after the other.
+	before := entry.stream.Stats().Restored
 	out, changed := entry.stream.Chunk(mapping, req.Body)
+	g.metrics.Restored(entry.stream.Stats().Restored-before, true)
 	if !changed || len(out) == 0 {
 		return pluginapi.StreamChunkInterceptResponse{}
 	}
@@ -306,7 +304,20 @@ func (g *Gateway) InterceptStreamChunk(req pluginapi.StreamChunkInterceptRequest
 func (g *Gateway) Complete(completion pluginapi.RequestCompletion) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	entry := g.requests[completion.RequestID]
 	delete(g.requests, completion.RequestID)
+	if completion.Outcome != pluginapi.RequestCompletionCanceled {
+		return
+	}
+	g.metrics.Canceled()
+	now := g.now()
+	recent := g.cancels[:0]
+	for _, item := range g.cancels {
+		if now.Sub(item.at) <= cancelWindow {
+			recent = append(recent, item)
+		}
+	}
+	g.cancels = append(recent, cancel{at: now, withSecrets: entry != nil && entry.mapping != nil})
 }
 
 // Reset forgets all requests, for plugin shutdown.
@@ -316,11 +327,127 @@ func (g *Gateway) Reset() {
 	g.requests = map[string]*request{}
 }
 
-// Pending returns the number of requests whose mapping is kept.
+// Pending returns the number of open requests.
 func (g *Gateway) Pending() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return len(g.requests)
+}
+
+// inFlight counts open requests, and those with secrets.
+func (g *Gateway) inFlight() (open, withSecrets int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, entry := range g.requests {
+		open++
+		if entry.mapping != nil {
+			withSecrets++
+		}
+	}
+	return open, withSecrets
+}
+
+// Start begins the stop history and the memory samples. CLIProxyAPI also
+// loads the plugin in a probe process that never registers it, so this runs
+// on registration and not when the library loads.
+func (g *Gateway) Start() {
+	g.lifecycle.Lock()
+	defer g.lifecycle.Unlock()
+	if g.stopLoop != nil {
+		return
+	}
+	g.startedAt = g.now()
+	dir, err := dataDirectory()
+	if err == nil {
+		g.runs, err = runs.Open(filepath.Join(dir, "runs"), g.now)
+	}
+	if err != nil {
+		g.runsError = err
+	}
+	g.stopLoop, g.loopDone = make(chan struct{}), make(chan struct{})
+	go g.loop(g.stopLoop, g.loopDone)
+}
+
+func (g *Gateway) loop(stop <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
+	samples := time.NewTicker(sampleInterval)
+	defer samples.Stop()
+	lastCheckpoint := time.Time{}
+	for {
+		select {
+		case <-stop:
+			return
+		case at := <-samples.C:
+			g.metrics.Memory(memoryInUse())
+			if at.Sub(lastCheckpoint) >= checkpointInterval {
+				lastCheckpoint = at
+				g.checkpoint()
+			}
+		}
+	}
+}
+
+func (g *Gateway) checkpoint() {
+	g.lifecycle.Lock()
+	store := g.runs
+	g.lifecycle.Unlock()
+	if store == nil {
+		return
+	}
+	open, withSecrets := g.inFlight()
+	if err := store.Checkpoint(open, withSecrets); err != nil {
+		g.lifecycle.Lock()
+		g.runsError = err
+		g.lifecycle.Unlock()
+	}
+}
+
+// Stop ends the memory samples and records a clean stop with the requests
+// that it cuts: those still open, and those canceled just before.
+func (g *Gateway) Stop() {
+	g.lifecycle.Lock()
+	defer g.lifecycle.Unlock()
+	if g.stopLoop == nil {
+		return
+	}
+	close(g.stopLoop)
+	<-g.loopDone
+	g.stopLoop = nil
+	if g.runs == nil {
+		return
+	}
+	open, withSecrets := g.inFlight()
+	g.mu.Lock()
+	now := g.now()
+	for _, item := range g.cancels {
+		if now.Sub(item.at) <= cancelWindow {
+			open++
+			if item.withSecrets {
+				withSecrets++
+			}
+		}
+	}
+	g.mu.Unlock()
+	if err := g.runs.Close(open, withSecrets); err != nil {
+		fmt.Fprintf(os.Stderr, "secretguard: cannot record the stop: %v\n", err)
+	}
+	g.runs = nil
+}
+
+var memorySamples = []metrics.Sample{
+	{Name: "/memory/classes/total:bytes"},
+	{Name: "/memory/classes/heap/released:bytes"},
+}
+
+var memoryMutex sync.Mutex
+
+// memoryInUse returns the memory that the Go memory limit counts: all memory
+// of the plugin's runtime, less the heap that it gave back to the system.
+func memoryInUse() uint64 {
+	memoryMutex.Lock()
+	defer memoryMutex.Unlock()
+	metrics.Read(memorySamples)
+	return memorySamples[0].Value.Uint64() - memorySamples[1].Value.Uint64()
 }
 
 // largeRequest is the body size after which the plugin hands freed memory back
@@ -341,9 +468,10 @@ func releaseMemory(size int) {
 }
 
 // Block returns a response that ends the request with an error the client can
-// read, in the client's API format.
-func Block(format string, err error) pluginapi.RequestInterceptResponse {
+// read, in the client's API format, and counts it.
+func (g *Gateway) Block(format string, err error) pluginapi.RequestInterceptResponse {
 	failure := redact.NewFailure(format, err)
+	g.metrics.Blocked(failure.Code)
 	return pluginapi.RequestInterceptResponse{
 		Terminate:       true,
 		StatusCode:      failure.Status,

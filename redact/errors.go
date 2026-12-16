@@ -14,9 +14,11 @@ var (
 	ErrInternal      = errors.New("internal error")
 )
 
-// Failure is an error response for the client.
+// Failure is an error response for the client. Code is the stable code of the
+// error, such as secretguard_malformed_json.
 type Failure struct {
 	Status int
+	Code   string
 	Body   []byte
 }
 
@@ -59,7 +61,7 @@ func NewFailure(format string, err error) Failure {
 		body = map[string]any{"error": map[string]any{"message": message, "type": kind, "code": code, "param": nil}}
 	}
 	encoded, _ := json.Marshal(body)
-	return Failure{Status: status, Body: encoded}
+	return Failure{Status: status, Code: code, Body: encoded}
 }
 
 func googleStatus(status int) string {

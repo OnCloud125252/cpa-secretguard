@@ -9,11 +9,16 @@ import os
 import random
 import string
 import sys
+import time
 import urllib.error
 import urllib.request
 
 BASE = "http://127.0.0.1:18317"
 KEY = "e2e-client-key"
+MANAGEMENT_KEY = "e2e-management-key"
+PAGE = "/v0/resource/plugins/secretguard/dashboard"
+STATUS = "/v0/management/secretguard/status"
+PLUGIN_CONFIG = "/v8/management/config/plugins/configs/secretguard"
 RECEIVED = os.path.join(os.environ["E2E_DIR"], "received")
 ALNUM = string.ascii_letters + string.digits
 
@@ -43,6 +48,25 @@ def post(path, body, extra_headers=None):
             return response.status, response.read()
     except urllib.error.HTTPError as error:
         return error.code, error.read()
+
+
+def management(method, path, body=None, key=MANAGEMENT_KEY, headers=None):
+    data = None if body is None else (body if isinstance(body, bytes) else json.dumps(body).encode())
+    all_headers = {"Content-Type": "application/json"}
+    if key:
+        all_headers["Authorization"] = f"Bearer {key}"
+    all_headers.update(headers or {})
+    request = urllib.request.Request(BASE + path, data=data, headers=all_headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.status, response.headers, response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.headers, error.read()
+
+
+def status():
+    code, _, body = management("GET", STATUS)
+    return json.loads(body) if code == 200 else None
 
 
 def received():
@@ -138,6 +162,70 @@ def test_responses():
     check("responses: answer restored", all(secret.encode() in body for secret in SECRETS))
 
 
+def test_page():
+    code, headers, body = management("GET", PAGE, key=None)
+    check("page: served without a key", code == 200 and b"js/main.js" in body)
+    check("page: content security policy", "script-src 'self'" in (headers.get("Content-Security-Policy") or ""))
+    code, headers, _ = management("GET", PAGE.replace("/dashboard", "/js/main.js"), key=None)
+    check("page: module script type", code == 200 and (headers.get("Content-Type") or "").startswith("text/javascript"))
+    code, _, _ = management("GET", PAGE.replace("/dashboard", "/demo/mock.js"), key=None)
+    check("page: the demo is not in the plugin", code == 404)
+
+
+def test_status():
+    code, _, _ = management("GET", STATUS, key=None)
+    check("status: needs the management key", code == 401)
+    code, _, raw = management("GET", STATUS)
+    current = json.loads(raw) if code == 200 else {}
+    counters = current.get("counters", {})
+    check("status: answers with the key", code == 200 and current.get("config", {}).get("ok") is True)
+    check("status: counted the scanned requests", counters.get("requests_scanned", 0) >= 5 and counters.get("requests_with_secrets", 0) >= 5)
+    hits = sum(rule["hits"] for rule in current.get("rules", []))
+    check("status: rule hits add up to secrets replaced", hits == counters.get("secrets_replaced") and hits > 0)
+    check("status: counted restored placeholders", counters.get("restored_response", 0) > 0 and counters.get("restored_stream", 0) > 0)
+    check("status: holds no secret", no_secret(raw))
+    check("status: memory and limit", current.get("memory", {}).get("memory_bytes", 0) > 0 and current["memory"].get("memory_limit_bytes") == 256 << 20)
+
+    code, _, raw = management("POST", "/v0/management/secretguard/validate", {"allow": ["("], "disabled_rules": ["no-such-rule"]})
+    result = json.loads(raw) if code == 200 else {}
+    fields = sorted(error["field"] for error in result.get("errors", []))
+    check("validate: names the bad fields", result.get("ok") is False and "allow.0" in fields and "disabled_rules.0" in fields)
+
+    code, _, raw = management("POST", "/v0/management/secretguard/test", {"settings": {}, "value": "token " + GITHUB})
+    result = json.loads(raw) if code == 200 else {}
+    rules = [finding["rule"] for finding in result.get("findings", []) if finding.get("replaced")]
+    check("test: finds the secret with the saved rules", result.get("ok") is True and "github-pat" in rules)
+
+
+def test_save_applies():
+    code, headers, raw = management("GET", PLUGIN_CONFIG)
+    etag = headers.get("ETag")
+    check("save: config has a version", code == 200 and bool(etag))
+    before = status()["config"]["generation"]
+    value = json.loads(raw)
+    value["min_length"] = 9
+    code, _, _ = management("PUT", PLUGIN_CONFIG, value, headers={"If-Match": "\"stale\""})
+    check("save: a stale version is refused", code == 412)
+    code, _, _ = management("PUT", PLUGIN_CONFIG, value, headers={"If-Match": etag})
+    check("save: write with the version", code == 200)
+    applied = None
+    for _ in range(30):
+        current = status()["config"]
+        if current["generation"] > before:
+            applied = current
+            break
+        time.sleep(1)
+    check("save: the plugin applies it without a restart", applied is not None and applied["effective"]["min_length"] == 9)
+
+
+def test_stops(clean):
+    stops = (status() or {}).get("stops", {})
+    items = stops.get("items", [])
+    check("stops: history is available", stops.get("error") == "" and len(items) >= 1)
+    if items:
+        check("stops: newest stop is " + ("clean" if clean else "unclean"), items[0]["clean"] is clean)
+
+
 def test_blocked(expect_message):
     clear_received()
     status, body = post("/v1/messages", {"model": "mock-model", "max_tokens": 10,
@@ -173,8 +261,15 @@ if __name__ == "__main__":
         test_openai_stream()
         test_claude_stream()
         test_responses()
+        test_page()
+        test_status()
+        test_save_applies()
     elif mode == "broken-key":
         test_blocked("secretguard is not configured")
+        test_stops(clean=True)
     elif mode in ("own-key", "own-key-again"):
         test_own_key(again=mode == "own-key-again")
+        test_stops(clean=True)
+    elif mode == "after-kill":
+        test_stops(clean=False)
     sys.exit(1 if failures else 0)
