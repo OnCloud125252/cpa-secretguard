@@ -4,6 +4,7 @@
 Secrets are made at run time, so this file holds nothing a scanner would report.
 It never prints a secret: failures name the check only.
 """
+import collections
 import concurrent.futures
 import json
 import os
@@ -170,11 +171,12 @@ def test_concurrent():
 
     def one(index):
         status, body = post("/v1/chat/completions", openai_request(index % 2 == 0))
-        return status == 200 and all(secret.encode() in body for secret in SECRETS)
+        return status if status != 200 or all(secret.encode() in body for secret in SECRETS) else "not restored"
 
     with concurrent.futures.ThreadPoolExecutor(32) as pool:
-        results = list(pool.map(one, range(256)))
-    check("concurrent: 256 requests on 32 threads restored", all(results))
+        results = collections.Counter(pool.map(one, range(256)))
+    print(f"concurrent: results {dict(results)}")
+    check("concurrent: 256 requests on 32 threads restored", results == {200: 256})
     check("concurrent: upstream saw no secret", all(no_secret(raw) for raw in received()))
 
 

@@ -78,4 +78,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 os.makedirs(RECEIVED, exist_ok=True)
+# The default backlog of 5 makes Windows refuse connections when the test sends
+# many requests at once.
+ThreadingHTTPServer.request_queue_size = 128
 ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
