@@ -18,6 +18,7 @@ The newest release is at the top.
     The mark names the fields that held the secret, such as `thinking` or `reasoning_content`, and explains why the plugin cannot change them.
   - The list is in the plugin memory only. It is cleared when the setting is off, when the settings break, and when CLIProxyAPI restarts.
 - Click a trend chart to pin one minute, or drag across it to pin a range. The Rules table and the recent secrets show that time only, until you clear it.
+- Pinch, or Ctrl or ⌘ and scroll, to zoom the charts. Swipe or Shift and scroll to move. Double-click or **Reset zoom** to show the whole range.
 - A strip under the requests chart marks the minutes in which a request sent a secret unchanged in a signed field. A darker mark means more requests.
 - The memory chart splits the memory of the plugin by what it is for: plugin data, the scan cache, the work on requests, free heap, and the Go runtime.
   The Scan cache card shows the memory of the cache.

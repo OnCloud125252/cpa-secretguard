@@ -244,6 +244,7 @@ The **Overview** tab shows:
 - Requests per minute for the last hour, 6 hours, or 24 hours: scanned, with secrets, and blocked. A strip under the chart marks the minutes in which a request sent a secret unchanged: the more requests, the darker the mark.
 - In the Details card, the memory of the plugin for the same time, by what it is for: plugin data such as the compiled rules, the scan cache, the work on requests, free heap that the Go runtime keeps for the next requests, and the Go runtime. The scan cache is an estimate of about 176 bytes per entry. The plugin measures its own data when it applies its settings, with one garbage collection. The memory limit shows as a labeled line when the memory comes near it.
 - Click a chart to pin one minute, or drag across it to pin a range: the rules and the recent secrets then show that time only. Click the same point again, or the × on the time, to show all again.
+- Pinch, or hold Ctrl or ⌘ and scroll, to zoom a chart around the pointer. A zoom of 6 hours or less shows one point per minute, also in the 24-hour range. Swipe sideways, or hold Shift and scroll, to move along the time. Double-click a chart or click **Reset zoom** to show the whole range. A plain scroll still scrolls the page.
 - The [recent secrets](#recent-secrets), when you turn them on.
 - Each rule with the secrets that it replaced, with a switch to turn the rule off.
 - Details: the memory chart, open requests, restored placeholders, blocked requests by cause, the scan cache, and the placeholder key.

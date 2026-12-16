@@ -42,6 +42,9 @@
   --chart-exposed: #9333b0;
   --chart-memory: #0e3f66;
   --chart-cache: #0f7f73;
+  --chart-free: #5457c9;
+  --chart-runtime: #8a6d4b;
+  --chart-total: #16161a;
   --chart-limit: #6a6970;
 }
 
@@ -89,6 +92,9 @@
   --chart-exposed: #c98be0;
   --chart-memory: #5fa8de;
   --chart-cache: #3cc4b4;
+  --chart-free: #8b8ff0;
+  --chart-runtime: #c2a37e;
+  --chart-total: #e6e7ec;
   --chart-limit: #858794;
 }
 
@@ -1034,6 +1040,11 @@ code,
 
 .trend__plot {
   min-width: 0;
+}
+
+/* One finger scrolls the page. Two fingers reach the chart's pinch zoom. */
+.trend__plot .u-over {
+  touch-action: pan-y;
 }
 
 .trend-empty {

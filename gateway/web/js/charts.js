@@ -1,6 +1,7 @@
 import { rebucket } from './buckets.js';
 import { createPinSlot, element } from './dom.js';
 import { formatBytes, formatCompact, formatNumber, formatWindow } from './format.js';
+import { fitZoom, panZoom, wheelFactor, zoomAround, zoomStep } from './zoom.js';
 
 // Trend charts on uPlot. The page does not load the uPlot stylesheet: app.css
 // styles every part of the charts.
@@ -42,6 +43,9 @@ function chartColors() {
     exposed: read('--chart-exposed'),
     memory: read('--chart-memory'),
     cache: read('--chart-cache'),
+    free: read('--chart-free'),
+    runtime: read('--chart-runtime'),
+    total: read('--chart-total'),
     limit: read('--chart-limit'),
     pinned: read('--primary'),
   };
@@ -51,11 +55,13 @@ function chartColors() {
 function withAreaColors(colors) {
   return {
     ...colors,
-    memoryData: withAlpha(colors.limit, 0.55),
-    memoryCache: withAlpha(colors.cache, 0.6),
-    memoryRequests: withAlpha(colors.memory, 0.7),
-    memoryFree: withAlpha(colors.memory, 0.22),
-    memoryRuntime: withAlpha(colors.limit, 0.22),
+    // A hue per part, so stacked parts stay apart. The total line is in the
+    // text color, so it does not merge with the requests part below it.
+    memoryData: withAlpha(colors.limit, 0.5),
+    memoryCache: withAlpha(colors.cache, 0.65),
+    memoryRequests: withAlpha(colors.memory, 0.8),
+    memoryFree: withAlpha(colors.free, 0.35),
+    memoryRuntime: withAlpha(colors.runtime, 0.45),
   };
 }
 
@@ -110,6 +116,8 @@ function baseOptions(colors, width) {
       y: false,
       // A drag selects a time range. A drag shorter than dist is a click.
       drag: { x: true, y: false, setScale: false, dist: DRAG_DISTANCE },
+      // A double click resets the zoom of the page, not uPlot's own scale.
+      bind: { dblclick: () => null },
       // Both charts show the same minute.
       sync: { key: 'secretguard-trends' },
       points: { size: 8, width: 2, fill: colors.card },
@@ -120,7 +128,7 @@ function baseOptions(colors, width) {
 }
 
 class TrendChart {
-  constructor({ legend, build, describe, onPick, onSelect, height = CHART_HEIGHT, drawExtra = null }) {
+  constructor({ legend, build, describe, onPick, onSelect, onZoom, onPan, onResetZoom, height = CHART_HEIGHT, drawExtra = null }) {
     this.height = height;
     this.drawExtra = drawExtra;
     this.legendItems = legend.map((item) => ({ ...item, value: element('span', { class: 'trend__value' }, '-') }));
@@ -154,6 +162,10 @@ class TrendChart {
     this.describe = describe;
     this.onPick = onPick;
     this.onSelect = onSelect;
+    this.onZoom = onZoom;
+    this.onPan = onPan;
+    this.onResetZoom = onResetZoom;
+    this.zoomed = false;
     this.pinned = null;
     this.colors = null;
     this.plot = null;
@@ -199,7 +211,80 @@ class TrendChart {
       const time = this.data?.[0]?.[index];
       if (Number.isInteger(index) && time !== undefined) this.onPick(time);
     });
+    this.plot.over.addEventListener('dblclick', () => this.onResetZoom());
+    this.listenForZoom(this.plot.over);
     if (this.data) this.setData(this.data, this.xRange, this.extra);
+  }
+
+  // timeAt returns the time under a point of the window, on the time axis.
+  timeAt(clientX) {
+    const box = this.plot.over.getBoundingClientRect();
+    return this.plot.posToVal(Math.min(Math.max(clientX - box.left, 0), box.width), 'x');
+  }
+
+  secondsPerPixel() {
+    const { min, max } = this.plot.scales.x;
+    return (max - min) / Math.max(1, this.plot.over.clientWidth);
+  }
+
+  // listenForZoom zooms on a pinch, or on Ctrl or ⌘ and the scroll wheel, and
+  // moves a zoom on a sideways swipe or Shift and the wheel. A plain vertical
+  // scroll keeps scrolling the page.
+  listenForZoom(target) {
+    target.addEventListener(
+      'wheel',
+      (event) => {
+        // A trackpad pinch comes as a wheel event with ctrlKey.
+        if (event.ctrlKey || event.metaKey) {
+          event.preventDefault();
+          this.onZoom(this.timeAt(event.clientX), wheelFactor(event.deltaY, event.deltaMode));
+          return;
+        }
+        const sideways = event.shiftKey ? event.deltaY || event.deltaX : Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : 0;
+        if (!this.zoomed || sideways === 0) return;
+        event.preventDefault();
+        this.onPan(sideways * this.secondsPerPixel());
+      },
+      { passive: false },
+    );
+    // Safari sends a pinch on a trackpad as gesture events.
+    let gestureScale = 1;
+    target.addEventListener('gesturestart', (event) => {
+      event.preventDefault();
+      gestureScale = 1;
+    });
+    target.addEventListener('gesturechange', (event) => {
+      event.preventDefault();
+      this.onZoom(this.timeAt(event.clientX), gestureScale / event.scale);
+      gestureScale = event.scale;
+    });
+    // A pinch with 2 fingers on a touch screen. CSS lets one finger scroll the
+    // page.
+    const touches = new Map();
+    let lastDistance = 0;
+    const spread = () => {
+      const [first, second] = [...touches.values()];
+      return { distance: Math.abs(first.x - second.x), center: (first.x + second.x) / 2 };
+    };
+    target.addEventListener('pointerdown', (event) => {
+      if (event.pointerType !== 'touch') return;
+      touches.set(event.pointerId, { x: event.clientX });
+      if (touches.size === 2) lastDistance = spread().distance;
+    });
+    target.addEventListener('pointermove', (event) => {
+      if (!touches.has(event.pointerId)) return;
+      touches.set(event.pointerId, { x: event.clientX });
+      if (touches.size !== 2) return;
+      const { distance, center } = spread();
+      if (lastDistance > 0 && distance > 0) this.onZoom(this.timeAt(center), lastDistance / distance);
+      lastDistance = distance;
+    });
+    const release = (event) => {
+      touches.delete(event.pointerId);
+      lastDistance = 0;
+    };
+    target.addEventListener('pointerup', release);
+    target.addEventListener('pointercancel', release);
   }
 
   // selectRange turns a drag into a pinned range: the buckets from the first
@@ -247,12 +332,15 @@ class TrendChart {
     context.restore();
   }
 
-  // extra holds columns that only the legend shows, by name.
-  setData(data, xRange, extra = {}) {
+  // extra holds columns that only the legend shows, by name. xRange is the
+  // time that the chart shows: the full range, or the zoom.
+  setData(data, xRange, extra = {}, zoomed = false) {
+    this.zoomed = zoomed;
     this.data = data;
     this.xRange = xRange;
     this.extra = extra;
     this.plotHost.setAttribute('aria-label', this.describe(data, extra));
+    this.plotHost.classList.toggle('trend__plot--zoomed', zoomed);
     if (!this.plot) return;
     this.plot.setData(data, false);
     this.plot.setScale('x', { min: xRange[0], max: xRange[1] });
@@ -268,7 +356,10 @@ class TrendChart {
     const points = this.data?.[0]?.length ?? 0;
     // After a range change the cursor can point past the new data.
     const hovering = Number.isInteger(cursorIndex) && cursorIndex >= 0 && cursorIndex < points;
-    const index = hovering ? cursorIndex : points - 1;
+    // Without the pointer, the legend shows the last point on screen.
+    let last = points - 1;
+    while (this.zoomed && last > 0 && this.data[0][last] > this.xRange[1]) last -= 1;
+    const index = hovering ? cursorIndex : last;
     if (index < 0) {
       for (const item of this.legendItems) item.value.textContent = '-';
       this.time.textContent = '';
@@ -279,7 +370,10 @@ class TrendChart {
       item.value.textContent = item.format(column?.[index] ?? null);
     }
     const time = pointFormat.format(new Date(this.data[0][index] * 1000));
-    this.time.textContent = hovering ? time : `Latest: ${time}`;
+    let label = `Latest: ${time}`;
+    if (hovering) label = time;
+    else if (this.zoomed) label = `Zoomed, last point: ${time}`;
+    this.time.textContent = label;
   }
 }
 
@@ -329,6 +423,9 @@ function createRequestsChart(trends) {
   return new TrendChart({
     onPick: trends.pick,
     onSelect: trends.select,
+    onZoom: trends.zoom,
+    onPan: trends.pan,
+    onResetZoom: trends.resetZoom,
     // Taller by the strip, so its plot area is as tall as the memory chart's.
     height: CHART_HEIGHT + STRIP_SPACE,
     drawExtra: drawExposedStrip,
@@ -348,7 +445,7 @@ function createRequestsChart(trends) {
     describe([times, scanned, withSecrets, blocked], { exposed = [] } = {}) {
       if (!times.length) return 'Requests chart: no data yet.';
       const highest = peak(times, scanned);
-      return `Requests in ${trends.rangeDescription()}: ${formatNumber(sum(scanned))} scanned, ${formatNumber(sum(withSecrets))} with secrets, ${formatNumber(sum(exposed))} sent a secret unchanged, ${formatNumber(sum(blocked))} blocked. Most scanned: ${formatNumber(highest.value)} at ${highest.time}.`;
+      return `Requests ${trends.rangeDescription()}: ${formatNumber(sum(scanned))} scanned, ${formatNumber(sum(withSecrets))} with secrets, ${formatNumber(sum(exposed))} sent a secret unchanged, ${formatNumber(sum(blocked))} blocked. Most scanned: ${formatNumber(highest.value)} at ${highest.time}.`;
     },
     build(colors, width) {
       const options = baseOptions(colors, width);
@@ -442,11 +539,14 @@ function createMemoryChart(trends) {
   return new TrendChart({
     onPick: trends.pick,
     onSelect: trends.select,
+    onZoom: trends.zoom,
+    onPan: trends.pan,
+    onResetZoom: trends.resetZoom,
     drawExtra: drawLimitLabel,
     legend: [
       {
         label: 'Total',
-        color: 'memory',
+        color: 'total',
         swatch: 'line',
         extra: 'total',
         format: mib,
@@ -461,7 +561,7 @@ function createMemoryChart(trends) {
       const highest = peak(times, totals);
       const index = totals.indexOf(highest.value);
       const parts = MEMORY_PARTS.map((part) => `${part.label.toLowerCase()} ${mib(extra[part.key][index])}`).join(', ');
-      return `Go memory in ${trends.rangeDescription()}: highest ${mib(highest.value)} at ${highest.time} (${parts}), memory limit ${mib(data[MEMORY_TOTAL_SERIES + 1][0])}.`;
+      return `Go memory ${trends.rangeDescription()}: highest ${mib(highest.value)} at ${highest.time} (${parts}), memory limit ${mib(data[MEMORY_TOTAL_SERIES + 1][0])}.`;
     },
     build(colors, width) {
       const options = baseOptions(colors, width);
@@ -477,8 +577,11 @@ function createMemoryChart(trends) {
           // readable. The limit line shows when the total comes near it.
           y: {
             range: (plot) => {
+              // The highest total on screen, also in a zoom.
+              const { min, max } = plot.scales.x;
+              const times = plot.data[0] ?? [];
               const totals = plot.data[MEMORY_TOTAL_SERIES] ?? [];
-              const highest = totals.reduce((result, value) => Math.max(result, value ?? 0), 0);
+              const highest = totals.reduce((result, value, index) => (times[index] >= min && times[index] <= max ? Math.max(result, value ?? 0) : result), 0);
               const limit = plot.data[MEMORY_TOTAL_SERIES + 1]?.[0] ?? 0;
               const top = highest * 1.2 >= limit * 0.8 ? Math.max(highest, limit) * 1.08 : highest * 1.2;
               return [0, Math.max(16, top)];
@@ -494,8 +597,9 @@ function createMemoryChart(trends) {
         // sums.
         series: [
           {},
-          ...MEMORY_PARTS.slice(0, -1).map((part, index) => ({ ...edge, fill: index === 0 ? colors[part.color] : undefined })),
-          { stroke: colors.memory, width: 1.5, points: { show: false } },
+          // A thin line in the card color between two parts.
+          ...MEMORY_PARTS.slice(0, -1).map((part, index) => ({ ...edge, stroke: colors.card, width: 1, fill: index === 0 ? colors[part.color] : undefined })),
+          { stroke: colors.total, width: 1.5, points: { show: false } },
           { stroke: colors.limit, width: 1, dash: [4, 4], points: { show: false } },
         ],
         bands: MEMORY_PARTS.slice(1).map((part, index) => ({ series: [index + 2, index + 1], fill: colors[part.color] })),
@@ -515,10 +619,32 @@ export function createTrends({ onPick }) {
   let status = null;
   let created = false;
   let pinned = null;
+  let zoom = null;
+  // full is the time of the whole range, step the seconds per point now.
+  let full = null;
+  let step = range.step;
+  let frame = 0;
+  // A pinch sends many events per frame: draw once per frame.
+  const redraw = () => {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      update(status);
+    });
+  };
+  const setZoom = (next) => {
+    zoom = next;
+    redraw();
+  };
   const trends = {
-    rangeDescription: () => range.description,
-    pick: (time) => onPick(pinned?.from === time && pinned.to === time + range.step ? null : { from: time, to: time + range.step, step: range.step }),
-    select: (first, last) => onPick({ from: first, to: last + range.step, step: range.step }),
+    // rangeDescription names the shown time, as "in the last hour" or
+    // "from 2:07 PM to 2:25 PM".
+    rangeDescription: () => (zoom ? `from ${formatWindow({ from: zoom.min, to: zoom.max }).replace('–', ' to ')}` : `in ${range.description}`),
+    pick: (time) => onPick(pinned?.from === time && pinned.to === time + step ? null : { from: time, to: time + step, step }),
+    select: (first, last) => onPick({ from: first, to: last + step, step }),
+    zoom: (anchor, factor) => full && setZoom(zoomAround(zoom, full, anchor, factor)),
+    pan: (seconds) => full && setZoom(panZoom(zoom, full, seconds)),
+    resetZoom: () => zoom && setZoom(null),
   };
   const requests = createRequestsChart(trends);
   const memory = createMemoryChart(trends);
@@ -534,6 +660,7 @@ export function createTrends({ onPick }) {
         'aria-pressed': String(option === range),
         onclick: () => {
           range = option;
+          zoom = null;
           rangeButtons.forEach((button, index) => button.setAttribute('aria-pressed', String(RANGES[index] === option)));
           update(status);
         },
@@ -545,6 +672,7 @@ export function createTrends({ onPick }) {
   const pinSlot = createPinSlot(formatWindow, () => onPick(null));
   const pinText = element('span', { class: 'trends__pin-text' });
   const pinArea = element('div', { class: 'trends__pin' }, pinSlot.element, pinText);
+  const resetZoomButton = element('button', { class: 'button button--small', type: 'button', hidden: true, onclick: () => trends.resetZoom() }, 'Reset zoom');
   const cardElement = element(
     'section',
     { class: 'card' },
@@ -553,6 +681,7 @@ export function createTrends({ onPick }) {
       { class: 'card__header' },
       element('h2', { class: 'card__title' }, 'Trends'),
       pinArea,
+      resetZoomButton,
       element('div', { class: 'segmented', role: 'group', 'aria-label': 'Time range' }, rangeButtons),
     ),
     element('div', { class: 'card__body trends' }, empty, requests.element),
@@ -567,20 +696,31 @@ export function createTrends({ onPick }) {
     for (const chart of charts) chart.element.hidden = !hasData;
     if (!hasData) return;
     const nowSeconds = Math.floor(new Date(status.now).getTime() / 1000);
-    const columns = rebucket(history, range.seconds, range.step, nowSeconds);
     const startedSeconds = Math.floor(new Date(status.started_at).getTime() / 1000);
+    // The zoom stays on the same time while new data comes in. It ends when
+    // that time leaves the range.
+    const lastMinute = Math.floor(nowSeconds / 60) * 60 - 60;
+    full = [Math.max(nowSeconds - range.seconds, startedSeconds), Math.max(lastMinute, startedSeconds + 60)];
+    zoom = fitZoom(zoom, full);
+    step = zoomStep(zoom, range.step);
+    const columns = rebucket(history, range.seconds, step, nowSeconds);
     const lastTime = columns.time[columns.time.length - 1] ?? nowSeconds;
-    const xRange = [Math.max(nowSeconds - range.seconds, startedSeconds), lastTime];
-    const bucket = range.step === 60 ? 'minute' : `${range.step / 60} minutes`;
+    full[1] = lastTime;
+    zoom = fitZoom(zoom, full);
+    const xRange = zoom ? [zoom.min, zoom.max] : full;
+    resetZoomButton.hidden = !zoom;
+    renderPin();
+    const bucket = step === 60 ? 'minute' : `${step / 60} minutes`;
     const limitMiB = status.memory.memory_limit_bytes / MIB;
     requests.setTitle(`Requests per ${bucket}`);
     // The memory chart is in another card: its title names the time range.
-    memory.setTitle(`Go memory in ${range.description}, highest per ${bucket}`);
+    memory.setTitle(`Go memory ${trends.rangeDescription()}, highest per ${bucket}`);
     const dots = (values) => values.map((value) => (value > 0 ? value : null));
     requests.setData(
       [columns.time, columns.requests_scanned, columns.requests_with_secrets, dots(columns.requests_blocked)],
       xRange,
       { exposed: columns.requests_exposed },
+      Boolean(zoom),
     );
     const toMiB = (values) => values.map((value) => value / MIB);
     const parts = Object.fromEntries(MEMORY_PARTS.map((part) => [part.key, toMiB(columns[`memory_${part.key}_bytes`])]));
@@ -590,12 +730,15 @@ export function createTrends({ onPick }) {
       running = running.map((value, index) => value + parts[part.key][index]);
       sums.push(running);
     }
-    memory.setData([columns.time, ...sums, columns.time.map(() => limitMiB)], xRange, { ...parts, total: sums[sums.length - 1] });
+    memory.setData([columns.time, ...sums, columns.time.map(() => limitMiB)], xRange, { ...parts, total: sums[sums.length - 1] }, Boolean(zoom));
   }
 
   function renderPin() {
     pinSlot.set(pinned);
-    pinText.textContent = pinned ? 'The rules and recent secrets below show this time only.' : 'Click or drag on the chart to see the rules and recent secrets of that time.';
+    let hint = 'Click or drag to pin a time. Pinch or Ctrl + scroll to zoom.';
+    if (pinned) hint = 'The rules and recent secrets below show this time only.';
+    else if (zoom) hint = 'Swipe or Shift + scroll to move. Double-click to reset.';
+    pinText.textContent = hint;
   }
   renderPin();
 
