@@ -1,0 +1,110 @@
+package metrics
+
+import (
+	"reflect"
+	"testing"
+	"time"
+)
+
+type clock struct{ at time.Time }
+
+func (c *clock) now() time.Time { return c.at }
+
+func newRecorder(t *testing.T) (*Recorder, *clock) {
+	t.Helper()
+	// 10:00:30, half a minute into a minute.
+	c := &clock{at: time.Unix(1_800_000_000, 0).Truncate(time.Minute).Add(30 * time.Second)}
+	return New(c.now), c
+}
+
+func TestTotals(t *testing.T) {
+	recorder, _ := newRecorder(t)
+	recorder.Scanned(nil, 0)
+	recorder.Scanned(map[string]int{"github-pat": 2, "jwt": 1}, 1)
+	recorder.Blocked("secretguard_malformed_json")
+	recorder.Restored(3, false)
+	recorder.Restored(4, true)
+	recorder.Restored(0, true)
+	recorder.Canceled()
+	recorder.Expired(2)
+	totals := recorder.Snapshot().Totals
+	want := Totals{
+		RequestsScanned: 2, RequestsWithSecrets: 1, SecretsReplaced: 3, OpaqueExposures: 1,
+		RestoredResponse: 3, RestoredStream: 4, Canceled: 1, Expired: 2,
+	}
+	if totals.Blocked["secretguard_malformed_json"] != 1 {
+		t.Fatalf("blocked = %v", totals.Blocked)
+	}
+	totals.Blocked = nil
+	if !reflect.DeepEqual(totals, want) {
+		t.Fatalf("totals = %+v, want %+v", totals, want)
+	}
+}
+
+func TestRuleHitsAddUpToSecretsReplaced(t *testing.T) {
+	recorder, _ := newRecorder(t)
+	recorder.Scanned(map[string]int{"a": 2, "b": 1}, 0)
+	recorder.Scanned(map[string]int{"a": 1}, 0)
+	snapshot := recorder.Snapshot()
+	var sum uint64
+	for _, hits := range snapshot.RuleHits {
+		sum += hits
+	}
+	if sum != snapshot.Totals.SecretsReplaced || snapshot.RuleHits["a"] != 3 {
+		t.Fatalf("rule hits %v, secrets replaced %d", snapshot.RuleHits, snapshot.Totals.SecretsReplaced)
+	}
+}
+
+func TestHistoryHasCompleteMinutesOnly(t *testing.T) {
+	recorder, c := newRecorder(t)
+	start := c.at.Truncate(time.Minute)
+	recorder.Scanned(map[string]int{"a": 1}, 0)
+	recorder.Memory(100)
+	recorder.Memory(50)
+	if history := recorder.Snapshot().History; len(history.RequestsScanned) != 0 {
+		t.Fatalf("the current minute is not complete: %+v", history)
+	}
+
+	// Minute 1: nothing. Minute 2: one blocked request.
+	c.at = start.Add(2*time.Minute + 10*time.Second)
+	recorder.Blocked("secretguard_internal")
+	c.at = start.Add(3*time.Minute + 10*time.Second)
+	history := recorder.Snapshot().History
+	if history.Start != start.Unix() || history.IntervalSeconds != 60 {
+		t.Fatalf("start = %d", history.Start)
+	}
+	if got := history.RequestsScanned; len(got) != 3 || got[0] != 1 || got[1] != 0 || got[2] != 0 {
+		t.Fatalf("scanned = %v", got)
+	}
+	if got := history.RequestsBlocked; got[2] != 1 {
+		t.Fatalf("blocked = %v", got)
+	}
+	if got := history.MemoryBytesMax; got[0] != 100 {
+		t.Fatalf("memory = %v", got)
+	}
+	if got := history.RuleHits["a"]; len(got) != 1 || got[0] != [2]int64{0, 1} {
+		t.Fatalf("rule hits = %v", got)
+	}
+}
+
+func TestHistoryKeepsTheLastDay(t *testing.T) {
+	recorder, c := newRecorder(t)
+	start := c.at.Truncate(time.Minute)
+	recorder.Scanned(nil, 0)
+	// More than a day later, the first minute is out of the window and its slot
+	// is reused.
+	c.at = start.Add((HistoryMinutes + 5) * time.Minute)
+	recorder.Scanned(nil, 0)
+	c.at = c.at.Add(time.Minute)
+	history := recorder.Snapshot().History
+	if len(history.RequestsScanned) != HistoryMinutes {
+		t.Fatalf("history has %d minutes", len(history.RequestsScanned))
+	}
+	var total uint64
+	for _, count := range history.RequestsScanned {
+		total += count
+	}
+	if total != 1 || history.RequestsScanned[HistoryMinutes-1] != 1 {
+		t.Fatalf("only the recent request stays: total %d", total)
+	}
+}
