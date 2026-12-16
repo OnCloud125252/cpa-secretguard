@@ -4,6 +4,7 @@
 Secrets are made at run time, so this file holds nothing a scanner would report.
 It never prints a secret: failures name the check only.
 """
+import concurrent.futures
 import json
 import os
 import random
@@ -162,6 +163,21 @@ def test_responses():
     check("responses: answer restored", all(secret.encode() in body for secret in SECRETS))
 
 
+def test_concurrent():
+    # Many host threads call the plugin at once. On darwin/amd64 this checks the
+    # goroutine switch of cmd/secretguard/bridge_darwin_amd64.c on each thread.
+    clear_received()
+
+    def one(index):
+        status, body = post("/v1/chat/completions", openai_request(index % 2 == 0))
+        return status == 200 and all(secret.encode() in body for secret in SECRETS)
+
+    with concurrent.futures.ThreadPoolExecutor(32) as pool:
+        results = list(pool.map(one, range(256)))
+    check("concurrent: 256 requests on 32 threads restored", all(results))
+    check("concurrent: upstream saw no secret", all(no_secret(raw) for raw in received()))
+
+
 def test_page():
     code, headers, body = management("GET", PAGE, key=None)
     check("page: served without a key", code == 200 and b"js/main.js" in body)
@@ -262,6 +278,7 @@ if __name__ == "__main__":
         test_openai_stream()
         test_claude_stream()
         test_responses()
+        test_concurrent()
         test_page()
         test_status()
         test_save_applies()

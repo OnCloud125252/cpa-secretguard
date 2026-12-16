@@ -133,9 +133,9 @@ It runs one job per platform, each on a runner of that platform:
 | windows/arm64 | `windows-11-arm` | Go |
 
 Each job runs `go vet` and the unit tests, builds the plugin, packages the store zip, and runs the end-to-end test on that zip.
-On darwin/amd64, a failed end-to-end test does not fail the job.
-CLIProxyAPI v8.1.27 cannot load a Go plugin there, because every Go runtime on macOS amd64 keeps its current goroutine in the same thread-local slot.
-The test still runs, to show when a CLIProxyAPI release fixes it.
+On darwin/amd64, every Go runtime keeps its current goroutine at the same thread-local slot, `%gs:0x30`.
+CLIProxyAPI is a Go program too, so [`cmd/secretguard/bridge_darwin_amd64.c`](cmd/secretguard/bridge_darwin_amd64.c) switches that slot to the plugin runtime at each call and back after it.
+The end-to-end test sends 256 requests at once, so that many threads cross the switch.
 
 The push of a tag also starts the release job.
 It refuses a tag that `main` does not hold, or that does not match the version.
