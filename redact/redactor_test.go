@@ -376,3 +376,33 @@ func TestPlaceholderInThinkingIsSameValue(t *testing.T) {
 		t.Fatal("both forms must restore")
 	}
 }
+
+func TestSecretsNameEachValueAndItsExposure(t *testing.T) {
+	redactor := newTestRedactor(t)
+	exposed := fake.GitHubToken(30)
+	plain := fake.AWSKeyID(31)
+	body := mustJSON(t, map[string]any{
+		"messages": []any{
+			map[string]any{"role": "user", "content": "token " + exposed + " and key " + plain},
+			map[string]any{"role": "assistant", "content": []any{
+				map[string]any{"type": "thinking", "thinking": "the user token " + exposed, "signature": "sig"},
+			}},
+		},
+	})
+	result, err := redactTest(redactor, "caller", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Secrets) != 2 {
+		t.Fatalf("secrets = %d, want 2", len(result.Secrets))
+	}
+	for _, secret := range result.Secrets {
+		short, long := placeholderIDs(testKey, "caller", secret.Value)
+		if secret.Placeholder != short || secret.ID != long {
+			t.Fatalf("%s: placeholder %s id %s, want %s %s", secret.Rule, secret.Placeholder, secret.ID, short, long)
+		}
+		if secret.Exposed != (secret.Value == exposed) {
+			t.Fatalf("%s: exposed = %v", secret.Rule, secret.Exposed)
+		}
+	}
+}

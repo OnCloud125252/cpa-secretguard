@@ -55,6 +55,14 @@ describe('parseSettings', () => {
     assert.deepEqual(settings.extra_rules, [{ id: 'token', regex: 'tok_[a-z]+', secret_group: 1, keywords: ['tok_'], entropy: 3.5 }]);
   });
 
+  it('keeps show_recent_secrets only when it is on', () => {
+    assert.equal(formValues({ show_recent_secrets: true }).show_recent_secrets, true);
+    assert.equal(formValues({ show_recent_secrets: 'yes' }).show_recent_secrets, false);
+    assert.equal(parseSettings(formValues({ show_recent_secrets: true })).settings.show_recent_secrets, true);
+    assert.equal(parseSettings(formValues({ show_recent_secrets: false })).settings.show_recent_secrets, undefined);
+    assert.deepEqual(mergeSettings({ show_recent_secrets: true, enabled: true }, { show_recent_secrets: undefined }), { enabled: true });
+  });
+
   it('leaves out group 0 and entropy 0, which are the defaults', () => {
     const values = formValues({ extra_rules: [{ id: 'x', regex: 'y', secret_group: 0, entropy: 0 }] });
     assert.deepEqual(parseSettings(values).settings.extra_rules, [{ id: 'x', regex: 'y' }]);

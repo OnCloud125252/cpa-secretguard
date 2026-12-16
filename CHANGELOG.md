@@ -10,6 +10,12 @@ The newest release is at the top.
 - Each release has a plugin store zip for Linux, macOS, and Windows, each on amd64 and arm64, and `checksums.txt` covers all 6.
   Each zip holds only `secretguard.so`, `secretguard.dylib`, or `secretguard.dll`.
   The end-to-end test runs on each of the 6 platforms, in the CLIProxyAPI release for that platform.
+- The `show_recent_secrets` setting, off by default.
+  When it is on, the status page lists the secrets of the last hour with their first and last characters, the rule, the placeholder, and the number of requests.
+  - Search by placeholder to find the value behind `[[SECRET_<ID>]]`.
+  - Turn off the rule of a false detection from its row.
+  - Secrets that went to the model API unchanged in a signed field are marked, with an alert to rotate them, and stay in the list until you forget them.
+  - The list is in the plugin memory only. It is cleared when the setting is off, when the settings break, and when CLIProxyAPI restarts.
 
 ### Changed
 

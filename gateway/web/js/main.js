@@ -27,9 +27,16 @@ const state = {
 };
 
 const overview = createOverview({
+  client,
   onOpenSettings: () => selectTab('settings', { focus: true }),
   onToggleRule: (id, disabled) => {
     if (!settings.setRuleDisabled(id, disabled)) selectTab('settings', { focus: true });
+  },
+  // From the list of recent secrets: the person checks and saves the change
+  // on the Settings tab.
+  onTurnOffRule: (id) => {
+    settings.setRuleDisabled(id, true);
+    selectTab('settings', { focus: true });
   },
 });
 const settings = createSettings({

@@ -1,0 +1,166 @@
+package recent
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+type clock struct{ at time.Time }
+
+func (c *clock) now() time.Time { return c.at }
+
+func newStore(t *testing.T) (*Store, *clock) {
+	t.Helper()
+	c := &clock{at: time.Unix(1_800_000_000, 0)}
+	store := New(c.now)
+	store.SetEnabled(true)
+	return store, c
+}
+
+func finding(id, value string, exposed bool) Finding {
+	return Finding{ID: "[[SECRET_" + id + "]]", Placeholder: "[[SECRET_" + id[:8] + "]]", Rule: "rule", Value: value, Exposed: exposed}
+}
+
+func TestMask(t *testing.T) {
+	cases := []struct {
+		value, rule, head, tail string
+		length                  int
+	}{
+		{"abcdefg", "rule", "", "", 7},
+		{"abcdefgh", "rule", "a", "h", 8},
+		{"abcdefghijklmnop", "rule", "ab", "op", 16},
+		{strings.Repeat("x", 30) + "abcdefghij", "rule", "xxxx", "ghij", 40},
+		{"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----", "private-key", "", "", 58},
+		{"äöüäöüäöü", "rule", "ä", "ü", 9},
+	}
+	for _, test := range cases {
+		head, tail, length := Mask(test.value, test.rule)
+		if head != test.head || tail != test.tail || length != test.length {
+			t.Errorf("Mask(%q) = %q %q %d, want %q %q %d", test.value, head, tail, length, test.head, test.tail, test.length)
+		}
+		shown := len([]rune(head)) + len([]rune(tail))
+		if shown*4 > length {
+			t.Errorf("Mask(%q) shows %d of %d characters", test.value, shown, length)
+		}
+	}
+}
+
+func TestOffKeepsNothing(t *testing.T) {
+	store, _ := newStore(t)
+	store.SetEnabled(false)
+	store.Record([]Finding{finding("AAAAAAAAAAAAAAAAAAAAAAAA", "secretvalue1234", false)})
+	if items := store.Items(); len(items) != 0 {
+		t.Fatalf("items = %d, want 0", len(items))
+	}
+	if summary := store.Summary(); summary.Enabled || summary.Count != 0 {
+		t.Fatalf("summary = %+v", summary)
+	}
+}
+
+func TestTurningOffForgetsEverything(t *testing.T) {
+	store, _ := newStore(t)
+	store.Record([]Finding{finding("AAAAAAAAAAAAAAAAAAAAAAAA", "secretvalue1234", true)})
+	store.SetEnabled(false)
+	store.SetEnabled(true)
+	if items := store.Items(); len(items) != 0 {
+		t.Fatalf("items = %d, want 0", len(items))
+	}
+}
+
+func TestRecordMergesRepeatsAndKeepsNoValue(t *testing.T) {
+	store, c := newStore(t)
+	value := "ghp_" + strings.Repeat("Z", 32) + "tail"
+	store.Record([]Finding{finding("AAAAAAAAAAAAAAAAAAAAAAAA", value, false)})
+	first := c.at
+	c.at = c.at.Add(time.Minute)
+	store.Record([]Finding{finding("AAAAAAAAAAAAAAAAAAAAAAAA", value, true)})
+	items := store.Items()
+	if len(items) != 1 {
+		t.Fatalf("items = %d, want 1", len(items))
+	}
+	item := items[0]
+	if item.Requests != 2 || !item.FirstSeen.Equal(first) || !item.LastSeen.Equal(c.at) {
+		t.Fatalf("item = %+v", item)
+	}
+	if !item.Exposed || item.ExposedAt == nil || !item.ExposedAt.Equal(c.at) {
+		t.Fatalf("exposure = %v %v", item.Exposed, item.ExposedAt)
+	}
+	if item.Head != "ghp_" || item.Tail != "tail" || item.Length != 40 {
+		t.Fatalf("mask = %q %q %d", item.Head, item.Tail, item.Length)
+	}
+	if strings.Contains(item.Head+item.Tail, strings.Repeat("Z", 5)) {
+		t.Fatal("the item holds the middle of the value")
+	}
+}
+
+func TestIdleItemsExpireExceptExposed(t *testing.T) {
+	store, c := newStore(t)
+	store.Record([]Finding{
+		finding("AAAAAAAAAAAAAAAAAAAAAAAA", "secretvalue1234", false),
+		finding("BBBBBBBBBBBBBBBBBBBBBBBB", "secretvalue5678", true),
+	})
+	c.at = c.at.Add(IdleTime + time.Second)
+	items := store.Items()
+	if len(items) != 1 || items[0].ID != "[[SECRET_BBBBBBBBBBBBBBBBBBBBBBBB]]" {
+		t.Fatalf("items = %+v", items)
+	}
+	if summary := store.Summary(); summary.Count != 1 || summary.Exposed != 1 {
+		t.Fatalf("summary = %+v", summary)
+	}
+}
+
+func TestItemsListExposedFirstThenRecent(t *testing.T) {
+	store, c := newStore(t)
+	store.Record([]Finding{finding("AAAAAAAAAAAAAAAAAAAAAAAA", "secretvalue0001", false)})
+	c.at = c.at.Add(time.Second)
+	store.Record([]Finding{finding("BBBBBBBBBBBBBBBBBBBBBBBB", "secretvalue0002", true)})
+	c.at = c.at.Add(time.Second)
+	store.Record([]Finding{finding("CCCCCCCCCCCCCCCCCCCCCCCC", "secretvalue0003", false)})
+	items := store.Items()
+	order := []string{items[0].ID[9:10], items[1].ID[9:10], items[2].ID[9:10]}
+	if strings.Join(order, "") != "BCA" {
+		t.Fatalf("order = %v", order)
+	}
+}
+
+func TestCapacityEvictsTheOldestUnexposedItem(t *testing.T) {
+	store, c := newStore(t)
+	store.Record([]Finding{finding("EXPOSEDXXXXXXXXXXXXXXXXX", "secretvalue0000", true)})
+	for index := range Capacity {
+		c.at = c.at.Add(time.Second)
+		id := strings.Repeat(string(rune('A'+index%26)), 8) + strings.Repeat("Q", 12) + string(rune('A'+index/26)) + "XYZ"
+		store.Record([]Finding{finding(id, "secretvalue0001", false)})
+	}
+	items := store.Items()
+	if len(items) != Capacity {
+		t.Fatalf("items = %d, want %d", len(items), Capacity)
+	}
+	if !items[0].Exposed {
+		t.Fatal("the exposed item was evicted")
+	}
+	oldest := "[[SECRET_" + strings.Repeat("A", 8) + strings.Repeat("Q", 12) + "AXYZ]]"
+	for _, item := range items {
+		if item.ID == oldest {
+			t.Fatal("the oldest unexposed item is still in the list")
+		}
+	}
+}
+
+func TestForget(t *testing.T) {
+	store, _ := newStore(t)
+	store.Record([]Finding{
+		finding("AAAAAAAAAAAAAAAAAAAAAAAA", "secretvalue1234", true),
+		finding("BBBBBBBBBBBBBBBBBBBBBBBB", "secretvalue5678", false),
+	})
+	if !store.Forget("[[SECRET_AAAAAAAAAAAAAAAAAAAAAAAA]]") || store.Forget("[[SECRET_AAAAAAAAAAAAAAAAAAAAAAAA]]") {
+		t.Fatal("Forget did not remove the item exactly once")
+	}
+	if summary := store.Summary(); summary.Count != 1 || summary.Exposed != 0 {
+		t.Fatalf("summary = %+v", summary)
+	}
+	store.ForgetAll()
+	if summary := store.Summary(); !summary.Enabled || summary.Count != 0 {
+		t.Fatalf("summary = %+v", summary)
+	}
+}

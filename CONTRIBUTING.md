@@ -86,6 +86,7 @@ go run ./cmd/replay -sessions ~/.pi/agent/sessions -every 10
 | [`gateway/web`](gateway/web) | The status page, its unit tests, and its demo. |
 | [`metrics`](metrics) | The counts and the minute history for the status page. |
 | [`runs`](runs) | The stop history, which lasts across restarts. |
+| [`recent`](recent) | The list of recent secrets for the status page, with the first and last characters of each value. |
 | [`redact`](redact) | JSON scanning, placeholders, request edits, restore, and error responses. |
 | [`detect`](detect) | The gitleaks rules, the built-in rules, and the private key detector. |
 | [`test/e2e`](test/e2e) | The end-to-end test. |

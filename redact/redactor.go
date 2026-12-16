@@ -122,6 +122,22 @@ type RequestResult struct {
 	// so they go upstream unchanged. Usually they come from history sent before
 	// this gateway was in place.
 	OpaqueExposures int
+	// Secrets lists each distinct secret of the request. It holds the values:
+	// drop it with the request.
+	Secrets []Secret
+}
+
+// Secret is one distinct secret of a request.
+type Secret struct {
+	Value string
+	Rule  string
+	// Placeholder is the placeholder that went upstream. ID is the long
+	// placeholder, which names the value of this caller in every request.
+	Placeholder string
+	ID          string
+	// Exposed tells that an opaque value of the request held this secret, so it
+	// went upstream unchanged.
+	Exposed bool
 }
 
 // RedactRequest replaces every secret in body. A secret found in one field is
@@ -153,9 +169,13 @@ func (r *Redactor) RedactRequest(scope string, body []byte) (result RequestResul
 			}
 		}
 	}
-	placeholders, mapping, err := r.assign(scope, rules)
+	assigned, mapping, err := r.assign(scope, rules)
 	if err != nil {
 		return RequestResult{}, err
+	}
+	placeholders := make(map[string]string, len(assigned))
+	for value, ids := range assigned {
+		placeholders[value] = ids.placeholder
 	}
 	ruleCounts := map[string]int{}
 	for _, rule := range rules {
@@ -170,15 +190,30 @@ func (r *Redactor) RedactRequest(scope string, body []byte) (result RequestResul
 		return RequestResult{}, fmt.Errorf("%w: %v", ErrInternal, err)
 	}
 	exposures := 0
+	exposed := map[string]bool{}
 	for _, item := range document.leaves {
 		if !item.opaque || item.binary || item.end-item.start < r.config.Detector.MinLength() {
 			continue
 		}
-		if len(matcher.spans(document.text(item))) > 0 {
+		spans := matcher.spans(document.text(item))
+		if len(spans) > 0 {
 			exposures++
 		}
+		for _, found := range spans {
+			exposed[matcher.values[found.index]] = true
+		}
 	}
-	return RequestResult{Edits: edits, Mapping: mapping, Replaced: replaced, Rules: ruleCounts, OpaqueExposures: exposures}, nil
+	secrets := make([]Secret, 0, len(rules))
+	for value, rule := range rules {
+		ids := assigned[value]
+		secrets = append(secrets, Secret{Value: value, Rule: rule, Placeholder: ids.placeholder, ID: ids.long, Exposed: exposed[value]})
+	}
+	return RequestResult{Edits: edits, Mapping: mapping, Replaced: replaced, Rules: ruleCounts, OpaqueExposures: exposures, Secrets: secrets}, nil
+}
+
+// assignment is the placeholder of one value in a request, and its long form.
+type assignment struct {
+	placeholder, long string
 }
 
 // assign gives each value its placeholder. A value gets the short placeholder
@@ -188,7 +223,7 @@ func (r *Redactor) RedactRequest(scope string, body []byte) (result RequestResul
 // treated as the same value: a different value would match with a chance of
 // about 1 in 2^40, while the same value is common, because thinking text keeps
 // the placeholders of earlier answers.
-func (r *Redactor) assign(scope string, rules map[string]string) (map[string]string, *Mapping, error) {
+func (r *Redactor) assign(scope string, rules map[string]string) (map[string]assignment, *Mapping, error) {
 	type ids struct{ short, long string }
 	byValue := make(map[string]ids, len(rules))
 	shortCount := map[string]int{}
@@ -197,7 +232,7 @@ func (r *Redactor) assign(scope string, rules map[string]string) (map[string]str
 		byValue[value] = ids{short, long}
 		shortCount[short]++
 	}
-	placeholders := make(map[string]string, len(rules))
+	assigned := make(map[string]assignment, len(rules))
 	mapping := &Mapping{tokens: make(map[string]string, 2*len(rules))}
 	for value, id := range byValue {
 		if existing, ok := mapping.tokens[id.long]; ok && existing != value {
@@ -205,13 +240,14 @@ func (r *Redactor) assign(scope string, rules map[string]string) (map[string]str
 		}
 		// The long form always restores, also when an earlier request used it.
 		mapping.tokens[id.long] = value
-		placeholders[value] = id.long
+		placeholder := id.long
 		if shortCount[id.short] == 1 {
-			placeholders[value] = id.short
+			placeholder = id.short
 			mapping.tokens[id.short] = value
 		}
+		assigned[value] = assignment{placeholder: placeholder, long: id.long}
 	}
-	return placeholders, mapping, nil
+	return assigned, mapping, nil
 }
 
 // Apply returns the redacted request.

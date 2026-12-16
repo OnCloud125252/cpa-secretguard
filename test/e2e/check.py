@@ -18,6 +18,7 @@ KEY = "e2e-client-key"
 MANAGEMENT_KEY = "e2e-management-key"
 PAGE = "/v0/resource/plugins/secretguard/dashboard"
 STATUS = "/v0/management/secretguard/status"
+RECENT = "/v0/management/secretguard/recent"
 PLUGIN_CONFIG = "/v8/management/config/plugins/configs/secretguard"
 RECEIVED = os.path.join(os.environ["E2E_DIR"], "received")
 ALNUM = string.ascii_letters + string.digits
@@ -197,25 +198,80 @@ def test_status():
     check("test: finds the secret with the saved rules", result.get("ok") is True and "github-pat" in rules)
 
 
+def save_setting(name, value):
+    """Saves one plugin setting through the Management API and waits until the
+    plugin applies it. It returns the applied config status, or None."""
+    code, headers, raw = management("GET", PLUGIN_CONFIG)
+    if code != 200:
+        return None
+    before = status()["config"]["generation"]
+    config = json.loads(raw)
+    if value is None:
+        config.pop(name, None)
+    else:
+        config[name] = value
+    code, _, _ = management("PUT", PLUGIN_CONFIG, config, headers={"If-Match": headers.get("ETag")})
+    if code != 200:
+        return None
+    for _ in range(30):
+        current = status()["config"]
+        if current["generation"] > before:
+            return current
+        time.sleep(1)
+    return None
+
+
 def test_save_applies():
     code, headers, raw = management("GET", PLUGIN_CONFIG)
     etag = headers.get("ETag")
     check("save: config has a version", code == 200 and bool(etag))
-    before = status()["config"]["generation"]
     value = json.loads(raw)
     value["min_length"] = 9
     code, _, _ = management("PUT", PLUGIN_CONFIG, value, headers={"If-Match": "\"stale\""})
     check("save: a stale version is refused", code == 412)
-    code, _, _ = management("PUT", PLUGIN_CONFIG, value, headers={"If-Match": etag})
-    check("save: write with the version", code == 200)
-    applied = None
-    for _ in range(30):
-        current = status()["config"]
-        if current["generation"] > before:
-            applied = current
-            break
-        time.sleep(1)
+    applied = save_setting("min_length", 9)
     check("save: the plugin applies it without a restart", applied is not None and applied["effective"]["min_length"] == 9)
+
+
+def recent():
+    code, _, raw = management("GET", RECENT)
+    return (json.loads(raw) if code == 200 else None), raw
+
+
+def test_recent_secrets():
+    code, _, _ = management("GET", RECENT, key=None)
+    check("recent: needs the management key", code == 401)
+    listed, _ = recent()
+    check("recent: off by default, with no list", listed is not None and listed["enabled"] is False and listed["items"] == [])
+
+    applied = save_setting("show_recent_secrets", True)
+    check("recent: the setting applies", applied is not None and applied["effective"]["show_recent_secrets"] is True)
+    post("/v1/chat/completions", openai_request(False))
+    # The thinking block is signed, so the plugin sends it unchanged.
+    post("/v1/messages", {"model": "mock-model", "max_tokens": 10, "messages": [
+        {"role": "user", "content": PROMPT},
+        {"role": "assistant", "content": [{"type": "thinking", "thinking": "the token is " + GITHUB, "signature": "sig"},
+                                          {"type": "text", "text": "ok"}]},
+        {"role": "user", "content": "go on"},
+    ]})
+    listed, raw = recent()
+    items = {item["rule"]: item for item in (listed or {}).get("items", [])}
+    github, aws = items.get("github-pat", {}), items.get("aws-access-token", {})
+    check("recent: lists each secret once", listed is not None and listed["enabled"] is True and len(listed["items"]) == 2)
+    check("recent: holds no whole secret", no_secret(raw))
+    check("recent: shows the ends only", github.get("head") == GITHUB[:4] and github.get("tail") == GITHUB[-4:] and github.get("length") == 40)
+    check("recent: counts the requests", github.get("requests") == 2)
+    check("recent: marks the secret in a signed field", github.get("exposed") is True and aws.get("exposed") is False)
+    summary = (status() or {}).get("recent_secrets", {})
+    check("recent: the status counts the list", summary == {"enabled": True, "count": 2, "exposed": 1})
+
+    code, _, raw = management("POST", RECENT + "/forget", {"id": aws.get("id", "")})
+    after = json.loads(raw) if code == 200 else {}
+    check("recent: forget removes one secret", [item["rule"] for item in after.get("items", [])] == ["github-pat"])
+
+    save_setting("show_recent_secrets", None)
+    listed, _ = recent()
+    check("recent: turning it off clears the list", listed is not None and listed["enabled"] is False and listed["items"] == [])
 
 
 def test_stops(clean):
@@ -265,6 +321,7 @@ if __name__ == "__main__":
         test_page()
         test_status()
         test_save_applies()
+        test_recent_secrets()
     elif mode == "broken-key":
         test_blocked("secretguard is not configured")
         test_stops(clean=True)

@@ -43,7 +43,7 @@ export const LIST_SETTINGS = ['allow', 'disabled_rules'];
 
 // The keys that this page owns. Other keys of the plugin object, such as
 // enabled and priority, belong to CLIProxyAPI and stay as they are.
-export const OWN_KEYS = ['key_file', ...NUMBER_SETTINGS.map((setting) => setting.name), ...LIST_SETTINGS, 'extra_rules'];
+export const OWN_KEYS = ['key_file', ...NUMBER_SETTINGS.map((setting) => setting.name), ...LIST_SETTINGS, 'extra_rules', 'show_recent_secrets'];
 
 const WHOLE_NUMBER = /^(?:\d+|\d{1,3}(?:,\d{3})+)$/;
 const DECIMAL = /^\d+(?:\.\d+)?$/;
@@ -95,6 +95,7 @@ export function formValues(config) {
     key_file: text(config.key_file),
     numbers,
     lists: { allow: list(config.allow), disabled_rules: list(config.disabled_rules) },
+    show_recent_secrets: config.show_recent_secrets === true,
     rules: (Array.isArray(config.extra_rules) ? config.extra_rules : []).map((rule) => ({
       id: text(rule.id),
       regex: text(rule.regex),
@@ -148,6 +149,8 @@ export function parseSettings(values) {
     seen.add(rule.id);
   });
   settings.extra_rules = rules.length ? rules : undefined;
+  // Off is the default, so off removes the key.
+  settings.show_recent_secrets = values.show_recent_secrets ? true : undefined;
 
   return { settings, errors };
 }

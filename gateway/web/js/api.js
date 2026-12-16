@@ -6,6 +6,8 @@ export const PATHS = {
   status: '/v0/management/secretguard/status',
   validate: '/v0/management/secretguard/validate',
   test: '/v0/management/secretguard/test',
+  recent: '/v0/management/secretguard/recent',
+  forget: '/v0/management/secretguard/recent/forget',
   pluginConfig: '/v8/management/config/plugins/configs/secretguard',
   pluginsConfig: '/v8/management/config/plugins',
   shutdownTimeout: '/v8/management/config/server/shutdown-timeout',
@@ -63,6 +65,18 @@ export function createClient(keys) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ settings, value }),
+      });
+    },
+    // recent returns { enabled, capacity, idle_seconds, items }. The items hold
+    // the first and last characters of secrets: load them only when a person
+    // asks to see them.
+    recent: () => json(PATHS.recent),
+    // forgetRecent takes { id } or { all: true } and returns the new list.
+    async forgetRecent(target) {
+      return json(PATHS.forget, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(target),
       });
     },
     async shutdownTimeout() {

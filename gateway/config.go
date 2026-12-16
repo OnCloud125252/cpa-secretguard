@@ -35,6 +35,9 @@ type Config struct {
 	// RequestTTLSeconds drops the mapping of a request that has seen no hook for
 	// this long and got no completion.
 	RequestTTLSeconds int `yaml:"request_ttl_seconds"`
+	// ShowRecentSecrets keeps a list of the recent secrets, with only their
+	// first and last characters, in memory for the status page.
+	ShowRecentSecrets bool `yaml:"show_recent_secrets"`
 }
 
 // Defaults for the settings without a default in another package.
@@ -52,6 +55,7 @@ type Effective struct {
 	ScanCacheEntries  int           `json:"scan_cache_entries"`
 	MemoryLimitMiB    int           `json:"memory_limit_mib"`
 	RequestTTLSeconds int           `json:"request_ttl_seconds"`
+	ShowRecentSecrets bool          `json:"show_recent_secrets"`
 	Allow             []string      `json:"allow"`
 	DisabledRules     []string      `json:"disabled_rules"`
 	ExtraRules        []detect.Rule `json:"extra_rules"`
@@ -81,6 +85,7 @@ func effective(config Config) Effective {
 		ScanCacheEntries:  positive(config.ScanCacheEntries, redact.DefaultCacheEntries),
 		MemoryLimitMiB:    positive(config.MemoryLimitMiB, defaultMemoryLimitMiB),
 		RequestTTLSeconds: positive(config.RequestTTLSeconds, defaultRequestTTLSeconds),
+		ShowRecentSecrets: config.ShowRecentSecrets,
 		Allow:             nonNil(config.Allow),
 		DisabledRules:     nonNil(config.DisabledRules),
 		ExtraRules:        rules,

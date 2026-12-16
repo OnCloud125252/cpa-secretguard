@@ -19,6 +19,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 
+	"secretguard/recent"
 	"secretguard/redact"
 	"secretguard/runs"
 
@@ -53,6 +54,9 @@ type Gateway struct {
 
 	metrics   *stats.Recorder
 	startedAt time.Time
+	// recent is the list of recent secrets, off unless the settings turn it
+	// on.
+	recent *recent.Store
 
 	lifecycle sync.Mutex
 	runs      *runs.Store
@@ -93,6 +97,7 @@ func New() *Gateway {
 		now:        time.Now,
 	}
 	g.metrics = stats.New(func() time.Time { return g.now() })
+	g.recent = recent.New(func() time.Time { return g.now() })
 	g.startedAt = g.now()
 	return g
 }
@@ -114,8 +119,11 @@ func (g *Gateway) Configure(raw []byte) error {
 	if err != nil {
 		g.setupError = err
 		g.config.effective = nil
+		// Settings that the plugin cannot read do not say that the list may stay.
+		g.recent.SetEnabled(false)
 		return err
 	}
+	g.recent.SetEnabled(ready.effective.ShowRecentSecrets)
 	debug.SetMemoryLimit(int64(ready.effective.MemoryLimitMiB) << 20)
 	// Mappings of requests in flight stay valid: they hold their own values.
 	g.redactor, g.ttl, g.setupError = ready.redactor, ready.ttl, nil
@@ -156,6 +164,7 @@ func (g *Gateway) InterceptRequest(req pluginapi.RequestInterceptRequest) (respo
 		return g.Block(req.SourceFormat, err)
 	}
 	g.metrics.Scanned(result.Rules, result.OpaqueExposures)
+	g.recordRecent(result.Secrets)
 	g.metrics.Memory(memoryInUse())
 	defer releaseMemory(len(req.Body))
 	if len(result.Edits) == 0 {
@@ -167,6 +176,17 @@ func (g *Gateway) InterceptRequest(req pluginapi.RequestInterceptRequest) (respo
 	}
 	// Edits, not the whole body: the host would copy a full body several times.
 	return pluginapi.RequestInterceptResponse{BodyEdits: edits}
+}
+
+func (g *Gateway) recordRecent(secrets []redact.Secret) {
+	if len(secrets) == 0 || !g.recent.Enabled() {
+		return
+	}
+	findings := make([]recent.Finding, len(secrets))
+	for index, secret := range secrets {
+		findings[index] = recent.Finding{ID: secret.ID, Placeholder: secret.Placeholder, Rule: secret.Rule, Value: secret.Value, Exposed: secret.Exposed}
+	}
+	g.recent.Record(findings)
 }
 
 // scope separates callers, so their placeholders differ.
@@ -320,11 +340,13 @@ func (g *Gateway) Complete(completion pluginapi.RequestCompletion) {
 	g.cancels = append(recent, cancel{at: now, withSecrets: entry != nil && entry.mapping != nil})
 }
 
-// Reset forgets all requests, for plugin shutdown.
+// Reset forgets all requests and the list of recent secrets, for plugin
+// shutdown.
 func (g *Gateway) Reset() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.requests = map[string]*request{}
+	g.recent.SetEnabled(false)
 }
 
 // Pending returns the number of open requests.

@@ -1,6 +1,7 @@
 import { createTrends } from './charts.js';
 import { alert, badge, breakablePath, card, cardHeader, element, replaceContent, rows } from './dom.js';
 import { elapsed, formatBytes, formatDuration, formatNumber, formatPercent, formatTime } from './format.js';
+import { createRecentCard } from './recent-card.js';
 import { createRulesCard } from './rules-card.js';
 
 const BLOCK_CODES = [
@@ -11,8 +12,11 @@ const BLOCK_CODES = [
 
 // createOverview returns the Overview tab. Every part is made once and updated
 // in place, so a refresh keeps focus, scroll positions and chart state.
-export function createOverview({ onOpenSettings, onToggleRule }) {
+export function createOverview({ client, onOpenSettings, onToggleRule, onTurnOffRule }) {
   const alerts = element('div', { class: 'stack' });
+  const notices = element('div', { class: 'stack' });
+  const exposedAlert = createExposedAlert(() => recent.show());
+  alerts.append(notices, exposedAlert.element);
   const stats = createStats();
   const trends = createTrends();
   const requestsBody = element('div', { class: 'card__body' });
@@ -20,6 +24,7 @@ export function createOverview({ onOpenSettings, onToggleRule }) {
   const pluginBody = element('div', { class: 'card__body' });
   const stops = createStopsCard();
   const rules = createRulesCard({ onToggle: onToggleRule, onOpenSettings });
+  const recent = createRecentCard({ client, onOpenSettings, onTurnOffRule });
   const loading = element('p', { class: 'loading' }, 'Loading…');
   const content = element(
     'div',
@@ -27,6 +32,7 @@ export function createOverview({ onOpenSettings, onToggleRule }) {
     element('div', null, element('h2', { class: 'section-caption' }, 'Since the plugin started'), stats.element),
     trends.element,
     element('div', { class: 'grid grid--three' }, card('Requests', null, requestsBody), card('Memory', null, memoryBody), card('Plugin', null, pluginBody)),
+    recent.element,
     stops.element,
     rules.element,
   );
@@ -35,12 +41,12 @@ export function createOverview({ onOpenSettings, onToggleRule }) {
 
   function update({ status, statusError, shutdownTimeout }) {
     loading.hidden = Boolean(status || statusError);
-    const notices = [];
+    const items = [];
     if (statusError) {
-      notices.push(status ? alert('warning', 'The status is not up to date', statusError) : alert('error', 'The status cannot be loaded', statusError));
+      items.push(status ? alert('warning', 'The status is not up to date', statusError) : alert('error', 'The status cannot be loaded', statusError));
     }
     if (status && !status.config.ok) {
-      notices.push(
+      items.push(
         alert(
           'error',
           'The plugin blocks every request',
@@ -49,8 +55,11 @@ export function createOverview({ onOpenSettings, onToggleRule }) {
         ),
       );
     }
-    replaceContent(alerts, notices);
-    alerts.hidden = notices.length === 0;
+    replaceContent(notices, items);
+    notices.hidden = items.length === 0;
+    // Made once and updated in place, so a refresh keeps focus on its button.
+    exposedAlert.update(status?.recent_secrets?.exposed ?? 0);
+    alerts.hidden = notices.hidden && exposedAlert.element.hidden;
     content.hidden = !status;
     if (!status) return;
     stats.update(status);
@@ -60,9 +69,37 @@ export function createOverview({ onOpenSettings, onToggleRule }) {
     replaceContent(pluginBody, pluginRows(status));
     stops.update(status, shutdownTimeout);
     rules.update(status);
+    recent.update(status);
   }
 
   return { element: panel, update, setTheme: () => trends.setTheme(), setRulesDraft: (draft) => rules.setDraft(draft) };
+}
+
+function createExposedAlert(onShow) {
+  const title = element('p', { class: 'alert__title' });
+  const text = element('span');
+  const container = element(
+    'div',
+    { class: 'alert alert--error', role: 'alert' },
+    element('div', null, title, element('p', null, text, ' ', element('button', { class: 'link-button', type: 'button', onclick: onShow }, 'Show which'))),
+  );
+  container.hidden = true;
+  let shownCount = 0;
+  return {
+    element: container,
+    update(exposed) {
+      container.hidden = exposed === 0;
+      // The same text is not set again: a screen reader would read the alert
+      // again at each refresh.
+      if (exposed === shownCount) return;
+      shownCount = exposed;
+      title.textContent = `${formatNumber(exposed)} ${exposed === 1 ? 'secret' : 'secrets'} went to the model API unchanged`;
+      text.textContent =
+        exposed === 1
+          ? 'A signed field, such as thinking text, held it. Rotate it, then forget it in the list.'
+          : 'Signed fields, such as thinking text, held them. Rotate them, then forget them in the list.';
+    },
+  };
 }
 
 function createStats() {
@@ -105,10 +142,13 @@ function createStats() {
       unchanged.value.textContent = formatNumber(exposures);
       unchanged.container.classList.toggle('stat--warning', exposures > 0);
       unchanged.container.title = 'Signed fields, such as thinking text, go to the model API unchanged, because the provider checks their signature.';
-      unchanged.hint.textContent =
-        exposures > 0
+      let hint = 'no secret was in a signed field';
+      if (exposures > 0) {
+        hint = status.recent_secrets?.enabled
           ? 'signed fields held a secret. Start a new session to remove it.'
-          : 'no secret was in a signed field';
+          : 'signed fields held a secret. Turn on Show recent secrets in Settings to see which.';
+      }
+      unchanged.hint.textContent = hint;
     },
   };
 }

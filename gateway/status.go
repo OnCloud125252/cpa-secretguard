@@ -1,11 +1,13 @@
 package gateway
 
 import (
+	"encoding/json"
 	"runtime/debug"
 	"slices"
 	"time"
 
 	"secretguard/detect"
+	"secretguard/recent"
 	"secretguard/runs"
 
 	stats "secretguard/metrics"
@@ -22,6 +24,9 @@ type Status struct {
 	History   stats.History `json:"history"`
 	Rules     []RuleStatus  `json:"rules"`
 	Stops     StopsStatus   `json:"stops"`
+	// RecentSecrets counts the list of recent secrets. The list itself has
+	// its own route, so the page loads it only when a person asks.
+	RecentSecrets recent.Summary `json:"recent_secrets"`
 }
 
 // ConfigStatus describes the last configuration that CLIProxyAPI sent.
@@ -74,7 +79,7 @@ type StopsStatus struct {
 const sourceRemoved = "removed"
 
 // Status returns the state of the plugin. It holds counts, rule IDs and
-// settings, never a secret.
+// settings, never a secret or a part of one.
 func (g *Gateway) Status() Status {
 	snapshot := g.metrics.Snapshot()
 	open, withSecrets := g.inFlight()
@@ -106,6 +111,8 @@ func (g *Gateway) Status() Status {
 		History: snapshot.History,
 		Rules:   ruleStatuses(config.effective, snapshot.RuleHits),
 		Stops:   g.stops(),
+		// The counts only: the list has its own route.
+		RecentSecrets: g.recent.Summary(),
 	}
 	if setupError != nil {
 		status.Config.Error = setupError.Error()
@@ -165,4 +172,45 @@ func ruleStatuses(settings *Effective, hits map[string]uint64) []RuleStatus {
 		add(id, sourceRemoved)
 	}
 	return rules
+}
+
+// RecentStatus is the answer of the recent secrets routes. Items is empty
+// while the list is off.
+type RecentStatus struct {
+	Enabled     bool          `json:"enabled"`
+	Capacity    int           `json:"capacity"`
+	IdleSeconds int           `json:"idle_seconds"`
+	Items       []recent.Item `json:"items"`
+}
+
+// ForgetRequest is the body of POST /v0/management/secretguard/recent/forget:
+// the ID of one item, or all.
+type ForgetRequest struct {
+	ID  string `json:"id"`
+	All bool   `json:"all"`
+}
+
+// Recent returns the list of recent secrets: the first and last characters of
+// each value, never the whole value.
+func (g *Gateway) Recent() RecentStatus {
+	return RecentStatus{
+		Enabled:     g.recent.Enabled(),
+		Capacity:    recent.Capacity,
+		IdleSeconds: int(recent.IdleTime / time.Second),
+		Items:       g.recent.Items(),
+	}
+}
+
+// Forget removes one item or every item from the list, and returns the list.
+func (g *Gateway) Forget(raw []byte) (RecentStatus, bool) {
+	var request ForgetRequest
+	if err := json.Unmarshal(raw, &request); err != nil || (request.ID == "") == !request.All {
+		return RecentStatus{}, false
+	}
+	if request.All {
+		g.recent.ForgetAll()
+	} else {
+		g.recent.Forget(request.ID)
+	}
+	return g.Recent(), true
 }

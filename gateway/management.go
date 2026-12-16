@@ -29,6 +29,8 @@ const (
 	statusPath   = managementPrefix + "/status"
 	validatePath = managementPrefix + "/validate"
 	testPath     = managementPrefix + "/test"
+	recentPath   = managementPrefix + "/recent"
+	forgetPath   = managementPrefix + "/recent/forget"
 )
 
 // CLIProxyAPI serves resources without authentication. The page has no data:
@@ -100,6 +102,8 @@ func managementRoutes() managementRegistration {
 			{Method: http.MethodGet, Path: statusPath},
 			{Method: http.MethodPost, Path: validatePath},
 			{Method: http.MethodPost, Path: testPath},
+			{Method: http.MethodGet, Path: recentPath},
+			{Method: http.MethodPost, Path: forgetPath},
 		},
 	}
 	for route := range assets {
@@ -122,6 +126,14 @@ func (g *Gateway) handleManagement(request pluginapi.ManagementRequest) pluginap
 		return jsonResponse(http.StatusOK, Validate(request.Body))
 	case http.MethodPost + " " + testPath:
 		return jsonResponse(http.StatusOK, Test(request.Body))
+	case http.MethodGet + " " + recentPath:
+		return jsonResponse(http.StatusOK, g.Recent())
+	case http.MethodPost + " " + forgetPath:
+		list, ok := g.Forget(request.Body)
+		if !ok {
+			return jsonResponse(http.StatusBadRequest, map[string]string{"error": `send {"id": "<id>"} or {"all": true}`})
+		}
+		return jsonResponse(http.StatusOK, list)
 	}
 	if file, ok := assets[request.Path]; ok && request.Method == http.MethodGet {
 		return assetResponse(file, request.Headers)

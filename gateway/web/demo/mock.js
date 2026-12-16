@@ -90,7 +90,9 @@
     allow: ['sk-test-[A-Za-z0-9]+'],
     disabled_rules: ['generic-api-key'],
     extra_rules: [{ id: 'internal-token', regex: '\\b(itk_[A-Za-z0-9]{32})\\b', secret_group: 1, keywords: ['itk_'], entropy: 3 }],
+    show_recent_secrets: true,
   };
+  let recentItems = [];
   let conflictShown = false;
   let expireShown = false;
   const applied = { generation: 0, at: new Date(STARTED_AT).toISOString(), error: '', effective: null, key: null };
@@ -172,7 +174,56 @@
       allow: candidate.allow ?? [],
       disabled_rules: candidate.disabled_rules ?? [],
       extra_rules: candidate.extra_rules ?? [],
+      show_recent_secrets: candidate.show_recent_secrets === true,
     };
+    // As in the plugin: off, or broken settings, forget the list. On fills it
+    // as if new requests came in.
+    if (!applied.effective.show_recent_secrets) recentItems = [];
+    else if (recentItems.length === 0) recentItems = sampleRecent();
+  }
+
+  // Placeholder IDs are made here, so the source holds no placeholder that the
+  // gateway in front of a model API would restore.
+  function placeholderID(seed) {
+    const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    let id = '';
+    for (let index = 0; index < 24; index += 1) id += letters[Math.floor(noise(seed * 97 + index) * 32)];
+    return id;
+  }
+
+  function sampleRecent() {
+    const MINUTE = 60 * 1000;
+    const samples = [
+      { rule: 'github-pat', head: 'gh' + 'p_', tail: 'x9Q2', length: 40, requests: 37, first: 48, last: 0.2, exposed: 46 },
+      { rule: 'sk-prefixed-key', head: 'sk-p', tail: 'u8Zq', length: 164, requests: 212, first: 55, last: 0.1 },
+      { rule: 'url-credentials', head: 'pg', tail: 'w0', length: 18, requests: 64, first: 31, last: 1.5 },
+      { rule: 'aws-access-token', head: 'AK', tail: 'Q7', length: 20, requests: 12, first: 22, last: 6 },
+      { rule: 'generic-api-key', head: '9f3a', tail: 'c21e', length: 40, requests: 5, first: 14, last: 9 },
+      { rule: 'private-key', head: '', tail: '', length: 1704, requests: 3, first: 12, last: 11 },
+      { rule: 'jwt-any-boundary', head: 'eyJh', tail: 'Qssw', length: 212, requests: 8, first: 40, last: 27 },
+    ];
+    return samples.map((sample, index) => {
+      const id = placeholderID(index + 1);
+      return {
+        id: `[[SECRET_${id}]]`,
+        placeholder: `[[SECRET_${id.slice(0, 8)}]]`,
+        rule: sample.rule,
+        head: sample.head,
+        tail: sample.tail,
+        length: sample.length,
+        requests: sample.requests,
+        first_seen: new Date(Date.now() - sample.first * MINUTE).toISOString(),
+        last_seen: new Date(Date.now() - sample.last * MINUTE).toISOString(),
+        exposed: Boolean(sample.exposed),
+        exposed_at: sample.exposed ? new Date(Date.now() - sample.exposed * MINUTE).toISOString() : null,
+      };
+    });
+  }
+
+  function recentList() {
+    const enabled = Boolean(applied.effective?.show_recent_secrets);
+    const items = [...recentItems].sort((left, right) => Number(right.exposed) - Number(left.exposed) || right.last_seen.localeCompare(left.last_seen));
+    return { enabled, capacity: 100, idle_seconds: 3600, items: enabled ? items : [] };
   }
 
   // Deterministic noise: the same minute always gets the same values.
@@ -320,6 +371,11 @@
       history: history(),
       rules,
       stops: { error: '', items: stops },
+      recent_secrets: {
+        enabled: Boolean(applied.effective?.show_recent_secrets),
+        count: recentItems.length,
+        exposed: recentItems.filter((item) => item.exposed).length,
+      },
     };
   }
 
@@ -378,6 +434,13 @@
     if (path === '/v0/management/secretguard/test' && method === 'POST') {
       const request = JSON.parse(options.body);
       return json(test(request.settings, request.value));
+    }
+    if (path === '/v0/management/secretguard/recent') return json(recentList());
+    if (path === '/v0/management/secretguard/recent/forget' && method === 'POST') {
+      const target = JSON.parse(options.body);
+      if (Boolean(target.id) === Boolean(target.all)) return json({ error: 'send {"id": "<id>"} or {"all": true}' }, { status: 400 });
+      recentItems = target.all ? [] : recentItems.filter((item) => item.id !== target.id);
+      return json(recentList());
     }
     if (path === '/v8/management/config/server/shutdown-timeout') return json({ error: 'not_found' }, { status: 404 });
     if (path === '/v8/management/config/plugins') return json({ enabled: true }, { headers: { ETag: `"${etag}"` } });

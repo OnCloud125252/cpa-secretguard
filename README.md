@@ -4,7 +4,7 @@
 
 CLIProxyAPI plugin that replaces secrets in model API requests with stable placeholders and restores them in responses
 
-[Installation](#installation) · [Usage](#usage) · [Status page](#status-page) · [Configuration](#configuration) · [Blocked requests](#blocked-requests) · [Limitations](#limitations)
+[Installation](#installation) · [Usage](#usage) · [Status page](#status-page) · [Recent secrets](#recent-secrets) · [Configuration](#configuration) · [Blocked requests](#blocked-requests) · [Limitations](#limitations)
 
 </div>
 
@@ -18,9 +18,10 @@ Your client gets the real values back in answers and tool calls, so the commands
 - **Stable placeholders.** A placeholder is an HMAC-SHA256 of the caller and the value. The same value from the same caller gets the same placeholder in every request and after a restart, so the prompt cache of the model API keeps working. Other callers get other placeholders, so they cannot learn which values you sent.
 - **Restored answers.** The plugin puts the real values back in JSON responses and in streamed chunks, also when a placeholder is split across 2 chunks. Tool call arguments stay valid JSON.
 - **Fail closed.** When the plugin cannot check a JSON request, it stops the request and does not send it. The client gets an error in its own API format. See [Blocked requests](#blocked-requests).
-- **Short-lived secrets.** The plugin keeps the secrets of a request in memory only until that request completes. Its scan cache keeps offsets, not values.
+- **Short-lived secrets.** The plugin keeps the secrets of a request in memory only until that request completes. Its scan cache keeps offsets, not values. The optional list of [recent secrets](#recent-secrets) keeps only the first and last characters of each value.
 - **Status page.** A page in the CLIProxyAPI management center shows what the plugin replaced, blocked, and restored, with trends for the last 24 hours. It also shows what happened to open requests when CLIProxyAPI stopped, and it edits and tests the settings. See [Status page](#status-page).
-- **End-to-end tested on 6 platforms.** On Linux, macOS, and Windows, each on amd64 and arm64, 66 checks run the release build of the plugin in the CLIProxyAPI v8.1.27 release with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, a missing key file, the key that the plugin makes itself, the status page, a settings change, and a kill of CLIProxyAPI.
+- **Recent secrets.** When you turn it on, the status page lists the secrets of the last hour with their first and last characters, so you can check a detection, find the value behind a placeholder, and see which secrets went to the model API unchanged. See [Recent secrets](#recent-secrets).
+- **End-to-end tested on 6 platforms.** On Linux, macOS, and Windows, each on amd64 and arm64, 76 checks run the release build of the plugin in the CLIProxyAPI v8.1.27 release with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, a missing key file, the key that the plugin makes itself, the status page, the list of recent secrets, a settings change, and a kill of CLIProxyAPI.
 - **Ready for the plugin store.** Each release has the zip files and checksums that the CLIProxyAPI plugin store installs, for all 6 platforms, with build provenance.
 
 ## Installation
@@ -243,6 +244,7 @@ The **Overview** tab shows:
 - Requests per minute and the memory of the plugin for the last hour, 6 hours, or 24 hours.
 - Each stop of the plugin, from a restart of CLIProxyAPI or a plugin update, with the number of open requests that it cut.
 - Each rule with the secrets that it replaced, with a switch to turn the rule off.
+- The [recent secrets](#recent-secrets), when you turn them on.
 
 A cut request ends with an error for the client, and the client can send it again.
 No secret leaks: the plugin keeps the secrets of a request in memory only, and the new request gets the same placeholders.
@@ -258,6 +260,43 @@ The counts and trends start again at each start of the plugin.
 The stop history keeps the last 20 stops, in `<plugins.dir>/data/secretguard/runs/`.
 When CLIProxyAPI ends without a shutdown, for example after a kill, the next start records the stop.
 Its counts come from the last checkpoint, which the plugin writes every 10 seconds while the number of open requests changes.
+
+## Recent secrets
+
+The counts on the status page do not tell which value a rule found.
+When you set `show_recent_secrets: true`, the plugin keeps a list of the secrets that it replaced, and the **Overview** tab shows it.
+Use the list to:
+
+- Check that the plugin replaced a secret that you sent: you can see its first and last characters.
+- Find the value behind a placeholder: paste `[[SECRET_<ID>]]` from an answer or from reasoning text in the search box.
+- Find a false detection, such as a commit hash that a rule took for a key: **Turn off rule** opens the Settings tab with that rule turned off, and you save the change there.
+- Find the secrets that went to the model API unchanged in a signed field, such as thinking text: the page marks them **Sent unchanged** and tells you to rotate them.
+
+Each row holds the rule, the placeholder, the first and last characters, the length, the number of requests that held the value, and when the plugin saw it first and last.
+The plugin keeps one row per value and client key: each client key gets its own placeholders.
+
+The plugin limits what the list keeps:
+
+- It keeps at most 4 characters at each end, and at most an eighth of the value at each end. A value of 8 characters shows 1 character at each end, and a shorter value shows none. A private key shows none, because its ends are the fixed PEM lines.
+- It never keeps the whole value. It makes the characters to show when it adds a row.
+- It keeps the list in its memory only, and never writes it to disk. The request log of CLIProxyAPI skips the Management API, so the log does not record the list either.
+- It drops a row 1 hour after the last request that held the value. A row marked **Sent unchanged** stays until you forget it, because you must rotate that secret.
+- It keeps at most 100 rows. When the list is full, it drops the row seen least recently, and a row marked **Sent unchanged** only when all rows have that mark.
+- It clears the list when you turn the setting off, when the settings have an error, and when CLIProxyAPI stops or restarts.
+
+The page shows the list only after you click **Show the list**, and **Hide** removes it from the page again.
+**Forget** removes one row, and **Forget all** removes every row.
+
+Before you turn on the list, know these risks:
+
+- Anyone with the management key can read the list.
+- A part of a secret makes it easier to guess.
+- On a CLIProxyAPI that other people use, the list also shows parts of their secrets.
+- The operating system can still write the memory of CLIProxyAPI to swap or to a crash dump.
+
+To undo, set `show_recent_secrets` to false or remove the key.
+The plugin clears the list within seconds.
+This does not undo a screen share or a screenshot that showed the list.
 
 ## Configuration
 
@@ -275,6 +314,7 @@ All keys are optional.
 | `scan_cache_entries` | 200000 | Number of string values whose scan result is cached, so history that is sent again is not scanned again. |
 | `memory_limit_mib` | 256 | Soft limit for the Go heap of the plugin. Above it, the plugin collects garbage more often. |
 | `request_ttl_seconds` | 3600 | The plugin forgets a request with no completion after this idle time. |
+| `show_recent_secrets` | false | Keep a list of recent secrets, with only their first and last characters, in memory for the status page. See [Recent secrets](#recent-secrets). |
 
 The built-in rule IDs are `sk-prefixed-key`, `jwt-any-boundary`, `url-credentials`, and `private-key`.
 For the gitleaks rule IDs, see the [gitleaks default config](https://github.com/gitleaks/gitleaks/blob/master/config/gitleaks.toml).
@@ -340,6 +380,7 @@ This is the message when `key_file` names a file that is not there:
 - **Memory use.** A scan holds about 3 copies of the request body. Set `max_body_bytes` below one third of the memory that is free for CLIProxyAPI.
 - **Status page in Home mode.** When `home.enabled` is true, CLIProxyAPI does not serve plugin pages or the Management API, so the status page is not available.
 - **The page itself is public.** CLIProxyAPI serves plugin pages without authentication. The page holds no data: everything it shows comes from the Management API, which needs the management key.
+- **Recent secrets show only what the plugin found.** A secret that no rule matches is not in the list. Use **Test a value** on the Settings tab to check a value that is missing.
 
 ## Contributing
 

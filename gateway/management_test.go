@@ -58,7 +58,10 @@ func TestRegistrationHasThePageAndNoGenericForm(t *testing.T) {
 		t.Fatal("the page edits the settings: the management center form must not")
 	}
 	routes := call[managementRegistration](t, plugin, pluginabi.MethodManagementRegister, map[string]any{})
-	want := map[string]bool{"GET " + statusPath: false, "POST " + validatePath: false, "POST " + testPath: false}
+	want := map[string]bool{
+		"GET " + statusPath: false, "POST " + validatePath: false, "POST " + testPath: false,
+		"GET " + recentPath: false, "POST " + forgetPath: false,
+	}
 	for _, route := range routes.Routes {
 		want[route.Method+" "+route.Path] = true
 	}
@@ -291,5 +294,90 @@ func TestConfigGenerationGrows(t *testing.T) {
 	after := status(t, plugin).Config
 	if after.Generation != before.Generation+1 || !after.AppliedAt.After(before.AppliedAt) || after.OK {
 		t.Fatalf("before %+v, after %+v", before, after)
+	}
+}
+
+func reconfigure(t *testing.T, plugin *Plugin, config string) {
+	t.Helper()
+	call[registration](t, plugin, pluginabi.MethodPluginReconfigure, map[string]any{"config_yaml": []byte(config), "schema_version": pluginabi.SchemaVersion})
+}
+
+func recentList(t *testing.T, plugin *Plugin) (RecentStatus, string) {
+	t.Helper()
+	response := manage(t, plugin, http.MethodGet, recentPath, nil, nil)
+	return decodeJSON[RecentStatus](t, response), string(response.Body)
+}
+
+func TestRecentSecrets(t *testing.T) {
+	keyLine := "key_file: " + writeKey(t, strings.Repeat("0f", 32)+"\n") + "\n"
+	plugin := NewPlugin()
+	register(t, plugin, keyLine)
+	exposed, plain := fake.GitHubToken(90), fake.AWSKeyID(91)
+	send := func(id string) {
+		body := `{"messages":[{"role":"user","content":` + quote("token "+exposed+" key "+plain) + `},` +
+			`{"role":"assistant","content":[{"type":"thinking","thinking":` + quote("the token "+exposed) + `,"signature":"sig"}]}]}`
+		intercept(t, plugin, pluginabi.MethodRequestInterceptBefore, pluginapi.RequestInterceptRequest{RequestID: id, SourceFormat: "claude", Body: []byte(body)})
+	}
+
+	send("off")
+	if list, _ := recentList(t, plugin); list.Enabled || len(list.Items) != 0 {
+		t.Fatalf("off: %+v", list)
+	}
+	if summary := status(t, plugin).RecentSecrets; summary.Enabled || summary.Count != 0 {
+		t.Fatalf("off: summary %+v", summary)
+	}
+
+	reconfigure(t, plugin, keyLine+"show_recent_secrets: true\n")
+	send("first")
+	send("second")
+	list, raw := recentList(t, plugin)
+	if !list.Enabled || list.Capacity != 100 || list.IdleSeconds != 3600 || len(list.Items) != 2 {
+		t.Fatalf("on: %+v", list)
+	}
+	for _, secret := range []string{exposed, plain} {
+		if strings.Contains(raw, secret) {
+			t.Fatal("the list must never hold a whole secret")
+		}
+	}
+	top := list.Items[0]
+	if !top.Exposed || top.Rule != "github-pat" || top.Head != exposed[:4] || top.Tail != exposed[36:] || top.Length != 40 || top.Requests != 2 {
+		t.Fatalf("exposed item = %+v", top)
+	}
+	if !strings.HasPrefix(top.ID, "[[SECRET_") || !strings.HasPrefix(top.ID, strings.TrimSuffix(top.Placeholder, "]]")) {
+		t.Fatalf("placeholder %s is not the short form of %s", top.Placeholder, top.ID)
+	}
+	if list.Items[1].Exposed || list.Items[1].Head != plain[:2] || list.Items[1].Tail != plain[18:] {
+		t.Fatalf("plain item = %+v", list.Items[1])
+	}
+	if summary := status(t, plugin).RecentSecrets; !summary.Enabled || summary.Count != 2 || summary.Exposed != 1 {
+		t.Fatalf("on: summary %+v", summary)
+	}
+
+	if bad := manage(t, plugin, http.MethodPost, forgetPath, map[string]any{}, nil); bad.StatusCode != http.StatusBadRequest {
+		t.Fatalf("an empty forget must fail: %d", bad.StatusCode)
+	}
+	if bad := manage(t, plugin, http.MethodPost, forgetPath, map[string]any{"id": top.ID, "all": true}, nil); bad.StatusCode != http.StatusBadRequest {
+		t.Fatalf("a forget with both must fail: %d", bad.StatusCode)
+	}
+	after := decodeJSON[RecentStatus](t, manage(t, plugin, http.MethodPost, forgetPath, map[string]any{"id": top.ID}, nil))
+	if len(after.Items) != 1 || after.Items[0].ID == top.ID {
+		t.Fatalf("forget one: %+v", after)
+	}
+	after = decodeJSON[RecentStatus](t, manage(t, plugin, http.MethodPost, forgetPath, map[string]any{"all": true}, nil))
+	if !after.Enabled || len(after.Items) != 0 {
+		t.Fatalf("forget all: %+v", after)
+	}
+
+	send("third")
+	reconfigure(t, plugin, keyLine)
+	if list, _ := recentList(t, plugin); list.Enabled || len(list.Items) != 0 {
+		t.Fatalf("turned off: %+v", list)
+	}
+
+	reconfigure(t, plugin, keyLine+"show_recent_secrets: true\n")
+	send("fourth")
+	reconfigure(t, plugin, "key_file: /nonexistent/key\nshow_recent_secrets: true\n")
+	if list, _ := recentList(t, plugin); list.Enabled || len(list.Items) != 0 {
+		t.Fatalf("broken settings must turn the list off: %+v", list)
 	}
 }

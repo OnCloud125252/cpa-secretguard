@@ -51,6 +51,7 @@ export function createSettings({ client, onSaved, onDraftChange }) {
       key_file: fields.get('key_file').value,
       numbers,
       lists: { allow: fields.get('allow').value, disabled_rules: fields.get('disabled_rules').value },
+      show_recent_secrets: fields.get('show_recent_secrets').checked,
       rules: [...rulesList.children].map((editor) => {
         const value = (name) => editor.querySelector(`[data-rule-field="${name}"]`).value;
         return { id: value('id'), regex: value('regex'), keywords: value('keywords'), secret_group: value('secret_group'), entropy: value('entropy') };
@@ -268,6 +269,7 @@ export function createSettings({ client, onSaved, onDraftChange }) {
         ),
         element('div', { class: 'card__body' }, rulesList, emptyRules),
       ),
+      recentSecretsCard(values.show_recent_secrets),
     );
     replaceContent(formHost, form);
     initialValues = readValues();
@@ -275,6 +277,71 @@ export function createSettings({ client, onSaved, onDraftChange }) {
     showEffective();
     renderActions();
     onDraftChange(null);
+  }
+
+  // The warning sits next to the switch, so it is read before the list is on.
+  function recentSecretsCard(checked) {
+    const id = 'setting-show_recent_secrets';
+    const input = element('input', { class: 'checkbox', type: 'checkbox', id, name: 'show_recent_secrets', checked, 'aria-describedby': `${id}-help ${id}-memory ${id}-risk` });
+    fields.set('show_recent_secrets', input);
+    return card(
+      'Recent secrets',
+      null,
+      element(
+        'div',
+        { class: 'card__body stack recent-setting' },
+        element(
+          'div',
+          { class: 'field' },
+          element(
+            'label',
+            { class: 'check', for: id },
+            input,
+            element('span', { class: 'field__label' }, 'Show recent secrets', element('code', null, 'show_recent_secrets')),
+          ),
+          element(
+            'p',
+            { class: 'field__help', id: `${id}-help` },
+            'The Overview tab lists the secrets that the plugin replaced in the last hour, with only the first and last characters of each. ',
+            'It marks the secrets that went to the model API unchanged, so you know which ones to rotate.',
+          ),
+        ),
+        element(
+          'div',
+          { class: 'alert', id: `${id}-memory` },
+          element(
+            'div',
+            null,
+            element('p', { class: 'alert__title' }, 'The list is in memory only'),
+            element(
+              'p',
+              null,
+              'The plugin keeps the list in its memory and never writes it to disk. ',
+              'The request log of CLIProxyAPI does not record answers of the management API. ',
+              'The list is cleared when you turn this off, when the settings break, and when CLIProxyAPI restarts. ',
+              'A secret that went to the model API unchanged stays in the list until you forget it, up to 100 secrets in total.',
+            ),
+          ),
+        ),
+        element(
+          'div',
+          { class: 'alert alert--warning', id: `${id}-risk` },
+          element(
+            'div',
+            null,
+            element('p', { class: 'alert__title' }, 'It is still a security risk'),
+            element(
+              'ul',
+              { class: 'alert__list' },
+              element('li', null, 'Anyone with the management key can read the list.'),
+              element('li', null, 'A part of a secret makes it easier to guess. Each end shows at most 4 characters, and at most a quarter of the value in total.'),
+              element('li', null, 'On a CLIProxyAPI that other people use, you also see parts of their secrets.'),
+              element('li', null, 'The operating system can still write the memory of CLIProxyAPI to swap or to a crash dump.'),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   function textField(name, label, value, options = {}) {
