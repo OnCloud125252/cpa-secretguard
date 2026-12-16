@@ -49,6 +49,16 @@ export function formatTime(iso) {
   return Number.isNaN(date.getTime()) ? '-' : timeFormat.format(date);
 }
 
+const windowStartFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const windowEndFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+
+// formatWindow names a pinned chart bucket: one minute by its start, a longer
+// bucket by its start and end.
+export function formatWindow({ from, to }) {
+  const start = windowStartFormat.format(new Date(from * 1000));
+  return to - from <= 60 ? start : `${start}–${windowEndFormat.format(new Date(to * 1000))}`;
+}
+
 export function elapsed(fromIso, toIso) {
   return new Date(toIso).getTime() - new Date(fromIso).getTime();
 }

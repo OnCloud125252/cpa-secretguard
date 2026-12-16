@@ -18,13 +18,21 @@ export function createOverview({ client, onOpenSettings, onToggleRule, onTurnOff
   const exposedAlert = createExposedAlert(() => recent.show());
   alerts.append(notices, exposedAlert.element);
   const stats = createStats();
-  const trends = createTrends();
+  // A click on a chart pins a time. The Rules and Recent secrets cards show
+  // that time until it is cleared.
+  const setPinned = (pinned) => {
+    trends.setPinned(pinned);
+    rules.setPinned(pinned);
+    recent.setPinned(pinned);
+  };
+  const clearPin = () => setPinned(null);
+  const trends = createTrends({ onPick: setPinned });
   const requestsBody = element('div', { class: 'card__body' });
   const memoryBody = element('div', { class: 'card__body' });
   const pluginBody = element('div', { class: 'card__body' });
   const stops = createStopsCard();
-  const rules = createRulesCard({ onToggle: onToggleRule, onOpenSettings });
-  const recent = createRecentCard({ client, onOpenSettings, onTurnOffRule });
+  const rules = createRulesCard({ onToggle: onToggleRule, onOpenSettings, onClearPin: clearPin });
+  const recent = createRecentCard({ client, onOpenSettings, onTurnOffRule, onClearPin: clearPin });
   const loading = element('p', { class: 'loading' }, 'Loading…');
   const content = element(
     'div',

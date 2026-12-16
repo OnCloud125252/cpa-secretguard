@@ -261,6 +261,8 @@ def test_recent_secrets():
     check("recent: holds no whole secret", no_secret(raw))
     check("recent: shows the ends only", github.get("head") == GITHUB[:4] and github.get("tail") == GITHUB[-4:] and github.get("length") == 40)
     check("recent: counts the requests", github.get("requests") == 2)
+    minute = int(time.time()) // 60 * 60
+    check("recent: records the minute", github.get("seen_minutes", [])[-1:] in ([minute], [minute - 60]))
     check("recent: marks the secret in a signed field", github.get("exposed") is True and aws.get("exposed") is False)
     check("recent: names the signed field", github.get("exposed_in") == ["thinking"] and aws.get("exposed_in") == [])
     summary = (status() or {}).get("recent_secrets", {})

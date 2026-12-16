@@ -217,8 +217,21 @@
         exposed: Boolean(sample.exposed),
         exposed_at: sample.exposed ? new Date(Date.now() - sample.exposed * MINUTE).toISOString() : null,
         exposed_in: sample.exposedIn ?? [],
+        seen_minutes: seenMinutes(index, sample.first, sample.last),
       };
     });
+  }
+
+  // seenMinutes picks minutes between the first and the last time a sample
+  // was seen, within the last hour, as the plugin keeps them.
+  function seenMinutes(index, firstAgo, lastAgo) {
+    const now = Math.floor(Date.now() / 60000);
+    const minutes = [];
+    for (let ago = Math.min(Math.floor(firstAgo), 60); ago >= Math.floor(lastAgo); ago -= 1) {
+      const isEnd = ago === Math.floor(firstAgo) || ago === Math.floor(lastAgo);
+      if (isEnd || noise(index * 1000 + ago) > 0.55) minutes.push((now - ago) * 60);
+    }
+    return minutes;
   }
 
   function recentList() {

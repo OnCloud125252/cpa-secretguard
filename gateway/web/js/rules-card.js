@@ -1,5 +1,5 @@
-import { badge, element, replaceContent } from './dom.js';
-import { formatNumber } from './format.js';
+import { badge, createPinSlot, element, replaceContent } from './dom.js';
+import { formatNumber, formatWindow } from './format.js';
 
 const PREVIEW_COUNT = 12;
 const SOURCES = { gitleaks: 'gitleaks', builtin: 'Built-in', extra: 'Extra rule', removed: 'Removed' };
@@ -12,12 +12,18 @@ const RANGES = [
 
 // hitsInRange sums the minute history of each rule from rangeSeconds ago.
 export function hitsInRange(history, nowSeconds, rangeSeconds) {
+  return hitsBetween(history, nowSeconds - rangeSeconds, Infinity);
+}
+
+// hitsBetween sums the minute history of each rule for the minutes that start
+// at from or later, and before to.
+export function hitsBetween(history, from, to) {
   const hits = new Map();
-  const from = nowSeconds - rangeSeconds;
   for (const [rule, minutes] of Object.entries(history?.rule_hits ?? {})) {
     let total = 0;
     for (const [offset, count] of minutes) {
-      if (history.start + offset * history.interval_seconds >= from) total += count;
+      const start = history.start + offset * history.interval_seconds;
+      if (start >= from && start < to) total += count;
     }
     if (total > 0) hits.set(rule, total);
   }
@@ -27,14 +33,18 @@ export function hitsInRange(history, nowSeconds, rangeSeconds) {
 // createRulesCard returns the Rules card. The controls stay in place across
 // refreshes, so typing and focus are not lost: only the rows change. A switch
 // changes the draft on the Settings tab; nothing changes until it is saved.
-export function createRulesCard({ onToggle, onOpenSettings }) {
+// A time pinned on the charts replaces the range until it is cleared.
+export function createRulesCard({ onToggle, onOpenSettings, onClearPin }) {
   let status = null;
   let draft = null;
+  let pinned = null;
   let filter = '';
   let showAll = false;
   let range = RANGES[0];
 
   const aside = element('span');
+  const pinSlot = createPinSlot(formatWindow, onClearPin);
+  pinSlot.element.classList.add('rules__pin');
   const body = element('tbody');
   const footer = element('div', { class: 'table__empty' });
   const pending = element('div', { class: 'card__body card__body--notice' });
@@ -65,7 +75,7 @@ export function createRulesCard({ onToggle, onOpenSettings }) {
         'aria-pressed': String(option === range),
         onclick: () => {
           range = option;
-          rangeButtons.forEach((button, index) => button.setAttribute('aria-pressed', String(RANGES[index] === option)));
+          if (pinned) onClearPin();
           render();
         },
       },
@@ -80,6 +90,7 @@ export function createRulesCard({ onToggle, onOpenSettings }) {
       'header',
       { class: 'card__header' },
       element('h2', { class: 'card__title' }, 'Rules'),
+      pinSlot.element,
       element('div', { class: 'segmented', role: 'group', 'aria-label': 'Time range of the rule counts' }, rangeButtons),
     ),
     element('div', { class: 'toolbar' }, filterInput, element('span', { class: 'toolbar__text' }, aside), element('span', { class: 'toolbar__end' }, toggle)),
@@ -111,7 +122,9 @@ export function createRulesCard({ onToggle, onOpenSettings }) {
   function rows() {
     const rules = status?.rules ?? [];
     let hits;
-    if (range.seconds === null) {
+    if (pinned) {
+      hits = hitsBetween(status.history, pinned.from, pinned.to);
+    } else if (range.seconds === null) {
       hits = new Map(rules.map((rule) => [rule.id, rule.hits]));
     } else {
       const nowSeconds = Math.floor(new Date(status.now).getTime() / 1000);
@@ -135,14 +148,20 @@ export function createRulesCard({ onToggle, onOpenSettings }) {
     return { shown: [...top.slice(0, PREVIEW_COUNT), ...marked], hidden: Math.max(0, top.length - PREVIEW_COUNT) };
   }
 
+  function description() {
+    return pinned ? `at ${formatWindow(pinned)}` : range.description;
+  }
+
   function render() {
+    rangeButtons.forEach((button, index) => button.setAttribute('aria-pressed', String(!pinned && RANGES[index] === range)));
+    pinSlot.set(pinned);
     if (!status) return;
     const all = rows();
     const mostHits = Math.max(1, ...all.map((rule) => rule.hits));
     const totalHits = all.reduce((total, rule) => total + rule.hits, 0);
     const rulesWithHits = all.filter((rule) => rule.hits > 0).length;
     const noun = (count, one, many) => `${formatNumber(count)} ${count === 1 ? one : many}`;
-    aside.textContent = `${noun(totalHits, 'secret', 'secrets')} replaced by ${noun(rulesWithHits, 'rule', 'rules')} ${range.description}`;
+    aside.textContent = `${noun(totalHits, 'secret', 'secrets')} replaced by ${noun(rulesWithHits, 'rule', 'rules')} ${description()}`;
     toggle.textContent = showAll ? 'Show the top rules' : `Show all ${formatNumber(all.length)} rules`;
     toggle.setAttribute('aria-pressed', String(showAll));
     toggle.disabled = Boolean(filter.trim());
@@ -163,7 +182,7 @@ export function createRulesCard({ onToggle, onOpenSettings }) {
     if (shown.length === 0) {
       replaceContent(
         body,
-        element('tr', null, element('td', { class: 'table__empty', colspan: 4 }, filter.trim() ? 'No rule ID matches the filter.' : `No rule replaced a secret ${range.description}.`)),
+        element('tr', null, element('td', { class: 'table__empty', colspan: 4 }, filter.trim() ? 'No rule ID matches the filter.' : `No rule replaced a secret ${description()}.`)),
       );
     } else {
       replaceContent(body, shown.map((rule) => ruleRow(rule, mostHits, onToggle)));
@@ -176,6 +195,12 @@ export function createRulesCard({ onToggle, onOpenSettings }) {
     element: cardElement,
     update(nextStatus) {
       status = nextStatus;
+      render();
+    },
+    // setPinned takes a pinned chart time, { from, to } in Unix seconds, or
+    // null.
+    setPinned(nextPinned) {
+      pinned = nextPinned;
       render();
     },
     // setDraft takes the rule IDs that the unsaved settings turn off, or null

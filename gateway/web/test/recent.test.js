@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { exposure, filterItems, maskedValue, searchQuery } from '../js/recent-model.js';
+import { exposure, filterItems, maskedValue, pinnedTooOld, searchQuery, seenIn } from '../js/recent-model.js';
 
 const items = [
   { id: '[[SECRET_ABCD2345EFGH6723IJKLMNOP]]', rule: 'github-pat', head: 'ghp_', tail: 'x9Q2', length: 40 },
@@ -47,7 +47,6 @@ describe('maskedValue', () => {
 describe('exposure', () => {
   it('names the fields and why they cannot change', () => {
     const result = exposure({ exposed_in: ['reasoning_content', 'thinking', 'reasoning'] });
-    assert.equal(result.where, 'In reasoning text and thinking text of an earlier answer');
     assert.deepEqual(result.fields.map((field) => [field.label, field.names]), [
       ['reasoning text', ['reasoning_content', 'reasoning']],
       ['thinking text', ['thinking']],
@@ -57,6 +56,22 @@ describe('exposure', () => {
 
   it('handles an unknown field and an old answer without fields', () => {
     assert.equal(exposure({ exposed_in: ['custom'] }).fields[0].label, 'the custom field');
-    assert.equal(exposure({}).where, 'In a signed field of an earlier answer');
+    assert.deepEqual(exposure({}).fields, []);
+  });
+});
+
+describe('seenIn', () => {
+  const seen = [{ rule: 'a', seen_minutes: [600, 720] }, { rule: 'b', seen_minutes: [660] }, { rule: 'c' }];
+
+  it('keeps the items seen in the pinned time', () => {
+    assert.deepEqual(seenIn(seen, { from: 660, to: 720 }).map((item) => item.rule), ['b']);
+    assert.deepEqual(seenIn(seen, { from: 600, to: 900 }).map((item) => item.rule), ['a', 'b']);
+    assert.equal(seenIn(seen, null).length, 3);
+  });
+
+  it('tells when the pinned time is older than the list keeps', () => {
+    assert.equal(pinnedTooOld({ from: 0, to: 60 }, 3660, 3600), true);
+    assert.equal(pinnedTooOld({ from: 60, to: 120 }, 3660, 3600), false);
+    assert.equal(pinnedTooOld(null, 3660, 3600), false);
   });
 });

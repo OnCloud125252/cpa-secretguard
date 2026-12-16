@@ -174,3 +174,26 @@ func TestForget(t *testing.T) {
 		t.Fatalf("summary = %+v", summary)
 	}
 }
+
+func TestSeenMinutesKeepTheLastHour(t *testing.T) {
+	store, c := newStore(t)
+	c.at = time.Unix(1_800_000_000, 0).Truncate(time.Minute).Add(10 * time.Second)
+	start := c.at.Unix() / 60 * 60
+	value := finding("AAAAAAAAAAAAAAAAAAAAAAAA", "secretvalue1234", true)
+	store.Record([]Finding{value})
+	c.at = c.at.Add(30 * time.Second)
+	store.Record([]Finding{value})
+	c.at = c.at.Add(time.Minute)
+	store.Record([]Finding{value})
+	if got := store.Items()[0].SeenMinutes; len(got) != 2 || got[0] != start || got[1] != start+60 {
+		t.Fatalf("seen minutes = %v, want %d and %d", got, start, start+60)
+	}
+	c.at = c.at.Add(IdleTime)
+	if got := store.Items()[0].SeenMinutes; len(got) != 1 || got[0] != start+60 {
+		t.Fatalf("after an hour, seen minutes = %v, want only %d", got, start+60)
+	}
+	c.at = c.at.Add(2 * time.Minute)
+	if got := store.Items()[0].SeenMinutes; len(got) != 0 {
+		t.Fatalf("the exposed item keeps old minutes: %v", got)
+	}
+}

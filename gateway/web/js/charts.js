@@ -1,6 +1,6 @@
 import { rebucket } from './buckets.js';
-import { element } from './dom.js';
-import { formatBytes, formatCompact, formatNumber } from './format.js';
+import { createPinSlot, element } from './dom.js';
+import { formatBytes, formatCompact, formatNumber, formatWindow } from './format.js';
 
 // Trend charts on uPlot. The page does not load the uPlot stylesheet: app.css
 // styles every part of the charts.
@@ -32,6 +32,7 @@ function chartColors() {
     blocked: read('--chart-blocked'),
     memory: read('--chart-memory'),
     limit: read('--chart-limit'),
+    pinned: read('--primary'),
   };
 }
 
@@ -95,7 +96,7 @@ function baseOptions(colors, width) {
 }
 
 class TrendChart {
-  constructor({ legend, build, describe }) {
+  constructor({ legend, build, describe, onPick }) {
     this.legendItems = legend.map((item) => ({ ...item, value: element('span', { class: 'trend__value' }, '-') }));
     this.time = element('span', { class: 'trend__time' });
     this.heading = element('h3', { class: 'trend__title' });
@@ -125,6 +126,9 @@ class TrendChart {
     );
     this.build = build;
     this.describe = describe;
+    this.onPick = onPick;
+    this.pinned = null;
+    this.colors = null;
     this.plot = null;
     this.data = null;
     this.xRange = null;
@@ -140,10 +144,45 @@ class TrendChart {
     for (const swatch of this.element.querySelectorAll('.trend__swatch')) {
       swatch.style.setProperty('--swatch', colors[swatch.dataset.series]);
     }
+    this.colors = colors;
     const options = this.build(colors, Math.max(240, this.plotHost.clientWidth));
-    options.hooks = { setLegend: [(plot) => this.showLegend(plot.cursor.idx)] };
+    options.hooks = {
+      setLegend: [(plot) => this.showLegend(plot.cursor.idx)],
+      draw: [(plot) => this.drawPinned(plot)],
+    };
     this.plot = new uPlot(options, this.data ?? [[]], this.plotHost);
+    this.plot.over.addEventListener('click', () => {
+      const index = this.plot.cursor.idx;
+      const time = this.data?.[0]?.[index];
+      if (Number.isInteger(index) && time !== undefined) this.onPick(time);
+    });
     if (this.data) this.setData(this.data, this.xRange);
+  }
+
+  setPinned(pinned) {
+    this.pinned = pinned;
+    this.plot?.redraw(false);
+  }
+
+  // drawPinned marks the point of the pinned bucket with a line, in a band as
+  // wide as one bucket, centered on the point that the person clicked.
+  drawPinned(plot) {
+    if (!this.pinned) return;
+    const { min, max } = plot.scales.x;
+    if (this.pinned.from < min || this.pinned.from > max) return;
+    const { top, height, left, width } = plot.bbox;
+    const center = plot.valToPos(this.pinned.from, 'x', true);
+    const half = Math.max(devicePixelRatio, (plot.valToPos(this.pinned.to, 'x', true) - center) / 2);
+    const start = Math.max(left, center - half);
+    const end = Math.min(left + width, center + half);
+    const line = Math.max(1, Math.round(1.5 * devicePixelRatio));
+    const context = plot.ctx;
+    context.save();
+    context.fillStyle = withAlpha(this.colors.pinned, 0.14);
+    context.fillRect(start, top, end - start, height);
+    context.fillStyle = this.colors.pinned;
+    context.fillRect(Math.round(center - line / 2), top, line, height);
+    context.restore();
   }
 
   setData(data, xRange) {
@@ -194,6 +233,7 @@ function sum(values) {
 function createRequestsChart(trends) {
   const count = (value) => formatNumber(value ?? 0);
   return new TrendChart({
+    onPick: trends.pick,
     legend: [
       { label: 'Scanned', color: 'scanned', swatch: 'line', column: 1, format: count },
       { label: 'With secrets', color: 'secrets', swatch: 'line', column: 2, format: count },
@@ -231,6 +271,7 @@ function createRequestsChart(trends) {
 function createMemoryChart(trends) {
   const mib = (value) => (value === null ? '-' : formatBytes(value * MIB));
   return new TrendChart({
+    onPick: trends.pick,
     legend: [
       { label: 'Go memory', color: 'memory', swatch: 'line', column: 1, format: mib },
       { label: 'Memory limit', color: 'limit', swatch: 'dash', column: 2, format: mib },
@@ -266,12 +307,18 @@ function createMemoryChart(trends) {
 }
 
 // createTrends returns the Trends card. It lives across refreshes: update()
-// gives the plots new data, so they do not flicker.
-export function createTrends() {
+// gives the plots new data, so they do not flicker. A click on a chart pins
+// its bucket: onPick gets { from, to } in Unix seconds, and the other cards
+// show that bucket only.
+export function createTrends({ onPick }) {
   let range = RANGES[1];
   let status = null;
   let created = false;
-  const trends = { rangeDescription: () => range.description };
+  let pinned = null;
+  const trends = {
+    rangeDescription: () => range.description,
+    pick: (time) => onPick(pinned?.from === time ? null : { from: time, to: time + range.step }),
+  };
   const requests = createRequestsChart(trends);
   const memory = createMemoryChart(trends);
   const charts = [requests, memory];
@@ -294,6 +341,9 @@ export function createTrends() {
     ),
   );
 
+  const pinSlot = createPinSlot(formatWindow, () => onPick(null));
+  const pinText = element('span', { class: 'trends__pin-text' });
+  const pinArea = element('div', { class: 'trends__pin' }, pinSlot.element, pinText);
   const cardElement = element(
     'section',
     { class: 'card' },
@@ -301,6 +351,7 @@ export function createTrends() {
       'header',
       { class: 'card__header' },
       element('h2', { class: 'card__title' }, 'Trends'),
+      pinArea,
       element('div', { class: 'segmented', role: 'group', 'aria-label': 'Time range' }, rangeButtons),
     ),
     element('div', { class: 'card__body trends' }, empty, charts.map((chart) => chart.element)),
@@ -334,6 +385,12 @@ export function createTrends() {
     memory.setData([columns.time, columns.memory_bytes_max.map((value) => value / MIB), columns.time.map(() => limitMiB)], xRange);
   }
 
+  function renderPin() {
+    pinSlot.set(pinned);
+    pinText.textContent = pinned ? 'The rules and recent secrets below show this time only.' : 'Click a chart to see the rules and recent secrets of that time.';
+  }
+  renderPin();
+
   function createPlots() {
     const colors = chartColors();
     for (const chart of charts) chart.create(colors);
@@ -355,6 +412,11 @@ export function createTrends() {
     update,
     setTheme() {
       if (created) createPlots();
+    },
+    setPinned(next) {
+      pinned = next;
+      renderPin();
+      for (const chart of charts) chart.setPinned(next);
     },
   };
 }

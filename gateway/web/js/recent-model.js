@@ -27,6 +27,18 @@ export function filterItems(items, query) {
   return items.filter((item) => item.rule.toLowerCase().includes(query.text));
 }
 
+// seenIn keeps the items that a request held in the pinned time: from, and
+// before to, in Unix seconds.
+export function seenIn(items, pinned) {
+  if (!pinned) return items;
+  return items.filter((item) => (item.seen_minutes ?? []).some((minute) => minute >= pinned.from && minute < pinned.to));
+}
+
+// pinnedTooOld tells whether the pinned time is older than the list keeps.
+export function pinnedTooOld(pinned, nowSeconds, idleSeconds) {
+  return Boolean(pinned) && pinned.to <= Math.floor(nowSeconds / 60) * 60 - idleSeconds;
+}
+
 // maskedValue describes the characters that the plugin kept of a value.
 export function maskedValue(item) {
   if (item.head || item.tail) return { shown: true, text: `${item.head}…${item.tail}` };
@@ -68,9 +80,8 @@ function fieldKind(field) {
   return FIELD_KINDS.find((kind) => kind.fields.includes(field)) ?? { label: `the ${field} field`, why: 'The plugin never changes this field.' };
 }
 
-// exposure explains a secret that went upstream unchanged. where is short,
-// for the row. fields lists each field with its JSON name and why the plugin
-// cannot change it.
+// exposure explains a secret that went upstream unchanged: each kind of field
+// that held it, with the JSON names and why the plugin cannot change it.
 export function exposure(item) {
   const kinds = [];
   for (const field of item.exposed_in ?? []) {
@@ -79,10 +90,5 @@ export function exposure(item) {
     if (known) known.names.push(field);
     else kinds.push({ kind, names: [field] });
   }
-  const labels = kinds.map((entry) => entry.kind.label);
-  const where = labels.length ? `In ${labels.join(' and ')} of an earlier answer` : 'In a signed field of an earlier answer';
-  return {
-    where,
-    fields: kinds.map((entry) => ({ label: entry.kind.label, names: entry.names, why: entry.kind.why })),
-  };
+  return { fields: kinds.map((entry) => ({ label: entry.kind.label, names: entry.names, why: entry.kind.why })) };
 }

@@ -39,7 +39,9 @@ type Finding struct {
 // Item is one secret in the list. ID is the long placeholder, which names the
 // value of one caller. Placeholder is the one that went upstream last.
 // ExposedIn lists every opaque field, such as thinking, that held the value
-// and went upstream unchanged.
+// and went upstream unchanged. SeenMinutes holds the start, in Unix seconds,
+// of each minute in the last IdleTime in which a request held the value, so
+// the page can match a minute of its charts.
 type Item struct {
 	ID          string     `json:"id"`
 	Placeholder string     `json:"placeholder"`
@@ -53,6 +55,7 @@ type Item struct {
 	Exposed     bool       `json:"exposed"`
 	ExposedAt   *time.Time `json:"exposed_at"`
 	ExposedIn   []string   `json:"exposed_in"`
+	SeenMinutes []int64    `json:"seen_minutes"`
 }
 
 // Summary counts the list without its items.
@@ -105,13 +108,16 @@ func (s *Store) Record(findings []Finding) {
 				s.evict()
 			}
 			head, tail, length := Mask(found.Value, found.Rule)
-			item = &Item{ID: found.ID, Rule: found.Rule, Head: head, Tail: tail, Length: length, FirstSeen: now, ExposedIn: []string{}}
+			item = &Item{ID: found.ID, Rule: found.Rule, Head: head, Tail: tail, Length: length, FirstSeen: now, ExposedIn: []string{}, SeenMinutes: []int64{}}
 			s.items[found.ID] = item
 		}
 		item.Placeholder = found.Placeholder
 		item.Rule = found.Rule
 		item.Requests++
 		item.LastSeen = now
+		if minute := minuteStart(now); len(item.SeenMinutes) == 0 || item.SeenMinutes[len(item.SeenMinutes)-1] != minute {
+			item.SeenMinutes = append(item.SeenMinutes, minute)
+		}
 		if len(found.ExposedIn) > 0 && !item.Exposed {
 			exposedAt := now
 			item.Exposed, item.ExposedAt = true, &exposedAt
@@ -135,6 +141,7 @@ func (s *Store) Items() []Item {
 	for _, item := range s.items {
 		copied := *item
 		copied.ExposedIn = slices.Clone(item.ExposedIn)
+		copied.SeenMinutes = slices.Clone(item.SeenMinutes)
 		items = append(items, copied)
 	}
 	slices.SortFunc(items, func(left, right Item) int {
@@ -192,13 +199,26 @@ func (s *Store) ForgetAll() {
 }
 
 // expire drops items that no request held for IdleTime, except the exposed
-// ones. The caller holds mu.
+// ones, and the minutes older than IdleTime. The caller holds mu.
 func (s *Store) expire(now time.Time) {
+	oldest := minuteStart(now.Add(-IdleTime))
 	for id, item := range s.items {
 		if !item.Exposed && now.Sub(item.LastSeen) > IdleTime {
 			delete(s.items, id)
+			continue
 		}
+		kept := 0
+		for kept < len(item.SeenMinutes) && item.SeenMinutes[kept] < oldest {
+			kept++
+		}
+		item.SeenMinutes = item.SeenMinutes[kept:]
 	}
+}
+
+// minuteStart returns the start of the minute of at, in Unix seconds, as the
+// minute history of the metrics package counts it.
+func minuteStart(at time.Time) int64 {
+	return at.Unix() / 60 * 60
 }
 
 // evict drops the item seen least recently, an exposed one only when every

@@ -1160,7 +1160,6 @@ code,
 }
 
 .recent__secret,
-.recent__state,
 .recent__rule {
   display: flex;
   flex-direction: column;
@@ -1178,16 +1177,9 @@ code,
   font-style: italic;
 }
 
-.recent__length,
-.recent__advice {
+.recent__length {
   color: var(--text-tertiary);
   font-size: 12px;
-}
-
-.recent__advice {
-  max-width: 240px;
-  color: var(--error-text);
-  white-space: normal;
 }
 
 .recent__link {
@@ -1254,6 +1246,78 @@ code,
 
 .recent-setting .alert {
   margin-bottom: 0;
+}
+
+/* A time pinned on the charts */
+
+.pin-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 24px;
+  padding: 0 2px 0 8px;
+  border: 1px solid color-mix(in srgb, var(--primary) 45%, transparent);
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pin-chip__clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.pin-chip__clear:hover {
+  background: color-mix(in srgb, var(--primary) 18%, transparent);
+}
+
+.trends__pin {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin-left: auto;
+}
+
+.trends__pin-text {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pin-slot {
+  display: inline-flex;
+}
+
+.pin-slot:empty {
+  display: none;
+}
+
+.trends__pin + .segmented,
+.rules__pin:not(:empty) + .segmented {
+  margin-left: 0;
+}
+
+.rules__pin:not(:empty) {
+  margin-left: auto;
 }
 
 /* Tooltip, see js/tooltip.js */
@@ -1335,6 +1399,10 @@ code,
 /* Narrow screens: keep the columns that answer the main question. */
 
 @media (max-width: 640px) {
+  .trends__pin-text {
+    display: none;
+  }
+
   .column--source,
   .column--ran,
   .column--secrets,

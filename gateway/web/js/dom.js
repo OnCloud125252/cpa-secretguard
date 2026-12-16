@@ -79,3 +79,27 @@ export function breakablePath(path) {
     parts.flatMap((part, index) => (index < parts.length - 1 ? [`${part}/`, element('wbr')] : [part])),
   );
 }
+
+// createPinSlot returns a place for a chip that shows a pinned chart time,
+// with a button that clears it. The chip changes only when the time changes,
+// so a refresh keeps focus on its button.
+export function createPinSlot(format, onClear) {
+  const slot = element('span', { class: 'pin-slot' });
+  let shown = null;
+  return {
+    element: slot,
+    set(pinned) {
+      if ((pinned?.from ?? null) === (shown?.from ?? null) && (pinned?.to ?? null) === (shown?.to ?? null)) return;
+      shown = pinned;
+      if (!pinned) {
+        replaceContent(slot);
+        return;
+      }
+      const label = format(pinned);
+      const hadFocus = slot.contains(document.activeElement);
+      const clear = element('button', { class: 'pin-chip__clear', type: 'button', 'aria-label': `Clear ${label}`, title: 'Show all again', onclick: onClear }, '×');
+      replaceContent(slot, element('span', { class: 'pin-chip' }, element('span', { class: 'pin-chip__label' }, label), clear));
+      if (hadFocus) clear.focus();
+    },
+  };
+}

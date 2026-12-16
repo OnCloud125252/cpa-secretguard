@@ -21,7 +21,7 @@ Your client gets the real values back in answers and tool calls, so the commands
 - **Short-lived secrets.** The plugin keeps the secrets of a request in memory only until that request completes. Its scan cache keeps offsets, not values. The optional list of [recent secrets](#recent-secrets) keeps only the first and last characters of each value.
 - **Status page.** A page in the CLIProxyAPI management center shows what the plugin replaced, blocked, and restored, with trends for the last 24 hours. It also shows what happened to open requests when CLIProxyAPI stopped, and it edits and tests the settings. See [Status page](#status-page).
 - **Recent secrets.** When you turn it on, the status page lists the secrets of the last hour with their first and last characters, so you can check a detection, find the value behind a placeholder, and see which secrets went to the model API unchanged. See [Recent secrets](#recent-secrets).
-- **End-to-end tested on 6 platforms.** On Linux, macOS, and Windows, each on amd64 and arm64, 77 checks run the release build of the plugin in the CLIProxyAPI v8.1.27 release with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, a missing key file, the key that the plugin makes itself, the status page, the list of recent secrets, a settings change, and a kill of CLIProxyAPI.
+- **End-to-end tested on 6 platforms.** On Linux, macOS, and Windows, each on amd64 and arm64, 78 checks run the release build of the plugin in the CLIProxyAPI v8.1.27 release with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, a missing key file, the key that the plugin makes itself, the status page, the list of recent secrets, a settings change, and a kill of CLIProxyAPI.
 - **Ready for the plugin store.** Each release has the zip files and checksums that the CLIProxyAPI plugin store installs, for all 6 platforms, with build provenance.
 
 ## Installation
@@ -241,7 +241,7 @@ The **Overview** tab shows:
 
 - Whether the plugin protects requests now, or blocks every request because of a configuration error.
 - Counts since the plugin started: scanned requests, requests with secrets, replaced secrets, blocked requests, and secrets in signed fields that went to the model API unchanged.
-- Requests per minute and the memory of the plugin for the last hour, 6 hours, or 24 hours.
+- Requests per minute and the memory of the plugin for the last hour, 6 hours, or 24 hours. Click a chart to pin that time: the rules and the recent secrets then show that time only. Click the same point again, or the × on the time, to show all again.
 - Each stop of the plugin, from a restart of CLIProxyAPI or a plugin update, with the number of open requests that it cut.
 - Each rule with the secrets that it replaced, with a switch to turn the rule off.
 - The [recent secrets](#recent-secrets), when you turn them on.
@@ -273,6 +273,8 @@ Use the list to:
 - Find the secrets that went to the model API unchanged in a signed field, such as thinking text: the page marks them **Sent unchanged** and tells you to rotate them. Point at the mark, or move the keyboard focus to it, to see which fields held the secret, why the plugin cannot change those fields, and how the secret got there.
 
 Each row holds the rule, the placeholder, the first and last characters, the length, the number of requests that held the value, and when the plugin saw it first and last.
+The plugin also keeps the minutes of the last hour in which a request held the value, so a time that you pin on a chart shows only the secrets of that time.
+For a time more than 1 hour ago, only the Rules table has data.
 The plugin keeps one row per value and client key: each client key gets its own placeholders.
 
 The plugin limits what the list keeps:

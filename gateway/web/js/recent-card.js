@@ -1,12 +1,17 @@
-import { alert, badge, cardHeader, element, replaceContent } from './dom.js';
-import { formatDuration, formatNumber, formatTime } from './format.js';
-import { exposure, filterItems, maskedValue, searchQuery } from './recent-model.js';
+import { alert, badge, cardHeader, createPinSlot, element, replaceContent } from './dom.js';
+import { formatNumber, formatTime, formatWindow } from './format.js';
+import { exposure, filterItems, maskedValue, pinnedTooOld, searchQuery, seenIn } from './recent-model.js';
 import { withTooltip } from './tooltip.js';
 
 const COLUMNS = 6;
 
 function plural(count, one, many) {
   return `${formatNumber(count)} ${count === 1 ? one : many}`;
+}
+
+// idleText names how long the list keeps a secret, as "1 hour".
+function idleText(seconds) {
+  return seconds % 3600 === 0 ? plural(seconds / 3600, 'hour', 'hours') : plural(Math.round(seconds / 60), 'minute', 'minutes');
 }
 
 function countText(count, exposed) {
@@ -17,8 +22,9 @@ function countText(count, exposed) {
 // createRecentCard returns the Recent secrets card. The page loads the list
 // only after a person asks to see it, and drops it on Hide, so the parts of
 // secrets are not on screen or in the tab by default.
-export function createRecentCard({ client, onOpenSettings, onTurnOffRule }) {
+export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onClearPin }) {
   let status = null;
+  let pinned = null;
   let list = null;
   let shown = false;
   let loading = false;
@@ -46,6 +52,7 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule }) {
     },
   });
   const toolbarText = element('span', { class: 'toolbar__text' });
+  const pinSlot = createPinSlot(formatWindow, onClearPin);
   const forgetAllButton = element('button', { class: 'button button--small button--ghost button--danger', type: 'button', onclick: () => forget({ all: true }) }, 'Forget all');
   const hideButton = element('button', { class: 'button button--small', type: 'button', onclick: hide }, 'Hide');
   const tableBody = element('tbody');
@@ -53,7 +60,7 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule }) {
   const listView = element(
     'div',
     null,
-    element('div', { class: 'toolbar' }, searchInput, toolbarText, element('span', { class: 'toolbar__end recent__actions' }, forgetAllButton, hideButton)),
+    element('div', { class: 'toolbar' }, searchInput, pinSlot.element, toolbarText, element('span', { class: 'toolbar__end recent__actions' }, forgetAllButton, hideButton)),
     notice,
     element(
       'div',
@@ -187,16 +194,27 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule }) {
       return;
     }
     const items = list.items ?? [];
-    const visible = filterItems(items, query);
-    // The card header has the count. The toolbar tells what a search hides.
-    toolbarText.textContent = query && items.length > 0 ? `${formatNumber(visible.length)} of ${formatNumber(items.length)} shown` : '';
+    const visible = filterItems(seenIn(items, pinned), query);
+    pinSlot.set(pinned);
+    // The card header has the count. The toolbar tells what a search or a
+    // pinned time hides.
+    toolbarText.textContent = (query || pinned) && items.length > 0 ? `${formatNumber(visible.length)} of ${formatNumber(items.length)} shown` : '';
     forgetAllButton.disabled = items.length === 0;
     if (items.length === 0) {
       setEmpty('No secret in the last hour.');
       return;
     }
+    const idleSeconds = list.idle_seconds ?? 3600;
+    if (pinnedTooOld(pinned, Math.floor(new Date(status.now).getTime() / 1000), idleSeconds)) {
+      setEmpty(`The list keeps only the last ${idleText(idleSeconds)}, so it has no data for this time. The Rules table below shows the rules of this time.`);
+      return;
+    }
+    if (visible.length === 0 && pinned && !query) {
+      setEmpty(`No request held a secret of the list at ${formatWindow(pinned)}.`);
+      return;
+    }
     if (visible.length === 0) {
-      const idle = formatDuration((list.idle_seconds ?? 3600) * 1000);
+      const idle = idleText(idleSeconds);
       setEmpty(
         query?.kind === 'placeholder'
           ? `No secret in the list has this placeholder. The list keeps a secret for ${idle} after the last request that held it, and starts empty after each restart.`
@@ -288,6 +306,12 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule }) {
       render();
       if (shown && status?.recent_secrets?.enabled) load();
     },
+    // setPinned takes a pinned chart time, { from, to } in Unix seconds, or
+    // null.
+    setPinned(nextPinned) {
+      pinned = nextPinned;
+      if (shown && list) renderTable();
+    },
     // show moves to the card and shows the list, for the alert about secrets
     // that went upstream unchanged.
     async show() {
@@ -305,7 +329,7 @@ function stateCell(item) {
     element('button', { class: 'recent__why', type: 'button' }, badge('error', 'Sent unchanged'), element('span', { class: 'recent__why-mark', 'aria-hidden': 'true' }, '?')),
     () => exposureDetails(item, explained),
   );
-  return element('div', { class: 'recent__state' }, trigger, element('span', { class: 'recent__advice' }, `${explained.where}. Rotate this secret.`));
+  return trigger;
 }
 
 function exposureDetails(item, explained) {
