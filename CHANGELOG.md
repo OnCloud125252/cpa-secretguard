@@ -3,6 +3,31 @@
 All releases of cpa-secretguard are in this file.
 The newest release is at the top.
 
+## [0.4.0] - 2026-12-16
+
+### Added
+
+- A status page in the CLIProxyAPI management center, at `/v0/resource/plugins/secretguard/dashboard`.
+  It needs the management key of CLIProxyAPI.
+  - It shows the scanned, replaced, blocked, and restored counts since the plugin started, and secrets in signed fields that went to the model API unchanged.
+  - It shows requests per minute and the plugin's memory for the last 24 hours.
+  - It shows the secrets that each rule replaced, with a switch to turn a rule off.
+  - It shows each stop of the plugin with the open requests that it cut, also after a kill of CLIProxyAPI.
+  - It edits the settings, checks them before it saves, and confirms when the plugin uses them.
+  - It tests a text against the settings in the form.
+- Management API routes for the page: `GET /v0/management/secretguard/status`, `POST /v0/management/secretguard/validate`, and `POST /v0/management/secretguard/test`.
+- The plugin keeps its stop history in `<plugins.dir>/data/secretguard/runs/`.
+
+### Changed
+
+- The plugin settings no longer show in the generic plugin form of the management center. Edit them on the status page, or in `config.yaml`.
+- An extra rule now needs an `entropy` from 0 to 8.
+
+### Fixed
+
+- `disabled_rules` can turn off the built-in rules `sk-prefixed-key`, `jwt-any-boundary`, and `url-credentials`. Before, these IDs made the configuration fail, and the plugin blocked every request.
+- `disabled_rules: [private-key]` now also turns off the detector for cut private keys.
+
 ## [0.3.0] - 2026-12-15
 
 ### Added
@@ -44,6 +69,7 @@ The newest release is at the top.
 - When the plugin cannot check a JSON request, it blocks the request with an error in the API format of the client.
 - The settings `key_file`, `max_body_bytes`, `min_length`, `allow`, `disabled_rules`, `extra_rules`, `scan_cache_entries`, `memory_limit_mib`, and `request_ttl_seconds`.
 
+[0.4.0]: https://github.com/OnCloud125252/cpa-secretguard/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/OnCloud125252/cpa-secretguard/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/OnCloud125252/cpa-secretguard/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/OnCloud125252/cpa-secretguard/releases/tag/v0.1.0

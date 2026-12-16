@@ -4,7 +4,7 @@
 
 CLIProxyAPI plugin that replaces secrets in model API requests with stable placeholders and restores them in responses
 
-[Installation](#installation) · [Usage](#usage) · [Configuration](#configuration) · [Blocked requests](#blocked-requests) · [Limitations](#limitations)
+[Installation](#installation) · [Usage](#usage) · [Status page](#status-page) · [Configuration](#configuration) · [Blocked requests](#blocked-requests) · [Limitations](#limitations)
 
 </div>
 
@@ -19,7 +19,8 @@ Your client gets the real values back in answers and tool calls, so the commands
 - **Restored answers.** The plugin puts the real values back in JSON responses and in streamed chunks, also when a placeholder is split across 2 chunks. Tool call arguments stay valid JSON.
 - **Fail closed.** When the plugin cannot check a JSON request, it stops the request and does not send it. The client gets an error in its own API format. See [Blocked requests](#blocked-requests).
 - **Short-lived secrets.** The plugin keeps the secrets of a request in memory only until that request completes. Its scan cache keeps offsets, not values.
-- **End-to-end tested.** 41 checks run the plugin in CLIProxyAPI v8.1.27 with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, a missing key file, and the key that the plugin makes itself.
+- **Status page.** A page in the CLIProxyAPI management center shows what the plugin replaced, blocked, and restored, with trends for the last 24 hours. It also shows what happened to open requests when CLIProxyAPI stopped, and it edits and tests the settings. See [Status page](#status-page).
+- **End-to-end tested.** 66 checks run the plugin in CLIProxyAPI v8.1.27 with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, a missing key file, the key that the plugin makes itself, the status page, a settings change, and a kill of CLIProxyAPI.
 - **Ready for the plugin store.** Each release has the zip file and checksums that the CLIProxyAPI plugin store installs, with build provenance.
 
 ## Installation
@@ -28,7 +29,7 @@ You need CLIProxyAPI v8.1.27 or later on linux/amd64, for example the CLIProxyAP
 The plugin uses plugin schema 13, and an older CLIProxyAPI rejects it and sends requests without it.
 
 The plugin directory of CLIProxyAPI must be on storage that persists, for example a Docker volume.
-The plugin keeps its placeholder key there.
+The plugin keeps its placeholder key and its stop history there.
 See [The placeholder key](#the-placeholder-key).
 
 ### From a release
@@ -208,9 +209,42 @@ The model never sees the value.
 A secret that the plugin finds in one field is replaced in every field of the request.
 By default, values shorter than 8 characters are not replaced, because a short value also matches common words.
 
+## Status page
+
+The plugin adds a **secretguard** entry to the menu of the CLIProxyAPI management center.
+You can also open the page directly at `http://<host>:<port>/v0/resource/plugins/secretguard/dashboard`.
+
+The page needs the management key of CLIProxyAPI, which is `management.secret-key` in `config.yaml`.
+When the Management API is off, the page cannot load its data.
+The page asks for the key once and keeps it in the browser tab until the tab closes.
+It sends the key only to the CLIProxyAPI that serves the page.
+
+The **Overview** tab shows:
+
+- Whether the plugin protects requests now, or blocks every request because of a configuration error.
+- Counts since the plugin started: scanned requests, requests with secrets, replaced secrets, blocked requests, and secrets in signed fields that went to the model API unchanged.
+- Requests per minute and the memory of the plugin for the last hour, 6 hours, or 24 hours.
+- Each stop of the plugin, from a restart of CLIProxyAPI or a plugin update, with the number of open requests that it cut.
+- Each rule with the secrets that it replaced, with a switch to turn the rule off.
+
+A cut request ends with an error for the client, and the client can send it again.
+No secret leaks: the plugin keeps the secrets of a request in memory only, and the new request gets the same placeholders.
+CLIProxyAPI closes open requests at once when it stops, unless `server.shutdown-timeout` in `config.yaml` is above 0.
+
+The **Settings** tab edits the keys of [Configuration](#configuration).
+Before it saves, the plugin checks the new settings, so that a mistake does not make it block every request.
+The page saves to `config.yaml` through the Management API, and the plugin uses the new settings within seconds, without a restart.
+If someone else changed `config.yaml` after the page read it, the page does not save, and it names the changed keys.
+**Test a value** shows which rules find a secret in a text, and whether the plugin would replace it, with the settings in the form.
+
+The counts and trends start again at each start of the plugin.
+The stop history keeps the last 20 stops, in `<plugins.dir>/data/secretguard/runs/`.
+When CLIProxyAPI ends without a shutdown, for example after a kill, the next start records the stop.
+Its counts come from the last checkpoint, which the plugin writes every 10 seconds while the number of open requests changes.
+
 ## Configuration
 
-Put these keys under `plugins.configs.secretguard` in the CLIProxyAPI `config.yaml`.
+Put these keys under `plugins.configs.secretguard` in the CLIProxyAPI `config.yaml`, or edit them on the [status page](#status-page).
 All keys are optional.
 
 | Key | Default | Description |
@@ -219,7 +253,7 @@ All keys are optional.
 | `max_body_bytes` | 1 GiB | Largest request body to scan, in bytes. The plugin blocks larger requests. |
 | `min_length` | 8 | Shortest secret to replace, in characters. |
 | `allow` | none | List of regular expressions. Values that fully match one are never replaced. |
-| `disabled_rules` | none | List of gitleaks or built-in rule IDs to turn off. |
+| `disabled_rules` | none | List of gitleaks or built-in rule IDs to turn off. Each ID must exist. |
 | `extra_rules` | none | List of your own rules, in gitleaks terms. See the example below. |
 | `scan_cache_entries` | 200000 | Number of string values whose scan result is cached, so history that is sent again is not scanned again. |
 | `memory_limit_mib` | 256 | Soft limit for the Go heap of the plugin. Above it, the plugin collects garbage more often. |
@@ -249,11 +283,11 @@ An extra rule has these fields:
 
 | Field | Description |
 |---|---|
-| `id` | Rule ID. It must not be the ID of an existing rule. |
+| `id` | Rule ID. It must not be the ID of a rule that is on. |
 | `regex` | Expression that matches the secret, or captures it in `secret_group`. |
 | `secret_group` | Number of the capture group that holds the secret. 0 is the full match. |
 | `keywords` | Words that must occur in the text before the expression runs. A rule without keywords runs on every string. |
-| `entropy` | The rule drops values with a Shannon entropy at or below this value. |
+| `entropy` | The rule drops values with a Shannon entropy at or below this value, from 0 to 8. |
 
 A configuration error does not stop CLIProxyAPI.
 The plugin blocks every request until you fix the error, and each error response says what is wrong.
@@ -287,6 +321,8 @@ This is the message when `key_file` names a file that is not there:
 - **JSON bodies only.** Other bodies, such as multipart audio uploads for transcription, pass unchanged.
 - **Other request plugins.** The plugin scans the request body before credential selection only. In CLIProxyAPI v8.1.18 to v8.1.27, the body after credential selection is the same body. This is safe only if no other plugin changes the request body after credential selection.
 - **Memory use.** A scan holds about 3 copies of the request body. Set `max_body_bytes` below one third of the memory that is free for CLIProxyAPI.
+- **Status page in Home mode.** When `home.enabled` is true, CLIProxyAPI does not serve plugin pages or the Management API, so the status page is not available.
+- **The page itself is public.** CLIProxyAPI serves plugin pages without authentication. The page holds no data: everything it shows comes from the Management API, which needs the management key.
 
 ## Contributing
 
@@ -299,3 +335,6 @@ For the build, test, and project layout, read [CONTRIBUTING.md](CONTRIBUTING.md)
 [AGPL-3.0-only](LICENSE)
 
 If you change the plugin and run it in a CLIProxyAPI that other people use over a network, you must offer them the source code of your changed version.
+
+The status page includes [uPlot](https://github.com/leeoniya/uPlot) 1.6.32 under the MIT license.
+Its license is in [`gateway/web/vendor/uplot/LICENSE`](gateway/web/vendor/uplot/LICENSE), and the plugin serves it next to the page.

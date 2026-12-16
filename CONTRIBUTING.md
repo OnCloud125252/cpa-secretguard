@@ -12,6 +12,7 @@ Tests make secret-shaped values at run time, so the repository holds nothing tha
 | C compiler | any that cgo supports | The plugin is a C shared library |
 | Docker | with Compose | The linux/amd64 build and the end-to-end test |
 | Python | 3 | The client side of the end-to-end test |
+| Node.js | 22 or later | The unit tests of the status page |
 | `trash` | any | Cleanup in the end-to-end test |
 
 ## Build and test
@@ -22,16 +23,39 @@ Run these commands in the repository root.
 |---|---|
 | `go test ./...` | Runs the unit tests. |
 | `go vet ./...` | Runs the Go static checks. |
+| `(cd gateway/web && node --test)` | Runs the unit tests of the status page. They need no packages. |
 | `docker build --platform linux/amd64 --output dist .` | Runs the unit tests, then builds `dist/secretguard-v<version>.so` and `dist/SHA256SUMS` on Debian bookworm, the base of the CLIProxyAPI image. |
 | `bash test/e2e/run.sh` | Runs the plugin from `dist/` in CLIProxyAPI with a mock model API. Build first. |
 | `shellcheck test/e2e/run.sh scripts/*.sh` | Checks the shell scripts. |
 
 The end-to-end test prints one `PASS` or `FAIL` line per check and exits with status 1 if a check fails.
-It also restarts CLIProxyAPI three times:
+It also reads the status page, saves a setting through the Management API, and restarts CLIProxyAPI four times:
 
-- With a `key_file` that is not there. Every request must be blocked.
+- With a `key_file` that is not there. Every request must be blocked, and the stop history must show a shutdown.
 - Without `key_file`. The plugin must make its own key with mode 0600 and redact requests.
 - Again without `key_file`. The placeholders must stay the same.
+- After a kill. The stop history must show a stop without a shutdown.
+
+## Work on the status page
+
+The page is in [`gateway/web`](gateway/web): plain JavaScript modules and CSS, with no build step.
+The plugin embeds the page files with `go:embed` and serves them as CLIProxyAPI plugin resources.
+The `demo` and `test` directories and `package.json` are not in the plugin.
+
+To see the page without CLIProxyAPI, serve `gateway/web` and open the demo:
+
+```sh
+python3 -m http.server 8765 --bind 127.0.0.1 --directory gateway/web
+```
+
+Then open `http://127.0.0.1:8765/demo/index.html`.
+The demo answers with sample data from `demo/mock.js`, and its banner lists URL options for error cases.
+When you change the answers of the Management API in Go, change `demo/mock.js` to match.
+
+The page runs under a Content Security Policy that allows files of its own origin only.
+Do not add inline scripts, inline `style` attributes, or files from other origins.
+Set styles in CSS files, or through `element.style` in JavaScript.
+Each new file must be in the `go:embed` list in [`gateway/management.go`](gateway/management.go). `TestEveryLinkedAssetIsServed` fails when a linked file is missing.
 
 ## Replay real sessions
 
@@ -55,7 +79,10 @@ go run ./cmd/replay -sessions ~/.pi/agent/sessions -every 10
 |---|---|
 | [`cmd/secretguard`](cmd/secretguard) | The C entry points that CLIProxyAPI loads. |
 | [`cmd/replay`](cmd/replay) | The session replay tool. |
-| [`gateway`](gateway) | The plugin RPC calls, the configuration, and the mapping of each request from its first hook to its completion. |
+| [`gateway`](gateway) | The plugin RPC calls, the configuration, the mapping of each request from its first hook to its completion, and the Management API routes. |
+| [`gateway/web`](gateway/web) | The status page, its unit tests, and its demo. |
+| [`metrics`](metrics) | The counts and the minute history for the status page. |
+| [`runs`](runs) | The stop history, which lasts across restarts. |
 | [`redact`](redact) | JSON scanning, placeholders, request edits, restore, and error responses. |
 | [`detect`](detect) | The gitleaks rules, the built-in rules, and the private key detector. |
 | [`test/e2e`](test/e2e) | The end-to-end test. |
