@@ -1,2 +1,4 @@
 /dist/
+/release/
 __pycache__/
+/test/e2e/.cache/

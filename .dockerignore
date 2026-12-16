@@ -1,2 +1,4 @@
 .git
 dist
+release
+test/e2e/.cache

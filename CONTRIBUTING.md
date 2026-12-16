@@ -10,10 +10,9 @@ Tests make secret-shaped values at run time, so the repository holds nothing tha
 |---|---|---|
 | Go | 1.26.10 or later | Unit tests and native builds |
 | C compiler | any that cgo supports | The plugin is a C shared library |
-| Docker | with Compose | The linux/amd64 build and the end-to-end test |
-| Python | 3 | The client side of the end-to-end test |
+| Docker | any | The Linux build |
+| Python | 3.10 or later | Packaging and the end-to-end test |
 | Node.js | 22 or later | The unit tests of the status page |
-| `trash` | any | Cleanup in the end-to-end test |
 
 ## Build and test
 
@@ -24,15 +23,19 @@ Run these commands in the repository root.
 | `go test ./...` | Runs the unit tests. |
 | `go vet ./...` | Runs the Go static checks. |
 | `(cd gateway/web && node --test)` | Runs the unit tests of the status page. They need no packages. |
-| `docker build --platform linux/amd64 --output dist .` | Runs the unit tests, then builds `dist/secretguard-v<version>.so` and `dist/SHA256SUMS` on Debian bookworm, the base of the CLIProxyAPI image. |
-| `bash test/e2e/run.sh` | Runs the plugin from `dist/` in CLIProxyAPI with a mock model API. Build first. |
-| `shellcheck test/e2e/run.sh scripts/*.sh` | Checks the shell scripts. |
+| `docker build --platform linux/<arch> --output dist .` | Builds `dist/secretguard-v<version>.so` and `dist/SHA256SUMS` on manylinux2014. The build fails if the library needs a glibc newer than 2.17. |
+| `CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=12.0 go build -trimpath -buildmode=c-shared -ldflags='-s -w' -o dist/secretguard.dylib ./cmd/secretguard` | Builds the plugin on macOS. On Windows, run it in Git Bash with `-o dist/secretguard.dll`. |
+| `python3 scripts/package.py <library> <goos> <goarch> release` | Packages a build as the plugin store zip in `release/`, with a `.sha256` file. |
+| `python3 test/e2e/run.py release/<zip>` | Runs the plugin from a store zip in CLIProxyAPI with a mock model API. It runs on the platform of the zip. |
+| `shellcheck scripts/*.sh install.sh` | Checks the shell scripts. |
 
-The end-to-end test prints one `PASS` or `FAIL` line per check and exits with status 1 if a check fails.
+The end-to-end test downloads the CLIProxyAPI v8.1.27 release for the platform, checks it against its `checksums.txt`, and keeps it in `test/e2e/.cache`.
+It installs the plugin from the zip as the plugin store does, and runs CLIProxyAPI and the mock model API as local processes on ports 18317 and 19999.
+It prints one `PASS` or `FAIL` line per check and exits with status 1 if a check fails.
 It also reads the status page, saves a setting through the Management API, and restarts CLIProxyAPI four times:
 
 - With a `key_file` that is not there. Every request must be blocked, and the stop history must show a shutdown.
-- Without `key_file`. The plugin must make its own key with mode 0600 and redact requests.
+- Without `key_file`. The plugin must make its own key and redact requests. On Linux and macOS, the key must have mode 0600.
 - Again without `key_file`. The placeholders must stay the same.
 - After a kill. The stop history must show a stop without a shutdown.
 
@@ -96,9 +99,8 @@ Every release has a `CHANGELOG.md` entry, and the GitHub release shows that entr
 1. Add a `## [<version>] - <YYYY-MM-DD>` section at the top of [`CHANGELOG.md`](CHANGELOG.md), below the intro.
    Write only changes that a user can see, under `### Added`, `### Changed`, `### Fixed`, `### Removed`, or `### Docs`.
 2. Add a `[<version>]: <compare-url>` link at the bottom of `CHANGELOG.md`.
-3. Build with Docker and run the end-to-end test.
-4. Commit and push `main`.
-5. Run the release script. Add `--dry-run` to run every check and print the plan without a change.
+3. Commit and push `main`, and wait until the `build` workflow passes on all 6 platforms.
+4. Run the release script. Add `--dry-run` to run every check and print the plan without a change.
 
    ```sh
    scripts/release.sh <MAJOR.MINOR.PATCH>
@@ -106,15 +108,6 @@ Every release has a `CHANGELOG.md` entry, and the GitHub release shows that entr
 
 The script refuses to start unless the branch is `main`, the working tree is clean, `main` agrees with its upstream, the tag is new, `CHANGELOG.md` has the section, and `go vet` and `go test` pass.
 It then sets the version, commits `release v<version>`, tags `v<version>`, and pushes both.
-
-The push of the tag starts [`.github/workflows/release.yaml`](.github/workflows/release.yaml).
-The workflow refuses a tag that `main` does not hold, or that does not match the version.
-It builds and tests the plugin, and publishes:
-
-- The GitHub release, with the `CHANGELOG.md` section followed by the notes that GitHub generates.
-- `secretguard_<version>_linux_amd64.zip` with `secretguard.so` at its root, and `checksums.txt`. This is the format of the CLIProxyAPI plugin store.
-- A build provenance attestation for the zip file. Check it with `gh attestation verify <zip> -R OnCloud125252/cpa-secretguard`.
-- The installer image `ghcr.io/oncloud125252/cpa-secretguard:<version>`, which copies the plugin into a plugin directory.
 
 A version with a `-`, such as `1.0.0-rc.1`, is a prerelease.
 The plugin store installs only the latest release, so it does not install a prerelease.
@@ -124,3 +117,28 @@ Pick the version:
 - Patch for a fix only.
 - Minor for new behavior that a user can see, such as a new setting.
 - Major for a change that breaks a user setup.
+
+## Continuous integration
+
+[`.github/workflows/build.yaml`](.github/workflows/build.yaml) runs on each push to `main`, on each pull request, and on each tag.
+It runs one job per platform, each on a runner of that platform:
+
+| Platform | Runner | Build |
+|---|---|---|
+| linux/amd64 | `ubuntu-24.04` | Docker, manylinux2014 |
+| linux/arm64 | `ubuntu-24.04-arm` | Docker, manylinux2014 |
+| darwin/amd64 | `macos-15-intel` | Go, macOS 12 target |
+| darwin/arm64 | `macos-15` | Go, macOS 12 target |
+| windows/amd64 | `windows-2025` | Go |
+| windows/arm64 | `windows-11-arm` | Go |
+
+Each job runs `go vet` and the unit tests, builds the plugin, packages the store zip, and runs the end-to-end test on that zip.
+
+The push of a tag also starts the release job.
+It refuses a tag that `main` does not hold, or that does not match the version.
+After all 6 jobs pass, it publishes:
+
+- The GitHub release, with the `CHANGELOG.md` section followed by the notes that GitHub generates.
+- `secretguard_<version>_<goos>_<goarch>.zip` for the 6 platforms, each with only `secretguard.<so|dylib|dll>` at its root, and `checksums.txt` for all of them. This is the format of the CLIProxyAPI plugin store.
+- A build provenance attestation for each zip file. Check it with `gh attestation verify <zip> -R OnCloud125252/cpa-secretguard`.
+- The installer image `ghcr.io/oncloud125252/cpa-secretguard:<version>`, which copies the linux/amd64 plugin into a plugin directory.

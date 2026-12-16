@@ -1,7 +1,7 @@
 // Package runs keeps the history of plugin stops in the plugin data
 // directory, so it lasts across restarts of CLIProxyAPI.
 //
-// Each running plugin holds an exclusive flock on its own <id>.lock file. A
+// Each running plugin holds an exclusive file lock on its own <id>.lock file. A
 // later plugin that can take that lock knows that the run ended without a
 // shutdown, for example after a kill or a crash, and records it from the run's
 // last checkpoint. Several CLIProxyAPI processes can share one data directory:
@@ -19,8 +19,9 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
-	"syscall"
 	"time"
+
+	"github.com/gofrs/flock"
 )
 
 // KeptStops is the number of stops that the history keeps.
@@ -64,7 +65,7 @@ type Store struct {
 	id       string
 	started  time.Time
 	now      func() time.Time
-	liveness *os.File
+	liveness *flock.Flock
 
 	mu         sync.Mutex
 	checkpoint [2]int
@@ -82,13 +83,14 @@ func Open(dir string, now func() time.Time) (*Store, error) {
 		return nil, err
 	}
 	store := &Store{dir: dir, id: hex.EncodeToString(raw), started: now(), now: now}
-	liveness, err := os.OpenFile(store.livenessPath(store.id), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
+	liveness := flock.New(store.livenessPath(store.id), flock.SetPermissions(0o600))
+	locked, err := liveness.TryLock()
+	if err == nil && !locked {
+		err = errors.New("another run holds the lock")
 	}
-	if err := syscall.Flock(int(liveness.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err != nil {
 		liveness.Close()
-		return nil, fmt.Errorf("lock %s: %w", liveness.Name(), err)
+		return nil, fmt.Errorf("lock %s: %w", liveness.Path(), err)
 	}
 	store.liveness = liveness
 	err = store.update(func(current *state) {
@@ -126,16 +128,11 @@ func (s *Store) reap(current *state) {
 }
 
 func (s *Store) isAlive(id string) bool {
-	file, err := os.OpenFile(s.livenessPath(id), os.O_RDWR, 0)
-	if err != nil {
-		return false
-	}
-	defer file.Close()
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return errors.Is(err, syscall.EWOULDBLOCK)
-	}
-	syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
-	return false
+	// Without O_CREATE, a run whose lock file is gone counts as ended.
+	liveness := flock.New(s.livenessPath(id), flock.SetFlag(os.O_RDWR))
+	defer liveness.Close()
+	locked, err := liveness.TryLock()
+	return err == nil && !locked
 }
 
 // Checkpoint saves the open requests of the run, so an unclean stop can tell
@@ -190,9 +187,9 @@ func (s *Store) Close(cut, cutWithSecrets int) error {
 }
 
 func (s *Store) release() {
-	syscall.Flock(int(s.liveness.Fd()), syscall.LOCK_UN)
+	// Windows cannot remove a file that is open, so close it first.
 	s.liveness.Close()
-	os.Remove(s.liveness.Name())
+	os.Remove(s.liveness.Path())
 }
 
 // Stops returns the recorded stops, newest first.
@@ -225,15 +222,11 @@ func (s *Store) update(change func(*state)) error {
 // locked runs work while it holds the lock of the state file, so processes
 // that share the directory do not lose each other's changes.
 func (s *Store) locked(work func() error) error {
-	lock, err := os.OpenFile(filepath.Join(s.dir, stateLock), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
+	lock := flock.New(filepath.Join(s.dir, stateLock), flock.SetPermissions(0o600))
+	if err := lock.Lock(); err != nil {
 		return err
 	}
 	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return err
-	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
 	return work()
 }
 

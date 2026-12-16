@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -84,11 +85,17 @@ func TestGeneratedKeyIsMadeOnceAndKept(t *testing.T) {
 		}
 	}
 	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("key file %v, mode %v", err, info.Mode())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if dir, _ := os.Stat(filepath.Dir(path)); dir.Mode().Perm() != 0o700 {
-		t.Fatalf("key directory mode %v", dir.Mode())
+	// Windows has no Unix modes: the key file gets the access list of its directory.
+	if runtime.GOOS != "windows" {
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("key file mode %v", info.Mode())
+		}
+		if dir, _ := os.Stat(filepath.Dir(path)); dir.Mode().Perm() != 0o700 {
+			t.Fatalf("key directory mode %v", dir.Mode())
+		}
 	}
 	again, err := loadKey("")
 	if err != nil || !bytes.Equal(again, keys[0]) {

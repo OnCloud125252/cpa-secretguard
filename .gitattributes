@@ -1,0 +1,2 @@
+# Windows checkouts keep LF, so embedded files and test data match on every platform.
+* text=auto eol=lf

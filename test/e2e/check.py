@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Client side of the end-to-end test. See run.sh.
+"""Client side of the end-to-end test. See run.py.
 
 Secrets are made at run time, so this file holds nothing a scanner would report.
 It never prints a secret: failures name the check only.
@@ -243,7 +243,8 @@ def test_own_key(again):
     key = os.path.join(os.environ["E2E_DIR"], "plugins", "data", "secretguard", "key")
     first = os.path.join(os.environ["E2E_DIR"], "own-key-first.json")
     check("own key: the plugin made a key file", os.path.isfile(key))
-    if os.path.isfile(key):
+    # Windows has no Unix modes: the key file gets the access list of its directory.
+    if os.path.isfile(key) and os.name != "nt":
         check("own key: the key file has mode 0600", oct(os.stat(key).st_mode & 0o777) == "0o600")
     test_openai()
     upstream = received()
