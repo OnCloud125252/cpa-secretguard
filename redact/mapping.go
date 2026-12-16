@@ -28,6 +28,26 @@ func (m *Mapping) Len() int {
 	return len(values)
 }
 
+// Bytes estimates the memory of the mapping: the placeholders, the values,
+// and a map slot for each placeholder. The short and the long placeholder of a
+// value share the value.
+func (m *Mapping) Bytes() uint64 {
+	if m == nil {
+		return 0
+	}
+	const slotBytes = 48
+	values := make(map[string]bool, len(m.tokens))
+	total := 0
+	for placeholder, value := range m.tokens {
+		total += len(placeholder) + slotBytes
+		if !values[value] {
+			values[value] = true
+			total += len(value)
+		}
+	}
+	return uint64(total)
+}
+
 // RestoreResult describes one restored response.
 type RestoreResult struct {
 	Body []byte

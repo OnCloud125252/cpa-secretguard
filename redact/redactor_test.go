@@ -436,3 +436,24 @@ func TestExposedInNamesTheOpaqueField(t *testing.T) {
 		t.Fatalf("exposed in %v, want %v", result.Secrets[0].ExposedIn, want)
 	}
 }
+
+func TestCacheBytesFollowAddsAndEvictions(t *testing.T) {
+	detector, err := NewDetector(detect.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	redactor, err := New(Config{Key: testKey, Detector: detector, CacheEntries: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	redactor.findings("token " + fake.GitHubToken(40))
+	redactor.findings("token " + fake.GitHubToken(40))
+	if got, want := redactor.CacheStats().Bytes, uint64(cacheEntryBytes+cacheSpanBytes); got != want {
+		t.Fatalf("one entry with one span: %d bytes, want %d", got, want)
+	}
+	redactor.findings("no secret in this text 1")
+	redactor.findings("no secret in this text 2")
+	if got, want := redactor.CacheStats().Bytes, uint64(2*cacheEntryBytes); got != want {
+		t.Fatalf("after the eviction of the span: %d bytes, want %d", got, want)
+	}
+}

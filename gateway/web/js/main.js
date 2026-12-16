@@ -1,6 +1,6 @@
 import { createClient } from './api.js';
 import { element, replaceContent } from './dom.js';
-import { elapsed, formatDuration } from './format.js';
+import { elapsed, formatDuration, formatTime } from './format.js';
 import { createKeyStore } from './key.js';
 import { createOverview } from './overview.js';
 import { createSettings } from './settings.js';
@@ -96,6 +96,7 @@ function renderHeader() {
       : element('span', { class: 'badge badge--error badge--dot' }, 'Blocking all requests'),
   );
   meta.textContent = `v${status.version} · up ${formatDuration(elapsed(status.started_at, status.now))}`;
+  meta.title = `Started ${formatTime(status.started_at)}`;
 }
 
 // Only a change of protection is announced, not every refresh.

@@ -54,6 +54,14 @@ type span struct {
 	rule       string
 }
 
+// The memory of the scan cache, measured on amd64 and arm64 with 200,000
+// entries: an entry with its key, list element and map slot, and each span
+// that its value can hold. The rule names are shared with the detector.
+const (
+	cacheEntryBytes = 176
+	cacheSpanBytes  = 32
+)
+
 // Redactor is safe for concurrent use. It keeps no secret between requests.
 type Redactor struct {
 	config Config
@@ -63,21 +71,26 @@ type Redactor struct {
 	ids         func(scope, value string) (short, long string)
 	cacheHits   atomic.Uint64
 	cacheMisses atomic.Uint64
+	// spanBytes is the memory of the span slices in the cache.
+	spanBytes atomic.Int64
 }
 
-// CacheStats describes the scan cache.
+// CacheStats describes the scan cache. Bytes estimates its memory.
 type CacheStats struct {
 	Entries, Capacity int
 	Hits, Misses      uint64
+	Bytes             uint64
 }
 
 // CacheStats returns the size and the lookups of the scan cache.
 func (r *Redactor) CacheStats() CacheStats {
+	entries := r.cache.Len()
 	return CacheStats{
-		Entries:  r.cache.Len(),
+		Entries:  entries,
 		Capacity: r.config.CacheEntries,
 		Hits:     r.cacheHits.Load(),
 		Misses:   r.cacheMisses.Load(),
+		Bytes:    uint64(entries*cacheEntryBytes) + uint64(max(0, r.spanBytes.Load())),
 	}
 }
 
@@ -95,11 +108,14 @@ func New(config Config) (*Redactor, error) {
 	if config.CacheEntries <= 0 {
 		config.CacheEntries = DefaultCacheEntries
 	}
-	cache, err := lru.New[[sha256.Size]byte, []span](config.CacheEntries)
+	redactor := &Redactor{config: config}
+	cache, err := lru.NewWithEvict(config.CacheEntries, func(_ [sha256.Size]byte, spans []span) {
+		redactor.spanBytes.Add(-int64(cap(spans) * cacheSpanBytes))
+	})
 	if err != nil {
 		return nil, err
 	}
-	redactor := &Redactor{config: config, cache: cache}
+	redactor.cache = cache
 	redactor.ids = func(scope, value string) (string, string) {
 		return placeholderIDs(config.Key, scope, value)
 	}
@@ -284,6 +300,10 @@ func (r *Redactor) findings(value string) []span {
 			spans = append(spans, span{start: start, end: start + len(finding.Value), rule: finding.Rule})
 		}
 	}
-	r.cache.Add(key, spans)
+	// Another request can scan the same value at the same time. Only the
+	// first one adds it, so the memory count stays right.
+	if found, _ := r.cache.ContainsOrAdd(key, spans); !found {
+		r.spanBytes.Add(int64(cap(spans) * cacheSpanBytes))
+	}
 	return spans
 }

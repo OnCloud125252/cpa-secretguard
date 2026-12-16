@@ -51,12 +51,13 @@ type MemoryStatus struct {
 	Cache               CacheStatus `json:"cache"`
 }
 
-// CacheStatus describes the scan cache.
+// CacheStatus describes the scan cache. Bytes estimates its memory.
 type CacheStatus struct {
 	Entries  int    `json:"entries"`
 	Capacity int    `json:"capacity"`
 	Hits     uint64 `json:"hits"`
 	Misses   uint64 `json:"misses"`
+	Bytes    uint64 `json:"bytes"`
 }
 
 // RuleStatus is one rule and the secrets it replaced since the plugin
@@ -119,7 +120,7 @@ func (g *Gateway) Status() Status {
 	}
 	if redactor != nil && setupError == nil {
 		cache := redactor.CacheStats()
-		status.Memory.Cache = CacheStatus{Entries: cache.Entries, Capacity: cache.Capacity, Hits: cache.Hits, Misses: cache.Misses}
+		status.Memory.Cache = CacheStatus{Entries: cache.Entries, Capacity: cache.Capacity, Hits: cache.Hits, Misses: cache.Misses, Bytes: cache.Bytes}
 	}
 	return status
 }

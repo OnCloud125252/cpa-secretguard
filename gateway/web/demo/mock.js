@@ -285,8 +285,20 @@
     const blocked = noise(minute + 5) > 0.996 ? 1 + Math.round(noise(minute + 9) * 2) : 0;
     const large = noise(minute + 13) > 0.993;
     const memory = (34 + daylight * 18 + noise(minute + 17) * 10 + (large ? 90 + noise(minute + 19) * 70 : 0)) * 1024 * 1024;
-    const opaque = noise(minute + 29) > 0.9985 ? 1 : 0;
-    const bucket = { scanned, withSecrets, rules, blocked, memory, opaque };
+    // Since a secret got into thinking text about 46 minutes ago, the session
+    // that holds it sends it again with most requests.
+    const minutesAgo = Math.floor(Date.now() / 60000) - minute;
+    const exposed = minutesAgo <= 46 ? Math.min(withSecrets, noise(minute + 29) > 0.35 ? 1 : 0) : 0;
+    // The parts of the memory: a large request fills the heap with its copies.
+    const MIB = 1024 * 1024;
+    const runtime = (8 + noise(minute + 23) * 2) * MIB;
+    const data = 15.2 * MIB;
+    // The cache fills over the run, to the size that the status shows.
+    const cacheBytes = Math.min(61250, 20000 + (minute - Math.ceil(STARTED_AT / 60000)) * 23) * 176;
+    const rest = Math.max(0, memory - runtime - data - cacheBytes);
+    const requests = rest * (large ? 0.8 : 0.35 + noise(minute + 31) * 0.3);
+    const free = rest - requests;
+    const bucket = { scanned, withSecrets, rules, blocked, memory, exposed, requests, cacheBytes, data, free, runtime };
     minuteCache.set(minute, bucket);
     return bucket;
   }
@@ -311,20 +323,26 @@
       start: minutes[0] * 60,
       requests_scanned: buckets.map((bucket) => bucket.scanned),
       requests_with_secrets: buckets.map((bucket) => bucket.withSecrets),
+      requests_exposed: buckets.map((bucket) => bucket.exposed),
       requests_blocked: buckets.map((bucket) => bucket.blocked),
-      memory_bytes_max: buckets.map((bucket) => Math.round(bucket.memory)),
+      memory_bytes_max: buckets.map((bucket) => ['requests', 'cacheBytes', 'data', 'free', 'runtime'].reduce((total, key) => total + Math.round(bucket[key]), 0)),
+      memory_requests_bytes: buckets.map((bucket) => Math.round(bucket.requests)),
+      memory_cache_bytes: buckets.map((bucket) => Math.round(bucket.cacheBytes)),
+      memory_data_bytes: buckets.map((bucket) => Math.round(bucket.data)),
+      memory_free_bytes: buckets.map((bucket) => Math.round(bucket.free)),
+      memory_runtime_bytes: buckets.map((bucket) => Math.round(bucket.runtime)),
       rule_hits: ruleHits,
     };
   }
 
   function totals() {
-    const sums = { scanned: 0, withSecrets: 0, blocked: 0, opaque: 0, rules: {} };
+    const sums = { scanned: 0, withSecrets: 0, blocked: 0, exposed: 0, rules: {} };
     for (const minute of completeMinutes()) {
       const bucket = minuteBucket(minute);
       sums.scanned += bucket.scanned;
       sums.withSecrets += bucket.withSecrets;
       sums.blocked += bucket.blocked;
-      sums.opaque += bucket.opaque;
+      sums.exposed += bucket.exposed;
       for (const [rule, count] of Object.entries(bucket.rules)) sums.rules[rule] = (sums.rules[rule] ?? 0) + count;
     }
     return sums;
@@ -368,7 +386,7 @@
         requests_scanned: sums.scanned,
         requests_with_secrets: sums.withSecrets,
         secrets_replaced: secretsReplaced,
-        opaque_exposures: sums.opaque,
+        requests_exposed: sums.exposed,
         blocked: { secretguard_malformed_json: sums.blocked, secretguard_internal: applied.error ? 42 : 0 },
         restored_response: Math.round(secretsReplaced * 0.13),
         restored_stream: Math.round(secretsReplaced * 1.09),
@@ -380,7 +398,7 @@
         in_flight_with_secrets: 1 + Math.floor(Math.random() * 2),
         memory_bytes: Math.round((38 + Math.random() * 6) * 1024 * 1024),
         memory_limit_bytes: limit,
-        cache: { ...cache, capacity: effective?.scan_cache_entries ?? 200000 },
+        cache: { ...cache, capacity: effective?.scan_cache_entries ?? 200000, bytes: cache.entries * 176 },
       },
       history: history(),
       rules,

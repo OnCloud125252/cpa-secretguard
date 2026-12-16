@@ -265,8 +265,10 @@ def test_recent_secrets():
     check("recent: records the minute", github.get("seen_minutes", [])[-1:] in ([minute], [minute - 60]))
     check("recent: marks the secret in a signed field", github.get("exposed") is True and aws.get("exposed") is False)
     check("recent: names the signed field", github.get("exposed_in") == ["thinking"] and aws.get("exposed_in") == [])
-    summary = (status() or {}).get("recent_secrets", {})
+    current = status() or {}
+    summary = current.get("recent_secrets", {})
     check("recent: the status counts the list", summary == {"enabled": True, "count": 2, "exposed": 1})
+    check("status: counts the request sent unchanged", current.get("counters", {}).get("requests_exposed", 0) >= 1)
 
     code, _, raw = management("POST", RECENT + "/forget", {"id": aws.get("id", "")})
     after = json.loads(raw) if code == 200 else {}

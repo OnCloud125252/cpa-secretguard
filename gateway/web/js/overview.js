@@ -28,7 +28,7 @@ export function createOverview({ client, onOpenSettings, onToggleRule, onTurnOff
   const clearPin = () => setPinned(null);
   const trends = createTrends({ onPick: setPinned });
   const requestsBody = element('div', { class: 'card__body' });
-  const memoryBody = element('div', { class: 'card__body' });
+  const cacheBody = element('div', { class: 'card__body' });
   const pluginBody = element('div', { class: 'card__body' });
   const stops = createStopsCard();
   const rules = createRulesCard({ onToggle: onToggleRule, onOpenSettings, onClearPin: clearPin });
@@ -39,10 +39,15 @@ export function createOverview({ client, onOpenSettings, onToggleRule, onTurnOff
     { class: 'stack' },
     element('div', null, element('h2', { class: 'section-caption' }, 'Since the plugin started'), stats.element),
     trends.element,
-    element('div', { class: 'grid grid--three' }, card('Requests', null, requestsBody), card('Memory', null, memoryBody), card('Plugin', null, pluginBody)),
+    element(
+      'div',
+      { class: 'grid grid--details' },
+      card('Requests', null, requestsBody),
+      element('div', { class: 'stack' }, card('Scan cache', null, cacheBody), card('Plugin', null, pluginBody)),
+    ),
     recent.element,
-    stops.element,
     rules.element,
+    stops.element,
   );
   content.hidden = true;
   const panel = element('section', { class: 'stack', id: 'panel-overview', role: 'tabpanel', 'aria-labelledby': 'tab-overview' }, alerts, loading, content);
@@ -73,7 +78,7 @@ export function createOverview({ client, onOpenSettings, onToggleRule, onTurnOff
     stats.update(status);
     trends.update(status);
     replaceContent(requestsBody, requestRows(status));
-    replaceContent(memoryBody, memoryContent(status));
+    replaceContent(cacheBody, cacheContent(status));
     replaceContent(pluginBody, pluginRows(status));
     stops.update(status, shutdownTimeout);
     rules.update(status);
@@ -146,15 +151,15 @@ function createStats() {
       else blocked.hint.textContent = 'no request blocked';
       // Signed fields, such as thinking text, cannot change without breaking
       // their signature, so a secret in them goes upstream as it is.
-      const exposures = counters.opaque_exposures ?? 0;
-      unchanged.value.textContent = formatNumber(exposures);
-      unchanged.container.classList.toggle('stat--warning', exposures > 0);
-      unchanged.container.title = 'Signed fields, such as thinking text, go to the model API unchanged, because the provider checks their signature.';
-      let hint = 'no secret was in a signed field';
-      if (exposures > 0) {
+      const exposed = counters.requests_exposed ?? 0;
+      unchanged.value.textContent = formatNumber(exposed);
+      unchanged.container.classList.toggle('stat--warning', exposed > 0);
+      unchanged.container.title = 'Requests in which a signed field, such as thinking text, held a secret. Signed fields go to the model API unchanged, because the provider checks their signature.';
+      let hint = 'no request had a secret in a signed field';
+      if (exposed > 0) {
         hint = status.recent_secrets?.enabled
-          ? 'signed fields held a secret. Start a new session to remove it.'
-          : 'signed fields held a secret. Turn on Show recent secrets in Settings to see which.';
+          ? 'requests had a secret in a signed field. Start a new session to remove it.'
+          : 'requests had a secret in a signed field. Turn on Show recent secrets in Settings to see which.';
       }
       unchanged.hint.textContent = hint;
     },
@@ -184,14 +189,27 @@ function requestRows(status) {
   ]);
 }
 
-function memoryContent(status) {
-  const { memory } = status;
-  const cache = memory.cache;
+// cacheContent describes the scan cache. The memory of the plugin is on the
+// Trends chart, with its parts.
+function cacheContent(status) {
+  const cache = status.memory.cache;
   const lookups = cache.hits + cache.misses;
   return [
-    rows([{ label: 'Scan cache hit rate', value: formatPercent(cache.hits, lookups), title: `${formatNumber(cache.hits)} of ${formatNumber(lookups)} lookups` }]),
-    meter('Go memory now', `${formatBytes(memory.memory_bytes)} of ${formatBytes(memory.memory_limit_bytes)}`, memory.memory_bytes / memory.memory_limit_bytes),
-    meter('Scan cache', `${formatNumber(cache.entries)} of ${formatNumber(cache.capacity)}`, cache.entries / cache.capacity),
+    rows([
+      {
+        label: 'Hit rate',
+        value: formatPercent(cache.hits, lookups),
+        title: `${formatNumber(cache.hits)} of ${formatNumber(lookups)} lookups. A hit skips the scan of a string value that the plugin saw before, such as history that the client sends again.`,
+      },
+    ]),
+    meter('Entries', `${formatNumber(cache.entries)} of ${formatNumber(cache.capacity)}`, cache.entries / cache.capacity),
+    rows([
+      {
+        label: 'Memory',
+        value: `about ${formatBytes(cache.bytes)}`,
+        title: `About 176 bytes per entry. When it is full: about ${formatBytes(cache.capacity * 176)}.`,
+      },
+    ]),
   ];
 }
 
@@ -212,14 +230,14 @@ function meter(label, valueText, ratio) {
   );
 }
 
+// pluginRows leaves out the version and the start time: the page header
+// shows them.
 function pluginRows(status) {
   const key = status.config.key;
   let keySource = '-';
   if (key?.source === 'own') keySource = 'Made by the plugin';
   else if (key?.source === 'file') keySource = 'From key_file';
   return rows([
-    { label: 'Version', value: status.version },
-    { label: 'Started', value: formatTime(status.started_at) },
     { label: 'Settings applied', value: formatTime(status.config.applied_at), title: 'The last time the plugin read its settings from CLIProxyAPI.' },
     { label: 'Placeholder key', value: keySource },
     { label: 'Key file', value: key?.path ? breakablePath(key.path) : '-', stacked: true },

@@ -12,8 +12,14 @@ function history(start, minutes) {
     start,
     requests_scanned: indexes.map((index) => index + 1),
     requests_with_secrets: indexes.map(() => 1),
+    requests_exposed: indexes.map((index) => (index % 2 === 0 ? 1 : 0)),
     requests_blocked: indexes.map((index) => (index === 2 ? 1 : 0)),
-    memory_bytes_max: indexes.map((index) => index),
+    memory_bytes_max: indexes.map((index) => index * 10),
+    memory_requests_bytes: indexes.map((index) => index * 3),
+    memory_cache_bytes: indexes.map((index) => index * 2),
+    memory_data_bytes: indexes.map((index) => index),
+    memory_free_bytes: indexes.map((index) => index * 3),
+    memory_runtime_bytes: indexes.map((index) => index),
   };
 }
 
@@ -25,14 +31,20 @@ describe('rebucket', () => {
     assert.deepEqual(columns.requests_scanned, [6, 7, 8, 9, 10]);
   });
 
-  it('sums counts and keeps the highest memory value per bucket', () => {
+  it('sums counts and keeps the highest memory sample per bucket, with its parts', () => {
     const start = 600_000;
     const columns = rebucket(history(start, 10), 3600, 300, start + 10 * 60);
     assert.deepEqual(columns.time, [start, start + 300]);
     assert.deepEqual(columns.requests_scanned, [1 + 2 + 3 + 4 + 5, 6 + 7 + 8 + 9 + 10]);
     assert.deepEqual(columns.requests_with_secrets, [5, 5]);
     assert.deepEqual(columns.requests_blocked, [1, 0]);
-    assert.deepEqual(columns.memory_bytes_max, [4, 9]);
+    assert.deepEqual(columns.requests_exposed, [3, 2]);
+    assert.deepEqual(columns.memory_bytes_max, [40, 90]);
+    assert.deepEqual(columns.memory_requests_bytes, [12, 27]);
+    assert.deepEqual(columns.memory_cache_bytes, [8, 18]);
+    assert.deepEqual(columns.memory_data_bytes, [4, 9]);
+    assert.deepEqual(columns.memory_free_bytes, [12, 27]);
+    assert.deepEqual(columns.memory_runtime_bytes, [4, 9]);
   });
 
   it('leaves out buckets with missing minutes at both ends', () => {

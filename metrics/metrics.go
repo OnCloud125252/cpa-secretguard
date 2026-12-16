@@ -19,9 +19,10 @@ type Totals struct {
 	RequestsWithSecrets uint64 `json:"requests_with_secrets"`
 	// SecretsReplaced counts distinct secret values, once per request.
 	SecretsReplaced uint64 `json:"secrets_replaced"`
-	// OpaqueExposures counts signed values, such as thinking text, that held a
-	// secret of their request. They go upstream unchanged.
-	OpaqueExposures uint64 `json:"opaque_exposures"`
+	// RequestsExposed counts scanned requests in which a signed value, such as
+	// thinking text, held a secret of the request. Signed values go upstream
+	// unchanged, so the secret did too.
+	RequestsExposed uint64 `json:"requests_exposed"`
 	// Blocked counts blocked requests by error code.
 	Blocked map[string]uint64 `json:"blocked"`
 	// RestoredResponse and RestoredStream count placeholders put back in
@@ -35,16 +36,44 @@ type Totals struct {
 }
 
 // History is the minute history, oldest first. Each column has one value per
-// complete minute from Start. RuleHits holds [minute offset, count] pairs for
-// the minutes in which a rule replaced secrets.
+// complete minute from Start. The memory columns are the parts of the highest
+// sample of each minute, so they add up to MemoryBytesMax. RuleHits holds
+// [minute offset, count] pairs for the minutes in which a rule replaced
+// secrets.
 type History struct {
 	IntervalSeconds     int                   `json:"interval_seconds"`
 	Start               int64                 `json:"start"`
 	RequestsScanned     []uint64              `json:"requests_scanned"`
 	RequestsWithSecrets []uint64              `json:"requests_with_secrets"`
+	RequestsExposed     []uint64              `json:"requests_exposed"`
 	RequestsBlocked     []uint64              `json:"requests_blocked"`
 	MemoryBytesMax      []uint64              `json:"memory_bytes_max"`
+	MemoryRequestsBytes []uint64              `json:"memory_requests_bytes"`
+	MemoryCacheBytes    []uint64              `json:"memory_cache_bytes"`
+	MemoryDataBytes     []uint64              `json:"memory_data_bytes"`
+	MemoryFreeBytes     []uint64              `json:"memory_free_bytes"`
+	MemoryRuntimeBytes  []uint64              `json:"memory_runtime_bytes"`
 	RuleHits            map[string][][2]int64 `json:"rule_hits"`
+}
+
+// MemorySample splits the memory that the Go memory limit counts by what it
+// is for. Requests is the work on requests: request bodies and their copies
+// during and after a scan, until the garbage collector frees them, and the
+// mappings of open requests. Cache is the scan cache. Data is the rest of the
+// live heap: the rules, the list of recent secrets and other plugin data. Free
+// is heap that the Go runtime keeps for new objects. Runtime is goroutine
+// stacks and the data of the garbage collector and the runtime.
+type MemorySample struct {
+	Requests uint64
+	Cache    uint64
+	Data     uint64
+	Free     uint64
+	Runtime  uint64
+}
+
+// Total is the memory that the Go memory limit counts.
+func (sample MemorySample) Total() uint64 {
+	return sample.Requests + sample.Cache + sample.Data + sample.Free + sample.Runtime
 }
 
 // Snapshot is a copy of the counts at one moment.
@@ -59,8 +88,9 @@ type minute struct {
 	at          int64
 	scanned     uint64
 	withSecrets uint64
+	exposed     uint64
 	blocked     uint64
-	memoryMax   uint64
+	memoryMax   MemorySample
 	rules       map[string]uint64
 }
 
@@ -99,8 +129,9 @@ func (r *Recorder) bucket() *minute {
 }
 
 // Scanned records a checked request. rules holds the distinct secrets of the
-// request per rule ID.
-func (r *Recorder) Scanned(rules map[string]int, opaqueExposures int) {
+// request per rule ID. exposed tells that a signed value of the request held
+// one of them.
+func (r *Recorder) Scanned(rules map[string]int, exposed bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	bucket := r.bucket()
@@ -110,7 +141,10 @@ func (r *Recorder) Scanned(rules map[string]int, opaqueExposures int) {
 		r.totals.RequestsWithSecrets++
 		bucket.withSecrets++
 	}
-	r.totals.OpaqueExposures += uint64(opaqueExposures)
+	if exposed {
+		r.totals.RequestsExposed++
+		bucket.exposed++
+	}
 	for rule, count := range rules {
 		r.totals.SecretsReplaced += uint64(count)
 		r.ruleHits[rule] += uint64(count)
@@ -161,12 +195,14 @@ func (r *Recorder) Expired(count int) {
 }
 
 // Memory records a sample of the plugin's memory. Each minute keeps its
-// highest sample.
-func (r *Recorder) Memory(bytes uint64) {
+// highest sample, with its parts.
+func (r *Recorder) Memory(sample MemorySample) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	bucket := r.bucket()
-	bucket.memoryMax = max(bucket.memoryMax, bytes)
+	if sample.Total() > bucket.memoryMax.Total() {
+		bucket.memoryMax = sample
+	}
 }
 
 // Snapshot returns a copy of the counts. The history ends with the last
@@ -190,8 +226,14 @@ func (r *Recorder) Snapshot() Snapshot {
 	count := max(0, int(last-first+1))
 	history.RequestsScanned = make([]uint64, count)
 	history.RequestsWithSecrets = make([]uint64, count)
+	history.RequestsExposed = make([]uint64, count)
 	history.RequestsBlocked = make([]uint64, count)
 	history.MemoryBytesMax = make([]uint64, count)
+	history.MemoryRequestsBytes = make([]uint64, count)
+	history.MemoryCacheBytes = make([]uint64, count)
+	history.MemoryDataBytes = make([]uint64, count)
+	history.MemoryFreeBytes = make([]uint64, count)
+	history.MemoryRuntimeBytes = make([]uint64, count)
 	for index := range count {
 		at := first + int64(index)
 		slot := &r.minutes[at%int64(len(r.minutes))]
@@ -200,8 +242,14 @@ func (r *Recorder) Snapshot() Snapshot {
 		}
 		history.RequestsScanned[index] = slot.scanned
 		history.RequestsWithSecrets[index] = slot.withSecrets
+		history.RequestsExposed[index] = slot.exposed
 		history.RequestsBlocked[index] = slot.blocked
-		history.MemoryBytesMax[index] = slot.memoryMax
+		history.MemoryBytesMax[index] = slot.memoryMax.Total()
+		history.MemoryRequestsBytes[index] = slot.memoryMax.Requests
+		history.MemoryCacheBytes[index] = slot.memoryMax.Cache
+		history.MemoryDataBytes[index] = slot.memoryMax.Data
+		history.MemoryFreeBytes[index] = slot.memoryMax.Free
+		history.MemoryRuntimeBytes[index] = slot.memoryMax.Runtime
 		for rule, hits := range slot.rules {
 			history.RuleHits[rule] = append(history.RuleHits[rule], [2]int64{int64(index), int64(hits)})
 		}

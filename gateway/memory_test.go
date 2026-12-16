@@ -15,6 +15,8 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 
 	"secretguard/internal/fake"
+
+	stats "secretguard/metrics"
 )
 
 // memoryBody returns a Claude request of about size bytes: an image, or text in
@@ -79,6 +81,39 @@ func TestMemoryPerRequest(t *testing.T) {
 			fmt.Printf("%s %3d MiB: call %4d MiB, allocated %5d MiB, peak heap +%5d MiB, reply %4d MiB, %s\n", kind, mib,
 				len(call)>>20, (after.TotalAlloc-before.TotalAlloc)>>20, (peak.Load()-before.HeapInuse)>>20, len(reply)>>20, elapsed.Round(time.Millisecond))
 			plugin.Gateway().Complete(pluginapi.RequestCompletion{RequestID: "m"})
+		}
+	}
+}
+
+func TestSplitMemoryAddsUpToTheTotal(t *testing.T) {
+	cases := []struct {
+		name        string
+		memory      runtimeMemory
+		cache, data uint64
+		want        stats.MemorySample
+	}{
+		{
+			name:   "request work is every other heap object",
+			memory: runtimeMemory{total: 100, objects: 70, free: 20},
+			cache:  25, data: 15,
+			want: stats.MemorySample{Requests: 30, Cache: 25, Data: 15, Free: 20, Runtime: 10},
+		},
+		{
+			name:   "estimates larger than the heap objects",
+			memory: runtimeMemory{total: 100, objects: 30, free: 20},
+			cache:  25, data: 15,
+			want: stats.MemorySample{Requests: 0, Cache: 25, Data: 5, Free: 20, Runtime: 50},
+		},
+		{
+			name:   "free heap above the total",
+			memory: runtimeMemory{total: 50, objects: 40, free: 20},
+			want:   stats.MemorySample{Requests: 40, Free: 10},
+		},
+	}
+	for _, test := range cases {
+		got := splitMemory(test.memory, test.cache, test.data)
+		if got != test.want || got.Total() != test.memory.total {
+			t.Errorf("%s: %+v (total %d), want %+v", test.name, got, got.Total(), test.want)
 		}
 	}
 }

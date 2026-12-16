@@ -16,11 +16,18 @@ The newest release is at the top.
   - Turn off the rule of a false detection from its row.
   - Secrets that went to the model API unchanged in a signed field are marked, with an alert to rotate them, and stay in the list until you forget them.
     The mark names the fields that held the secret, such as `thinking` or `reasoning_content`, and explains why the plugin cannot change them.
-- Click a trend chart to pin that time. The Rules table and the recent secrets show that time only, until you clear it.
   - The list is in the plugin memory only. It is cleared when the setting is off, when the settings break, and when CLIProxyAPI restarts.
+- Click a trend chart to pin that time. The Rules table and the recent secrets show that time only, until you clear it.
+- A strip under the requests chart marks the minutes in which a request sent a secret unchanged in a signed field.
+- The memory chart splits the memory of the plugin by what it is for: plugin data, the scan cache, the work on requests, free heap, and the Go runtime.
+  The Scan cache card shows the memory of the cache.
 
 ### Changed
 
+- **Sent unchanged** on the status page counts requests, not signed values. One request with a secret in 3 thinking blocks counts once.
+- The Memory card is now the Scan cache card. The memory of the plugin is on the memory chart, with its parts. The version and the start time are in the page header only.
+- The memory chart scales to the memory of the plugin, not to the memory limit. The limit line shows when the memory comes near it.
+- Plugin stops are at the bottom of the Overview tab.
 - The Linux build needs glibc 2.17 or later, as the CLIProxyAPI Linux release does. Before, it was built on Debian bookworm, and older systems could not load it.
 - The macOS build needs macOS 12 or later.
 

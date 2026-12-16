@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
 	"sync"
@@ -51,6 +52,9 @@ type Gateway struct {
 	now        func() time.Time
 	config     configState
 	cancels    []cancel
+	// dataBytes is the live heap of the plugin's own data, mainly the compiled
+	// rules, measured when the settings change. See measureData.
+	dataBytes uint64
 
 	metrics   *stats.Recorder
 	startedAt time.Time
@@ -106,6 +110,14 @@ func New() *Gateway {
 // fail registration: CLIProxyAPI would then run without the plugin and send
 // secrets upstream. Instead the gateway blocks requests and says why.
 func (g *Gateway) Configure(raw []byte) error {
+	if err := g.apply(raw); err != nil {
+		return err
+	}
+	g.measureData()
+	return nil
+}
+
+func (g *Gateway) apply(raw []byte) error {
 	config, err := parseConfig(raw)
 	var ready setup
 	if err == nil {
@@ -163,9 +175,9 @@ func (g *Gateway) InterceptRequest(req pluginapi.RequestInterceptRequest) (respo
 	if err := g.remember(req.RequestID, result.Mapping); err != nil {
 		return g.Block(req.SourceFormat, err)
 	}
-	g.metrics.Scanned(result.Rules, result.OpaqueExposures)
+	g.metrics.Scanned(result.Rules, result.OpaqueExposures > 0)
 	g.recordRecent(result.Secrets)
-	g.metrics.Memory(memoryInUse())
+	g.metrics.Memory(g.memorySample())
 	defer releaseMemory(len(req.Body))
 	if len(result.Edits) == 0 {
 		return pluginapi.RequestInterceptResponse{}
@@ -400,7 +412,7 @@ func (g *Gateway) loop(stop <-chan struct{}, done chan<- struct{}) {
 		case <-stop:
 			return
 		case at := <-samples.C:
-			g.metrics.Memory(memoryInUse())
+			g.metrics.Memory(g.memorySample())
 			if at.Sub(lastCheckpoint) >= checkpointInterval {
 				lastCheckpoint = at
 				g.checkpoint()
@@ -459,17 +471,97 @@ func (g *Gateway) Stop() {
 var memorySamples = []metrics.Sample{
 	{Name: "/memory/classes/total:bytes"},
 	{Name: "/memory/classes/heap/released:bytes"},
+	{Name: "/memory/classes/heap/objects:bytes"},
+	{Name: "/memory/classes/heap/free:bytes"},
+	{Name: "/memory/classes/heap/unused:bytes"},
+	{Name: "/gc/heap/live:bytes"},
 }
 
 var memoryMutex sync.Mutex
 
-// memoryInUse returns the memory that the Go memory limit counts: all memory
-// of the plugin's runtime, less the heap that it gave back to the system.
-func memoryInUse() uint64 {
+// runtimeMemory is what the Go runtime reports about the plugin's memory.
+// Total is the memory that the Go memory limit counts: all memory of the
+// runtime, less the heap that it gave back to the system. Live is the heap
+// that the last garbage collection kept.
+type runtimeMemory struct {
+	total, objects, free, live uint64
+}
+
+func readRuntimeMemory() runtimeMemory {
 	memoryMutex.Lock()
 	defer memoryMutex.Unlock()
 	metrics.Read(memorySamples)
-	return memorySamples[0].Value.Uint64() - memorySamples[1].Value.Uint64()
+	value := func(index int) uint64 { return memorySamples[index].Value.Uint64() }
+	return runtimeMemory{
+		total:   value(0) - value(1),
+		objects: value(2),
+		// Unused is the free space inside spans that hold objects: the runtime
+		// keeps it for new objects, as it keeps free spans.
+		free: value(3) + value(4),
+		live: value(5),
+	}
+}
+
+// splitMemory splits the memory by what it is for. The Go runtime cannot say
+// which part of the plugin owns an object. cache estimates the scan cache, and
+// data is the plugin's own data from measureData. Every other heap object is
+// work on requests: request bodies and their copies during and after a scan,
+// until the garbage collector frees them, and the mappings of open requests.
+// The parts add up to total.
+func splitMemory(memory runtimeMemory, cache, data uint64) stats.MemorySample {
+	cache = min(cache, memory.objects)
+	data = min(data, memory.objects-cache)
+	free := min(memory.free, memory.total-min(memory.total, memory.objects))
+	return stats.MemorySample{
+		Requests: memory.objects - cache - data,
+		Cache:    cache,
+		Data:     data,
+		Free:     free,
+		Runtime:  memory.total - min(memory.total, memory.objects+free),
+	}
+}
+
+// measureData measures the plugin's own data: the live heap after a garbage
+// collection, less the scan cache and the mappings of open requests. It runs
+// when the settings change, because the rules change only then, and a
+// collection then costs a few milliseconds. The live heap of an ordinary
+// collection would also hold the bodies of requests that a scan holds at that
+// moment.
+func (g *Gateway) measureData() {
+	runtime.GC()
+	live := readRuntimeMemory().live
+	cache, open := g.knownMemory()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.dataBytes = live - min(live, cache+open)
+}
+
+// knownMemory estimates the scan cache and the mappings of open requests.
+func (g *Gateway) knownMemory() (cache, open uint64) {
+	g.mu.Lock()
+	redactor, setupError := g.redactor, g.setupError
+	for _, entry := range g.requests {
+		open += entry.mapping.Bytes()
+	}
+	g.mu.Unlock()
+	if redactor != nil && setupError == nil {
+		cache = redactor.CacheStats().Bytes
+	}
+	return cache, open
+}
+
+// memorySample splits the memory of the plugin now.
+func (g *Gateway) memorySample() stats.MemorySample {
+	cache, _ := g.knownMemory()
+	g.mu.Lock()
+	data := g.dataBytes
+	g.mu.Unlock()
+	return splitMemory(readRuntimeMemory(), cache, data)
+}
+
+// memoryInUse returns the memory that the Go memory limit counts.
+func memoryInUse() uint64 {
+	return readRuntimeMemory().total
 }
 
 // largeRequest is the body size after which the plugin hands freed memory back

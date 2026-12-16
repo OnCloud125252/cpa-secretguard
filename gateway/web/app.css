@@ -39,7 +39,9 @@
   --chart-scanned: #0e3f66;
   --chart-secrets: #d97706;
   --chart-blocked: #c43a2c;
+  --chart-exposed: #9333b0;
   --chart-memory: #0e3f66;
+  --chart-cache: #0f7f73;
   --chart-limit: #6a6970;
 }
 
@@ -84,7 +86,9 @@
   --chart-scanned: #5fa8de;
   --chart-secrets: #eda93a;
   --chart-blocked: #ee6a58;
+  --chart-exposed: #c98be0;
   --chart-memory: #5fa8de;
+  --chart-cache: #3cc4b4;
   --chart-limit: #858794;
 }
 
@@ -314,6 +318,11 @@ code,
 
 .grid--stats {
   grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+}
+
+.grid--details {
+  grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
+  align-items: start;
 }
 
 .grid--three {
@@ -939,11 +948,21 @@ code,
 }
 
 .trend {
+  display: grid;
+  grid-row: span 2;
+  /* The header and the plot of side-by-side charts share 2 rows, so the plots
+     start at the same height when one legend wraps. */
+  grid-template-rows: subgrid;
+  row-gap: 0;
   min-width: 0;
 }
 
 .trend__header {
   margin-bottom: 4px;
+}
+
+.trend__plot {
+  align-self: end;
 }
 
 .trend__title-row {
@@ -1008,6 +1027,18 @@ code,
   height: 0;
   border-top: 2px dashed var(--swatch);
   background: none;
+}
+
+.trend__swatch--area {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.trend__swatch--strip {
+  width: 12px;
+  height: 6px;
+  border-radius: 1px;
 }
 
 .trend__swatch--dot {
