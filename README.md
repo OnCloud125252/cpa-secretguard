@@ -259,7 +259,16 @@ The **Settings** tab edits the keys of [Configuration](#configuration).
 Before it saves, the plugin checks the new settings, so that a mistake does not make it block every request.
 The page saves to `config.yaml` through the Management API, and the plugin uses the new settings within seconds, without a restart.
 If someone else changed `config.yaml` after the page read it, the page does not save, and it names the changed keys.
-**Test a value** shows which rules find a secret in a text, and whether the plugin would replace it, with the settings in the form.
+**Test a text** sits beside the form on a wide screen.
+It shows which rules find a secret in a text, and whether the plugin would replace it, with the settings in the form.
+It runs again after each change of the text or of the form, and marks each value in the text.
+A click on the rule of a value shows that rule in the form.
+
+The plugin checks the form while you edit it, and an error shows at its field when you leave the field.
+Each card shows **Changed** and the number of its errors.
+The bar at the bottom lists the changes that are not saved, and a click on one moves to its field.
+⌘S or Ctrl+S saves.
+Each ruleset lists its rules with a switch each, and a filter, so you turn a rule off without typing its ID.
 
 The counts and trends start again at each start of the plugin, and the trends keep the last 48 hours.
 The page asks only for the history of the time ranges that it shows, so a refresh every 5 seconds stays small.
@@ -323,7 +332,7 @@ It keeps only the ID of the value, which is a keyed hash, as a placeholder is.
 
 The watch costs time: while the list is on, a scan of a new text takes longer, about 1.6 times as long in a test with 40 KB of code.
 History that the client sends again comes from the scan cache, so it is not scanned again.
-**Test a value** on the Settings tab also shows the watch values of a text.
+**Test a text** on the Settings tab also shows the watch values of a text.
 The watch finds only what its patterns describe, so some secrets still go through unnoticed.
 
 Before you turn on the list, know these risks:
@@ -473,7 +482,7 @@ This is the message when `key_file` names a file that is not there:
 - **Memory use.** A scan holds about 3 copies of the request body. Set `max_body_bytes` below one third of the memory that is free for CLIProxyAPI.
 - **Status page in Home mode.** When `home.enabled` is true, CLIProxyAPI does not serve plugin pages or the Management API, so the status page is not available.
 - **The page itself is public.** CLIProxyAPI serves plugin pages without authentication. The page holds no data: everything it shows comes from the Management API, which needs the management key.
-- **Recent secrets show only what the plugin found.** A secret that no rule and no watch rule matches is not in the list. Use **Test a value** on the Settings tab to check a value that is missing.
+- **Recent secrets show only what the plugin found.** A secret that no rule and no watch rule matches is not in the list. Use **Test a text** on the Settings tab to check a value that is missing.
 
 ## Contributing
 

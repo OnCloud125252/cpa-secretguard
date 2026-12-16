@@ -25,7 +25,7 @@ The newest release is at the top.
   Each row has a fix: turn the rule on, or add an extra rule for the key name.
   **Not a secret** hides a value until the list is turned off or CLIProxyAPI restarts.
   Each row of the list also shows the key name before the value.
-  **Test a value** shows the watch values of a text.
+  **Test a text** shows the watch values of a text.
 - Click a trend chart to pin one minute, or drag across it to pin a range. The Rules table and the recent secrets show that time only, until you clear it.
 - Click a legend item to show only that item on its chart, or ⌘ or Ctrl and click to add or remove one. The scale fits the shown items.
 - Pinch, or Ctrl or ⌘ and scroll, to zoom the charts. Swipe or Shift and scroll to move. Double-click or **Reset zoom** to show the whole range.
@@ -46,6 +46,14 @@ The newest release is at the top.
   Allowed values are not in the list of recent secrets.
 - The Settings tab has a **General** card with the limits and the switch for the recent secrets, and one card for each section of the rules.
   A ruleset that comes with the plugin has **Edit a copy**, and a TOML can come from a file.
+  - Each ruleset and extra rule is a row that opens to its editor.
+    A ruleset lists its rules with a switch each and a filter, in place of a list of rule IDs to type.
+  - **Add ruleset** offers the bundled rulesets that are not in use.
+  - **Test a text** sits beside the form on a wide screen, runs as you type, and marks each value in the text. A click on a rule shows it in the form.
+  - The plugin checks the form while you edit it. Errors show at their field when you leave it, and each card shows **Changed** and its number of errors.
+  - The bar at the bottom lists the changes that are not saved, moves to the next error, and saves with ⌘S or Ctrl+S.
+  - The warnings about the key file and the recent secrets show when you change that setting.
+  - **Turn off rule** and **Turn on rule** in the recent secrets show the switch of that rule.
 - The private key detector is a rule of the `secretguard` ruleset. A private key keeps no characters in the recent secrets, whatever rule finds it.
 
 - **Sent unchanged** on the status page counts requests, not signed values. One request with a secret in 3 thinking blocks counts once.

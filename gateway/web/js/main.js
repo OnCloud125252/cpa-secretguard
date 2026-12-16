@@ -34,15 +34,9 @@ const overview = createOverview({
   },
   // From the list of recent secrets: the person checks and saves the change
   // on the Settings tab.
-  onTurnOffRule: (id) => {
-    settings.setRuleDisabled(id, true);
-    selectTab('settings', { focus: true });
-  },
+  onTurnOffRule: (id) => openRule(id, true),
   onRangeChange: () => refreshStatus(),
-  onTurnOnRule: (id) => {
-    settings.setRuleDisabled(id, false);
-    selectTab('settings', { focus: true });
-  },
+  onTurnOnRule: (id) => openRule(id, false),
   // A suggested extra rule for a value that no rule replaced. The person
   // checks it on the Settings tab, and it applies only after a save.
   onAddRule: (rule) => {
@@ -55,6 +49,14 @@ const settings = createSettings({
   onSaved: pollUntilApplied,
   onDraftChange: (draft) => overview.setRulesDraft(draft),
 });
+
+// openRule changes a rule in the draft and shows its switch on the Settings
+// tab, where the person checks and saves the change.
+function openRule(id, disabled) {
+  settings.setRuleDisabled(id, disabled);
+  selectTab('settings');
+  if (!settings.revealRule(id)) selectTab('settings', { focus: true });
+}
 
 async function pollUntilApplied() {
   while (settings.isWaiting()) {

@@ -256,6 +256,143 @@ export function withRuleDisabled(text, id, disabled) {
   return kept.join('\n');
 }
 
+// TOML_HEADER and TOML_STRING_KEY read the lines of a gitleaks configuration
+// that rulesetRules needs: table headers, and id and description keys with a
+// basic or a literal string.
+const TOML_HEADER = /^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(?:#.*)?$/;
+const TOML_STRING_KEY = /^\s*(id|description)\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')/;
+
+function tomlString(text) {
+  if (text.startsWith("'")) return text.slice(1, -1);
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text.slice(1, -1);
+  }
+}
+
+// rulesetRules lists the rules of a gitleaks configuration in TOML, in their
+// order: [{ id, description }]. It reads only the keys of each [[rules]]
+// table, not the keys of its sub-tables such as [[rules.allowlists]]. The
+// plugin checks the whole TOML: this list only helps to pick rules.
+export function rulesetRules(toml) {
+  const rules = [];
+  let current = null;
+  for (const line of String(toml ?? '').split('\n')) {
+    const header = TOML_HEADER.exec(line);
+    if (header) {
+      current = header[1] === 'rules' && /^\s*\[\[/.test(line) ? { id: '', description: '' } : null;
+      if (current) rules.push(current);
+      continue;
+    }
+    const key = current && TOML_STRING_KEY.exec(line);
+    if (key) current[key[1]] = tomlString(key[2]);
+  }
+  return rules.filter((rule) => rule.id);
+}
+
+// GENERAL_SETTINGS are the settings on the General card.
+const GENERAL_SETTINGS = new Set(['key_file', 'show_recent_secrets', ...NUMBER_SETTINGS.map((setting) => setting.name)]);
+
+// sectionOf returns the card of an error field or a change target: general,
+// or a rule section.
+export function sectionOf(field) {
+  const rule = /^rules\.(\w+)\./.exec(field ?? '');
+  if (rule && RULE_SECTIONS.includes(rule[1])) return rule[1];
+  return GENERAL_SETTINGS.has(String(field ?? '').split('.')[0]) ? 'general' : null;
+}
+
+function numberText(text, unit) {
+  const parsed = parseWholeNumber(text);
+  if (parsed.error) return String(text).trim();
+  if (parsed.value === undefined) return 'default';
+  return `${parsed.value.toLocaleString('en-US')} ${unit}`;
+}
+
+function idList(ids) {
+  return ids.length > 3 ? `${ids.slice(0, 3).join(', ')} and ${ids.length - 3} more` : ids.join(', ');
+}
+
+// describeChanges lists the changes from the raw values before to the raw
+// values after, in words: [{ section, target, text }]. target is the field
+// to show for the change, or null when the change has no field, such as a
+// removed ruleset.
+export function describeChanges(before, after) {
+  const changes = [];
+  const add = (section, target, text) => changes.push({ section, target, text });
+
+  const keyBefore = before.key_file.trim();
+  const keyAfter = after.key_file.trim();
+  if (keyBefore !== keyAfter) add('general', 'key_file', keyAfter ? `Key file: ${keyAfter}` : 'Key file: the key that the plugin makes');
+  if (before.show_recent_secrets !== after.show_recent_secrets) {
+    add('general', 'show_recent_secrets', `Show recent secrets: ${after.show_recent_secrets ? 'on' : 'off'}`);
+  }
+  for (const setting of NUMBER_SETTINGS) {
+    const old = numberText(before.numbers[setting.name], setting.unit);
+    const next = numberText(after.numbers[setting.name], setting.unit);
+    if (old !== next) add('general', setting.name, `${setting.label}: ${old} → ${next}`);
+  }
+
+  for (const section of RULE_SECTIONS) {
+    const prefix = `rules.${section}`;
+    const oldRulesets = new Map(before.rules[section].rulesets.map((ruleset) => [ruleset.name.trim(), ruleset]));
+    const newNames = new Set();
+    after.rules[section].rulesets.forEach((ruleset, index) => {
+      const name = ruleset.name.trim();
+      const target = (field) => `${prefix}.rulesets.${index}.${field}`;
+      newNames.add(name);
+      const old = oldRulesets.get(name);
+      if (!old) {
+        add(section, target('name'), `Add ruleset ${name || '(no name)'}`);
+        return;
+      }
+      const oldToml = old.toml.trim();
+      const newToml = ruleset.toml.trim();
+      if (oldToml !== newToml) {
+        let text = `${name}: TOML changed`;
+        if (!newToml) text = `${name}: use the bundled rules again`;
+        else if (!oldToml) text = `${name}: use an edited copy of the bundled rules`;
+        add(section, target('toml'), text);
+      }
+      const oldOff = new Set(splitLines(old.disabled));
+      const newOff = new Set(splitLines(ruleset.disabled));
+      const turnedOff = [...newOff].filter((id) => !oldOff.has(id));
+      const turnedOn = [...oldOff].filter((id) => !newOff.has(id));
+      if (turnedOff.length) add(section, target('disabled'), `${name}: turn off ${idList(turnedOff)}`);
+      if (turnedOn.length) add(section, target('disabled'), `${name}: turn on ${idList(turnedOn)}`);
+    });
+    for (const name of oldRulesets.keys()) {
+      if (!newNames.has(name)) add(section, null, `Remove ruleset ${name}`);
+    }
+
+    const oldRules = new Map(before.rules[section].extra.map((rule) => [rule.id.trim(), rule]));
+    const newIds = new Set();
+    after.rules[section].extra.forEach((rule, index) => {
+      const id = rule.id.trim();
+      const target = `${prefix}.extra.${index}.id`;
+      newIds.add(id);
+      const old = oldRules.get(id);
+      if (!old || !id) add(section, target, `Add extra rule ${id || '(no ID)'}`);
+      else if (!sameExtraRule(old, rule)) add(section, target, `Change extra rule ${id}`);
+    });
+    for (const id of oldRules.keys()) {
+      if (!newIds.has(id)) add(section, null, `Remove extra rule ${id}`);
+    }
+  }
+  return changes;
+}
+
+// sameExtraRule compares two extra rules as the plugin reads them, also when
+// a field has an error.
+function sameExtraRule(left, right) {
+  const read = (raw) => {
+    const errors = [];
+    const rule = parseExtraRule(raw, (name) => name, (field) => errors.push(field));
+    return JSON.stringify(errors.length ? raw : rule);
+  };
+  return read(left) === read(right);
+}
+
 // changedKeys lists the keys whose values differ between two plugin objects.
 export function changedKeys(before, after) {
   const keys = new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})]);

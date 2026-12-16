@@ -3,13 +3,16 @@ import { describe, it } from 'node:test';
 
 import {
   changedKeys,
+  describeChanges,
   disabledRuleKeys,
   formValues,
   mergeSettings,
   parseSettings,
   parseWholeNumber,
   RULE_SECTIONS,
+  rulesetRules,
   sameValues,
+  sectionOf,
   splitRuleKey,
   withRuleDisabled,
 } from '../js/settings-model.js';
@@ -191,6 +194,110 @@ describe('withRuleDisabled', () => {
 
   it('removes every line with the rule and keeps the others', () => {
     assert.equal(withRuleDisabled('a\n github-pat \nb\ngithub-pat', 'github-pat', false), 'a\nb');
+  });
+});
+
+describe('rulesetRules', () => {
+  it('lists the id and description of each rule, in order', () => {
+    const toml = [
+      'title = "mine"',
+      '',
+      '[[rules]]',
+      'id = "first"',
+      'description = "A \\"quoted\\" word."',
+      "regex = '''x'''",
+      '',
+      '[[rules.allowlists]]',
+      'id = "not-a-rule"',
+      'description = "An allowlist."',
+      '',
+      '[[rules]] # a comment',
+      "id = 'second'",
+      '',
+      '[allowlist]',
+      'id = "global"',
+    ].join('\n');
+    assert.deepEqual(rulesetRules(toml), [
+      { id: 'first', description: 'A "quoted" word.' },
+      { id: 'second', description: '' },
+    ]);
+  });
+
+  it('skips rules without an id and reads empty text', () => {
+    assert.deepEqual(rulesetRules('[[rules]]\nregex = "x"'), []);
+    assert.deepEqual(rulesetRules(''), []);
+    assert.deepEqual(rulesetRules(undefined), []);
+  });
+});
+
+describe('sectionOf', () => {
+  it('names the card of a field', () => {
+    assert.equal(sectionOf('min_length'), 'general');
+    assert.equal(sectionOf('key_file'), 'general');
+    assert.equal(sectionOf('show_recent_secrets'), 'general');
+    assert.equal(sectionOf('rules.watch.extra.0.regex'), 'watch');
+    assert.equal(sectionOf('rules.replace.rulesets.1.disabled.2'), 'replace');
+    assert.equal(sectionOf('rules.other.extra.0.id'), null);
+    assert.equal(sectionOf(''), null);
+    assert.equal(sectionOf(undefined), null);
+  });
+});
+
+describe('describeChanges', () => {
+  const base = formValues({
+    min_length: 8,
+    rules: {
+      replace: {
+        rulesets: [{ name: 'gitleaks', disabled: ['a'] }, { name: 'secretguard' }],
+        extra: [{ id: 'token', regex: 'tok_[a-z]+' }, { id: 'old', regex: 'o' }],
+      },
+    },
+  });
+
+  it('lists nothing for the same values', () => {
+    assert.deepEqual(describeChanges(base, structuredClone(base)), []);
+  });
+
+  it('names each change, with the field to show', () => {
+    const after = structuredClone(base);
+    after.numbers.min_length = '10';
+    after.numbers.memory_limit_mib = '512';
+    after.show_recent_secrets = true;
+    after.rules.replace.rulesets[0].disabled = 'b\nc';
+    after.rules.replace.rulesets[1].toml = '[[rules]]\nid = "x"';
+    after.rules.replace.extra = [{ id: 'token', regex: 'tok_[a-z]{8}', keywords: '', secret_group: '', entropy: '' }];
+    after.rules.allow.rulesets = [{ name: 'mine', toml: 'x', disabled: '' }];
+    after.rules.watch.rulesets = [];
+    assert.deepEqual(describeChanges(base, after), [
+      { section: 'general', target: 'show_recent_secrets', text: 'Show recent secrets: on' },
+      { section: 'general', target: 'min_length', text: 'Shortest secret: 8 characters → 10 characters' },
+      { section: 'general', target: 'memory_limit_mib', text: 'Memory limit: default → 512 MiB' },
+      { section: 'replace', target: 'rules.replace.rulesets.0.disabled', text: 'gitleaks: turn off b, c' },
+      { section: 'replace', target: 'rules.replace.rulesets.0.disabled', text: 'gitleaks: turn on a' },
+      { section: 'replace', target: 'rules.replace.rulesets.1.toml', text: 'secretguard: use an edited copy of the bundled rules' },
+      { section: 'replace', target: 'rules.replace.extra.0.id', text: 'Change extra rule token' },
+      { section: 'replace', target: null, text: 'Remove extra rule old' },
+      { section: 'allow', target: 'rules.allow.rulesets.0.name', text: 'Add ruleset mine' },
+      { section: 'watch', target: null, text: 'Remove ruleset secretguard-watch' },
+    ]);
+  });
+
+  it('sees text that the plugin reads the same as no change', () => {
+    const after = structuredClone(base);
+    after.numbers.min_length = ' 8 ';
+    after.rules.replace.extra[0].regex = ' tok_[a-z]+ ';
+    after.rules.replace.rulesets[0].disabled = 'a\n\n';
+    assert.deepEqual(describeChanges(base, after), []);
+  });
+
+  it('names a new rule without an ID, and shortens long lists', () => {
+    const after = structuredClone(base);
+    after.rules.watch.extra = [{ id: '', regex: '', keywords: '', secret_group: '', entropy: '' }];
+    after.rules.replace.rulesets[0].disabled = 'a\nb\nc\nd\ne';
+    assert.deepEqual(
+      describeChanges(base, after).map((change) => change.text),
+      ['gitleaks: turn off b, c, d and 1 more', 'Add extra rule (no ID)'],
+    );
   });
 });
 
