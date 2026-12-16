@@ -20,7 +20,7 @@ Your client gets the real values back in answers and tool calls, so the commands
 - **Fail closed.** When the plugin cannot check a JSON request, it stops the request and does not send it. The client gets an error in its own API format. See [Blocked requests](#blocked-requests).
 - **Short-lived secrets.** The plugin keeps the secrets of a request in memory only until that request completes. Its scan cache keeps offsets, not values.
 - **Status page.** A page in the CLIProxyAPI management center shows what the plugin replaced, blocked, and restored, with trends for the last 24 hours. It also shows what happened to open requests when CLIProxyAPI stopped, and it edits and tests the settings. See [Status page](#status-page).
-- **End-to-end tested on 6 platforms.** On Linux, macOS, and Windows, each on amd64 and arm64, 66 checks run the release build of the plugin in the CLIProxyAPI v8.1.27 release with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, a missing key file, the key that the plugin makes itself, the status page, a settings change, and a kill of CLIProxyAPI.
+- **End-to-end tested.** On Linux and Windows on amd64 and arm64, and on macOS arm64, 66 checks run the release build of the plugin in the CLIProxyAPI v8.1.27 release with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, a missing key file, the key that the plugin makes itself, the status page, a settings change, and a kill of CLIProxyAPI.
 - **Ready for the plugin store.** Each release has the zip files and checksums that the CLIProxyAPI plugin store installs, for all 6 platforms, with build provenance.
 
 ## Installation
@@ -38,7 +38,15 @@ Each release has a build for these platforms:
 The Linux build needs glibc 2.17 or later, as the CLIProxyAPI Linux release does.
 It also loads in the CLIProxyAPI Docker image.
 The `_no-plugin` builds of CLIProxyAPI cannot load plugins.
-The macOS build needs macOS 12 or later.
+The macOS build needs macOS 13 or later.
+
+> [!WARNING]
+> CLIProxyAPI v8.1.27 cannot load the plugin on macOS amd64 (Intel).
+> On that platform, every Go runtime keeps its current goroutine in the same thread-local slot, so the Go runtimes of CLIProxyAPI and of a Go plugin collide in one process.
+> In our tests, CLIProxyAPI found this each time in a test process before it loaded the plugin, logged `failed to load plugin secretguard`, and sent requests without the plugin.
+> This is not certain: if the test process passes, the collision can stop CLIProxyAPI later.
+> The release has the macOS amd64 build, and CI builds it and runs the unit tests on an Intel runner, but do not install it.
+> On an Intel Mac, run CLIProxyAPI in Docker and use the Linux amd64 build.
 
 The plugin directory of CLIProxyAPI must be on storage that persists, for example a Docker volume.
 The plugin keeps its placeholder key and its stop history there.
@@ -137,7 +145,7 @@ This is the macOS build:
 cd cpa-secretguard
 version=$(sed -n 's/^const Version = "\(.*\)"$/\1/p' gateway/plugin.go)
 mkdir -p "../plugins/darwin/$(go env GOARCH)"
-CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=12.0 go build -trimpath -buildmode=c-shared -ldflags='-s -w' \
+CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=13.0 go build -trimpath -buildmode=c-shared -ldflags='-s -w' \
   -o "../plugins/darwin/$(go env GOARCH)/secretguard-v$version.dylib" ./cmd/secretguard
 ```
 
@@ -330,7 +338,7 @@ This is the message when `key_file` names a file that is not there:
 
 ## Limitations
 
-- **No protection when the plugin is not loaded.** If `plugins.enabled` is false, the file is in the wrong directory, or CLIProxyAPI is older than v8.1.27, CLIProxyAPI sends requests without the plugin. Check the `plugin registered` log line after each change, also after a CLIProxyAPI update.
+- **No protection when the plugin is not loaded.** If `plugins.enabled` is false, the file is in the wrong directory, CLIProxyAPI is older than v8.1.27, or CLIProxyAPI runs on macOS amd64, CLIProxyAPI sends requests without the plugin. Check the `plugin registered` log line after each change, also after a CLIProxyAPI update.
 - **Pattern-based detection.** A secret that no rule matches goes to the model API unchanged. Add `extra_rules` for your own formats.
 - **Signed fields stay unchanged.** Thinking text, signatures, and encrypted reasoning go to the model API as they are, because the provider checks their signatures. A secret in these fields usually comes from history that was sent before you installed the plugin. Start a new session to remove it.
 - **Base64 data is not scanned.** Images and other base64 data go to the model API as they are.
