@@ -943,21 +943,11 @@ code,
 }
 
 .trend {
-  display: grid;
-  grid-row: span 2;
-  /* The header and the plot of side-by-side charts share 2 rows, so the plots
-     start at the same height when one legend wraps. */
-  grid-template-rows: subgrid;
-  row-gap: 0;
   min-width: 0;
 }
 
 .trend__header {
   margin-bottom: 4px;
-}
-
-.trend__plot {
-  align-self: end;
 }
 
 .trend__title-row {
@@ -1275,6 +1265,10 @@ code,
 }
 
 /* Details card: 3 compact sections side by side */
+
+.card__body + .details {
+  border-top: 1px solid var(--border);
+}
 
 .details {
   display: grid;

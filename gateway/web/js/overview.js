@@ -45,6 +45,7 @@ export function createOverview({ client, onOpenSettings, onToggleRule, onTurnOff
     card(
       'Details',
       null,
+      element('div', { class: 'card__body' }, trends.memoryElement),
       element(
         'div',
         { class: 'card__body details' },

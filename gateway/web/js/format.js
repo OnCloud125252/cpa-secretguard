@@ -52,11 +52,14 @@ export function formatTime(iso) {
 const windowStartFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const windowEndFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 
-// formatWindow names a pinned chart bucket: one minute by its start, a longer
-// bucket by its start and end.
+// formatWindow names a pinned chart time: one minute by its start, a longer
+// time by its start and end. The end shows its day when the day changes.
 export function formatWindow({ from, to }) {
   const start = windowStartFormat.format(new Date(from * 1000));
-  return to - from <= 60 ? start : `${start}–${windowEndFormat.format(new Date(to * 1000))}`;
+  if (to - from <= 60) return start;
+  const end = new Date(to * 1000);
+  const sameDay = new Date(from * 1000).toDateString() === new Date((to - 1) * 1000).toDateString();
+  return `${start}–${(sameDay ? windowEndFormat : windowStartFormat).format(end)}`;
 }
 
 export function elapsed(fromIso, toIso) {

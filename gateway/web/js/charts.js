@@ -18,7 +18,11 @@ const CHART_HEIGHT = 200;
 // hide at the bottom of the plot, so the strip shows these minutes on its own.
 const STRIP_SPACE = 14;
 const STRIP_HEIGHT = 8;
+// The opacity of a bucket with one request, when the busiest has many.
+const STRIP_LIGHTEST = 0.35;
 const MIB = 1024 * 1024;
+// A press and release this many pixels apart or more is a drag, not a click.
+const DRAG_DISTANCE = 5;
 
 const clockFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 const dayFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
@@ -104,18 +108,19 @@ function baseOptions(colors, width) {
     legend: { show: false },
     cursor: {
       y: false,
-      drag: { x: false, y: false, setScale: false },
+      // A drag selects a time range. A drag shorter than dist is a click.
+      drag: { x: true, y: false, setScale: false, dist: DRAG_DISTANCE },
       // Both charts show the same minute.
       sync: { key: 'secretguard-trends' },
       points: { size: 8, width: 2, fill: colors.card },
     },
-    select: { show: false },
+    select: { show: true },
     axis,
   };
 }
 
 class TrendChart {
-  constructor({ legend, build, describe, onPick, height = CHART_HEIGHT, drawExtra = null }) {
+  constructor({ legend, build, describe, onPick, onSelect, height = CHART_HEIGHT, drawExtra = null }) {
     this.height = height;
     this.drawExtra = drawExtra;
     this.legendItems = legend.map((item) => ({ ...item, value: element('span', { class: 'trend__value' }, '-') }));
@@ -148,6 +153,7 @@ class TrendChart {
     this.build = build;
     this.describe = describe;
     this.onPick = onPick;
+    this.onSelect = onSelect;
     this.pinned = null;
     this.colors = null;
     this.plot = null;
@@ -177,9 +183,18 @@ class TrendChart {
           this.drawPinned(plot);
         },
       ],
+      setSelect: [(plot) => this.selectRange(plot)],
     };
     this.plot = new uPlot(options, this.data ?? [[]], this.plotHost);
-    this.plot.over.addEventListener('click', () => {
+    let pressedAt = null;
+    this.plot.over.addEventListener('mousedown', (event) => {
+      pressedAt = event.clientX;
+    });
+    this.plot.over.addEventListener('click', (event) => {
+      // The click that ends a drag is not a click on one point.
+      const moved = pressedAt !== null && Math.abs(event.clientX - pressedAt) >= DRAG_DISTANCE;
+      pressedAt = null;
+      if (moved) return;
       const index = this.plot.cursor.idx;
       const time = this.data?.[0]?.[index];
       if (Number.isInteger(index) && time !== undefined) this.onPick(time);
@@ -187,29 +202,48 @@ class TrendChart {
     if (this.data) this.setData(this.data, this.xRange, this.extra);
   }
 
+  // selectRange turns a drag into a pinned range: the buckets from the first
+  // point to the last point inside the drag. uPlot's own selection box is
+  // only shown while the drag lasts: drawPinned marks the range.
+  selectRange(plot) {
+    const { left, width } = plot.select;
+    if (width < 1) return;
+    plot.setSelect({ left: 0, top: 0, width: 0, height: 0 }, false);
+    const times = this.data?.[0] ?? [];
+    if (times.length === 0) return;
+    const first = plot.posToIdx(left);
+    const last = plot.posToIdx(left + width);
+    if (first === null || last === null || first < 0 || last < 0) return;
+    this.onSelect(times[Math.min(first, last)], times[Math.max(first, last)]);
+  }
+
   setPinned(pinned) {
     this.pinned = pinned;
     this.plot?.redraw(false);
   }
 
-  // drawPinned marks the point of the pinned bucket with a line, in a band as
-  // wide as one bucket, centered on the point that the person clicked.
+  // drawPinned shades the pinned buckets. Each point stands in the middle of
+  // its bucket, so the band reaches half a bucket past the first and the last
+  // point. One bucket also gets a line on its point, ends of a range get a
+  // line each.
   drawPinned(plot) {
     if (!this.pinned) return;
+    const { from, to, step } = this.pinned;
+    const lastPoint = to - step;
     const { min, max } = plot.scales.x;
-    if (this.pinned.from < min || this.pinned.from > max) return;
+    if (lastPoint < min || from > max) return;
     const { top, height, left, width } = plot.bbox;
-    const center = plot.valToPos(this.pinned.from, 'x', true);
-    const half = Math.max(devicePixelRatio, (plot.valToPos(this.pinned.to, 'x', true) - center) / 2);
-    const start = Math.max(left, center - half);
-    const end = Math.min(left + width, center + half);
+    const half = Math.max(devicePixelRatio, (plot.valToPos(from + step, 'x', true) - plot.valToPos(from, 'x', true)) / 2);
+    const start = Math.max(left, plot.valToPos(from, 'x', true) - half);
+    const end = Math.min(left + width, plot.valToPos(lastPoint, 'x', true) + half);
     const line = Math.max(1, Math.round(1.5 * devicePixelRatio));
     const context = plot.ctx;
     context.save();
     context.fillStyle = withAlpha(this.colors.pinned, 0.14);
     context.fillRect(start, top, end - start, height);
     context.fillStyle = this.colors.pinned;
-    context.fillRect(Math.round(center - line / 2), top, line, height);
+    const edges = lastPoint === from ? [plot.valToPos(from, 'x', true)] : [start + line / 2, end - line / 2];
+    for (const x of edges) context.fillRect(Math.round(x - line / 2), top, line, height);
     context.restore();
   }
 
@@ -262,8 +296,9 @@ function sum(values) {
 }
 
 // drawExposedStrip fills the strip under the plot for each bucket with a
-// secret sent unchanged. Neighbor buckets join into one bar, so a session that
-// sends the secret again and again shows as one stretch of time.
+// secret sent unchanged. The more requests in a bucket, the darker it is, next
+// to the busiest bucket on the chart. Neighbor buckets touch, so a session
+// that sends the secret again and again shows as one stretch of time.
 function drawExposedStrip(plot, chart) {
   const exposed = chart.extra?.exposed ?? [];
   const times = chart.data?.[0] ?? [];
@@ -275,20 +310,16 @@ function drawExposedStrip(plot, chart) {
   context.save();
   context.fillStyle = withAlpha(chart.colors.exposed, 0.12);
   context.fillRect(left, y, width, barHeight);
-  context.fillStyle = chart.colors.exposed;
+  const busiest = exposed.reduce((result, value) => Math.max(result, value ?? 0), 0);
   const step = times.length > 1 ? times[1] - times[0] : 60;
-  let start = null;
-  const flush = (end) => {
-    const from = Math.max(left, plot.valToPos(start - step / 2, 'x', true));
-    const to = Math.min(left + width, plot.valToPos(end + step / 2, 'x', true));
-    if (to > from) context.fillRect(from, y, Math.max(ratio, to - from), barHeight);
-    start = null;
-  };
   times.forEach((time, index) => {
-    if ((exposed[index] ?? 0) > 0) {
-      if (start === null) start = time;
-      if (index === times.length - 1 || !((exposed[index + 1] ?? 0) > 0)) flush(time);
-    }
+    const count = exposed[index] ?? 0;
+    if (count <= 0) return;
+    const from = Math.max(left, Math.floor(plot.valToPos(time - step / 2, 'x', true)));
+    const to = Math.min(left + width, Math.ceil(plot.valToPos(time + step / 2, 'x', true)));
+    if (to <= from) return;
+    context.fillStyle = withAlpha(chart.colors.exposed, STRIP_LIGHTEST + (1 - STRIP_LIGHTEST) * (count / busiest));
+    context.fillRect(from, y, Math.max(ratio, to - from), barHeight);
   });
   context.restore();
 }
@@ -297,6 +328,7 @@ function createRequestsChart(trends) {
   const count = (value) => formatNumber(value ?? 0);
   return new TrendChart({
     onPick: trends.pick,
+    onSelect: trends.select,
     // Taller by the strip, so its plot area is as tall as the memory chart's.
     height: CHART_HEIGHT + STRIP_SPACE,
     drawExtra: drawExposedStrip,
@@ -309,7 +341,7 @@ function createRequestsChart(trends) {
         swatch: 'strip',
         extra: 'exposed',
         format: count,
-        title: 'Requests in which a signed field, such as thinking text, held a secret. The plugin cannot change signed fields, so the secret went to the model API.',
+        title: 'Requests in which a signed field, such as thinking text, held a secret. The plugin cannot change signed fields, so the secret went to the model API. A darker mark on the strip means more of these requests.',
       },
       { label: 'Blocked', color: 'blocked', swatch: 'dot', column: 3, format: count },
     ],
@@ -409,6 +441,7 @@ function createMemoryChart(trends) {
   const mib = (value) => (value === null ? '-' : formatBytes(value * MIB));
   return new TrendChart({
     onPick: trends.pick,
+    onSelect: trends.select,
     drawExtra: drawLimitLabel,
     legend: [
       {
@@ -471,10 +504,12 @@ function createMemoryChart(trends) {
   });
 }
 
-// createTrends returns the Trends card. It lives across refreshes: update()
+// createTrends returns the Trends card with the requests chart, and the
+// memory chart for the Details card. Both live across refreshes: update()
 // gives the plots new data, so they do not flicker. A click on a chart pins
-// its bucket: onPick gets { from, to } in Unix seconds, and the other cards
-// show that bucket only.
+// its bucket, and a drag pins a range of buckets: onPick gets { from, to,
+// step } in Unix seconds, to not included, and the other cards show that time
+// only. Both charts share the time range and the pinned time.
 export function createTrends({ onPick }) {
   let range = RANGES[1];
   let status = null;
@@ -482,7 +517,8 @@ export function createTrends({ onPick }) {
   let pinned = null;
   const trends = {
     rangeDescription: () => range.description,
-    pick: (time) => onPick(pinned?.from === time ? null : { from: time, to: time + range.step }),
+    pick: (time) => onPick(pinned?.from === time && pinned.to === time + range.step ? null : { from: time, to: time + range.step, step: range.step }),
+    select: (first, last) => onPick({ from: first, to: last + range.step, step: range.step }),
   };
   const requests = createRequestsChart(trends);
   const memory = createMemoryChart(trends);
@@ -519,8 +555,9 @@ export function createTrends({ onPick }) {
       pinArea,
       element('div', { class: 'segmented', role: 'group', 'aria-label': 'Time range' }, rangeButtons),
     ),
-    element('div', { class: 'card__body trends' }, empty, charts.map((chart) => chart.element)),
+    element('div', { class: 'card__body trends' }, empty, requests.element),
   );
+  const memoryElement = element('div', { class: 'details__chart' }, memory.element);
 
   function update(nextStatus) {
     status = nextStatus;
@@ -537,7 +574,8 @@ export function createTrends({ onPick }) {
     const bucket = range.step === 60 ? 'minute' : `${range.step / 60} minutes`;
     const limitMiB = status.memory.memory_limit_bytes / MIB;
     requests.setTitle(`Requests per ${bucket}`);
-    memory.setTitle(`Go memory, highest per ${bucket}`);
+    // The memory chart is in another card: its title names the time range.
+    memory.setTitle(`Go memory in ${range.description}, highest per ${bucket}`);
     const dots = (values) => values.map((value) => (value > 0 ? value : null));
     requests.setData(
       [columns.time, columns.requests_scanned, columns.requests_with_secrets, dots(columns.requests_blocked)],
@@ -557,7 +595,7 @@ export function createTrends({ onPick }) {
 
   function renderPin() {
     pinSlot.set(pinned);
-    pinText.textContent = pinned ? 'The rules and recent secrets below show this time only.' : 'Click a chart to see the rules and recent secrets of that time.';
+    pinText.textContent = pinned ? 'The rules and recent secrets below show this time only.' : 'Click or drag on the chart to see the rules and recent secrets of that time.';
   }
   renderPin();
 
@@ -567,7 +605,7 @@ export function createTrends({ onPick }) {
   }
 
   // The plots are made when the card first has a width: a hidden tab has none.
-  new ResizeObserver(() => {
+  const observer = new ResizeObserver(() => {
     if (cardElement.clientWidth === 0) return;
     if (!created) {
       created = true;
@@ -575,10 +613,13 @@ export function createTrends({ onPick }) {
       return;
     }
     for (const chart of charts) chart.resize();
-  }).observe(cardElement);
+  });
+  observer.observe(cardElement);
+  observer.observe(memoryElement);
 
   return {
     element: cardElement,
+    memoryElement,
     update,
     setTheme() {
       if (created) createPlots();

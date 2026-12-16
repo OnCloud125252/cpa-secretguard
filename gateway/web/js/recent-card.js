@@ -209,6 +209,9 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onClea
       setEmpty(`The list keeps only the last ${idleText(idleSeconds)}, so it has no data for this time. The Rules table below shows the rules of this time.`);
       return;
     }
+    // A range that starts before the list keeps data shows the part it has.
+    const partly = pinned && pinned.from < Math.floor(new Date(status.now).getTime() / 60000) * 60 - idleSeconds;
+    if (partly) toolbarText.textContent = `${toolbarText.textContent}. The list has only the last ${idleText(idleSeconds)} of this time.`;
     if (visible.length === 0 && pinned && !query) {
       setEmpty(`No request held a secret of the list at ${formatWindow(pinned)}.`);
       return;

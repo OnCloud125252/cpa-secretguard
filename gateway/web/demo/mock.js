@@ -288,7 +288,8 @@
     // Since a secret got into thinking text about 46 minutes ago, the session
     // that holds it sends it again with most requests.
     const minutesAgo = Math.floor(Date.now() / 60000) - minute;
-    const exposed = minutesAgo <= 46 ? Math.min(withSecrets, noise(minute + 29) > 0.35 ? 1 : 0) : 0;
+    // Several agents of that session can send it in one minute.
+    const exposed = minutesAgo <= 46 && noise(minute + 29) > 0.35 ? 1 + Math.floor(noise(minute + 37) ** 2 * 4) : 0;
     // The parts of the memory: a large request fills the heap with its copies.
     const MIB = 1024 * 1024;
     const runtime = (8 + noise(minute + 23) * 2) * MIB;
