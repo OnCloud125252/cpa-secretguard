@@ -53,10 +53,10 @@ After a store install, do step 4 of [From a release](#from-a-release) to check t
 
 ### From a release
 
-These steps use the CLIProxyAPI Docker image on Linux amd64.
+These steps are for the CLIProxyAPI Docker image on Linux amd64.
 Run them in the directory that holds your CLIProxyAPI `docker-compose.yml`.
 The `plugins` directory there is the plugin directory of CLIProxyAPI.
-For another platform, use the release file and the path from the table above.
+For another platform, replace `linux_amd64` and `plugins/linux/amd64` with the release file and the path from the table above.
 
 1. Download the plugin and check its checksum.
 
@@ -71,7 +71,7 @@ For another platform, use the release file and the path from the table above.
 
    The last command must print `secretguard_<version>_linux_amd64.zip: OK`.
    On macOS, use `shasum -a 256 -c --ignore-missing checksums.txt`.
-   On Windows, compare the output of `Get-FileHash <zip>` with the line in `checksums.txt`.
+   On Windows, run `(Get-FileHash <zip>).Hash.ToLower()` in PowerShell, and compare the output with the line in `checksums.txt`.
 
 2. Put the plugin in the plugin directory.
    The file name must be `secretguard-v<version>` with the extension of the platform, because CLIProxyAPI reads the plugin version from the file name.
@@ -141,8 +141,8 @@ CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=13.0 go build -trimpath -buildmode=c-shar
   -o "../plugins/darwin/$(go env GOARCH)/secretguard-v$version.dylib" ./cmd/secretguard
 ```
 
-On Windows, run the same `go build` in Git Bash, without `MACOSX_DEPLOYMENT_TARGET`, with the output `../plugins/windows/<arch>/secretguard-v<version>.dll`.
-On Windows arm64, set `CC` to `aarch64-w64-mingw32-clang.exe` from [llvm-mingw](https://github.com/mstorsjo/llvm-mingw), because a MinGW GCC makes x86-64 code only.
+On Windows, run the same commands in Git Bash, without `MACOSX_DEPLOYMENT_TARGET`, with `windows` in place of `darwin` and the output `secretguard-v$version.dll`.
+On Windows arm64, set `CC` to the full path of `bin/aarch64-w64-mingw32-clang.exe` in [llvm-mingw](https://github.com/mstorsjo/llvm-mingw), because a MinGW GCC makes x86-64 code only.
 The build also writes a `.h` file next to the library, which CLIProxyAPI does not use.
 
 ### The placeholder key

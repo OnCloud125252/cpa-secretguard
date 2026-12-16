@@ -15,7 +15,7 @@ The newest release is at the top.
 
 - The Linux build needs glibc 2.17 or later, as the CLIProxyAPI Linux release does. Before, it was built on Debian bookworm, and older systems could not load it.
 - The macOS build needs macOS 13 or later.
-  On macOS amd64 (Intel), the plugin switches the goroutine register at each call from CLIProxyAPI, because every Go runtime on that platform uses the same thread-local slot. Without the switch, CLIProxyAPI cannot load a Go plugin there.
+  On macOS amd64 (Intel), CLIProxyAPI can load the plugin. The details are in CONTRIBUTING.md.
 
 ## [0.4.0] - 2026-12-16
 

@@ -25,6 +25,7 @@ RUN version=$(sed -n 's/^const Version = "\(.*\)"$/\1/p' gateway/plugin.go) \
     && newest=$(readelf --version-info "/out/secretguard-v${version}.so" \
        | sed -n 's/.*Name: GLIBC_\([0-9.]*\).*/\1/p' | sort -V | tail -n 1) \
     && echo "newest glibc symbol: ${newest}" \
+    && test -n "${newest}" \
     && test "$(printf '2.17\n%s\n' "${newest}" | sort -V | tail -n 1)" = 2.17 \
     && cd /out && sha256sum ./*.so | sed 's# \./# #' > SHA256SUMS
 

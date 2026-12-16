@@ -29,6 +29,8 @@ Run these commands in the repository root.
 | `python3 test/e2e/run.py release/<zip>` | Runs the plugin from a store zip in CLIProxyAPI with a mock model API. It runs on the platform of the zip. |
 | `shellcheck scripts/*.sh install.sh` | Checks the shell scripts. |
 
+On Windows, run the Python scripts with `python` instead of `python3`.
+
 The end-to-end test downloads the CLIProxyAPI v8.1.27 release for the platform, checks it against its `checksums.txt`, and keeps it in `test/e2e/.cache`.
 It installs the plugin from the zip as the plugin store does, and runs CLIProxyAPI and the mock model API as local processes on ports 18317 and 19999.
 It prints one `PASS` or `FAIL` line per check and exits with status 1 if a check fails.
@@ -132,7 +134,7 @@ It runs one job per platform, each on a runner of that platform:
 | windows/amd64 | `windows-2025` | Go |
 | windows/arm64 | `windows-11-arm` | Go |
 
-Each job runs `go vet` and the unit tests, builds the plugin, packages the store zip, and runs the end-to-end test on that zip.
+Each job runs `go vet` and the Go unit tests, builds the plugin, packages the store zip, and runs the end-to-end test on that zip.
 On darwin/amd64, every Go runtime keeps its current goroutine at the same thread-local slot, `%gs:0x30`.
 CLIProxyAPI is a Go program too, so [`cmd/secretguard/bridge_darwin_amd64.c`](cmd/secretguard/bridge_darwin_amd64.c) switches that slot to the plugin runtime at each call and back after it.
 The end-to-end test sends 256 requests at once, so that many threads cross the switch.

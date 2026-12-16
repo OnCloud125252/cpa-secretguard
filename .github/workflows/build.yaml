@@ -92,7 +92,8 @@ jobs:
           docker build --platform "linux/$GOARCH" --target dist --output dist .
           mv dist/secretguard-v*.so "$LIBRARY"
 
-      # 13.0 is the oldest macOS that Go 1.26 supports.
+      # The Go 1.26 linker marks its own objects for macOS 13.0, so a lower
+      # target gives only a linker warning, not an older minimum.
       - name: Build (macOS, Windows)
         if: matrix.goos != 'linux'
         env:

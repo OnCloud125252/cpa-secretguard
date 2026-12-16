@@ -91,15 +91,19 @@ def cliproxyapi(goos, goarch):
     if expected.get(archive) != sha256(archive_path):
         sys.exit(f"{archive} does not match checksums.txt")
     name = os.path.basename(binary)
+    # A temporary name, so an interrupted run never leaves a cut binary that
+    # later runs reuse.
+    partial = binary + ".partial"
     if extension == "zip":
         with zipfile.ZipFile(archive_path) as zipped:
-            with zipped.open(name) as source, open(binary, "wb") as out:
+            with zipped.open(name) as source, open(partial, "wb") as out:
                 shutil.copyfileobj(source, out)
     else:
         with tarfile.open(archive_path) as tarred:
-            with tarred.extractfile(name) as source, open(binary, "wb") as out:
+            with tarred.extractfile(name) as source, open(partial, "wb") as out:
                 shutil.copyfileobj(source, out)
-    os.chmod(binary, 0o755)
+    os.chmod(partial, 0o755)
+    os.replace(partial, binary)
     os.remove(archive_path)
     return binary
 
@@ -183,10 +187,14 @@ def main():
         sys.exit(__doc__)
     plugin_zip = os.path.abspath(sys.argv[1])
     work = tempfile.mkdtemp(prefix="secretguard-e2e-")
-    for name in ("data", "received", "secrets", "auths"):
-        os.makedirs(os.path.join(work, name))
-    goos, goarch = install(plugin_zip, os.path.join(work, "plugins"))
-    binary = cliproxyapi(goos, goarch)
+    try:
+        for name in ("data", "received", "secrets", "auths"):
+            os.makedirs(os.path.join(work, name))
+        goos, goarch = install(plugin_zip, os.path.join(work, "plugins"))
+        binary = cliproxyapi(goos, goarch)
+    except BaseException:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
 
     key_file = os.path.join(work, "secrets", "key")
     config_path = os.path.join(work, "data", "config.yaml")
