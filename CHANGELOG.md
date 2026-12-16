@@ -20,7 +20,6 @@ The newest release is at the top.
 
 ### Changed
 
-- When you point at a trend chart, the time axis shows only the time under the pointer.
 - The Linux build needs glibc 2.17 or later, as the CLIProxyAPI Linux release does. Before, it was built on Debian bookworm, and older systems could not load it.
 - The macOS build needs macOS 12 or later.
 

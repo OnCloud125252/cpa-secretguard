@@ -1016,28 +1016,8 @@ code,
   border-radius: 50%;
 }
 
-.trend__time--hidden {
-  visibility: hidden;
-}
-
 .trend__plot {
   min-width: 0;
-}
-
-/* The time under the pointer, on the time axis. */
-.trend__cursor-time {
-  position: absolute;
-  z-index: 1;
-  padding: 1px 6px;
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  background: var(--bg-card);
-  color: var(--text-primary);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  line-height: 18px;
-  white-space: nowrap;
-  pointer-events: none;
 }
 
 .trend-empty {
