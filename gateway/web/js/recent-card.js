@@ -1,5 +1,5 @@
-import { alert, badge, cardHeader, createPinSlot, element, replaceContent } from './dom.js';
-import { formatNumber, formatTime, formatWindow } from './format.js';
+import { alert, badge, breakablePath, cardHeader, createPinSlot, element, replaceContent } from './dom.js';
+import { formatAgo, formatNumber, formatTime, formatWindow } from './format.js';
 import { exposure, filterItems, maskedValue, missReason, pinnedTooOld, searchQuery, seenIn, STATES, stateOf, suggestedRule, withState } from './recent-model.js';
 import { withTooltip } from './tooltip.js';
 
@@ -97,8 +97,8 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurn
             element('th', { scope: 'col' }, 'State'),
             element('th', { scope: 'col', class: 'column--placeholder' }, 'Placeholder'),
             element('th', { scope: 'col' }, 'Rule'),
-            element('th', { scope: 'col', class: 'numeric column--requests' }, 'Requests'),
             element('th', { scope: 'col', class: 'column--seen' }, 'Last seen'),
+            element('th', { scope: 'col' }, element('span', { class: 'visually-hidden' }, 'Actions')),
           ),
         ),
         tableBody,
@@ -274,10 +274,12 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurn
 
   function setRows(visible) {
     const turnOff = new Set(visible.filter((item) => canTurnOff(item.rule)).map((item) => item.rule));
-    const key = JSON.stringify([visible, [...turnOff]]);
+    // "2 min ago" changes with time, not only with the rows.
+    const seen = visible.map((item) => formatAgo(item.last_seen, status.now));
+    const key = JSON.stringify([visible, [...turnOff], seen]);
     if (key === renderedRows) return;
     renderedRows = key;
-    replaceContent(tableBody, visible.map((item) => itemRow(item, turnOff.has(item.rule))));
+    replaceContent(tableBody, visible.map((item, index) => itemRow(item, turnOff.has(item.rule), seen[index])));
   }
 
   // ruleAction links a value that no rule replaced to the fix of its reason.
@@ -307,7 +309,7 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurn
     replaceContent(tableBody, emptyRow(text));
   }
 
-  function itemRow(item, turnOff) {
+  function itemRow(item, turnOff, seen) {
     const masked = maskedValue(item);
     return element(
       'tr',
@@ -325,6 +327,9 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurn
             plural(item.length, 'character', 'characters'),
             item.context ? [', after ', element('code', { class: 'recent__context' }, item.context)] : null,
           ),
+          // On narrow screens the Placeholder column is hidden, and the
+          // placeholder shows here.
+          item.placeholder ? element('code', { class: 'recent__placeholder-inline' }, item.placeholder) : null,
         ),
       ),
       element('td', null, stateCell(item)),
@@ -339,7 +344,7 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurn
         element(
           'div',
           { class: 'recent__rule' },
-          element('code', null, item.rule),
+          breakablePath(item.rule),
           ruleAction(item),
           turnOff && stateOf(item) !== 'not_replaced'
             ? element(
@@ -355,15 +360,20 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurn
             : null,
         ),
       ),
-      element('td', { class: 'numeric column--requests' }, formatNumber(item.requests)),
       element(
         'td',
         { class: 'column--seen' },
         element(
           'div',
           { class: 'recent__seen' },
-          element('span', { title: `First seen ${formatTime(item.first_seen)}` }, formatTime(item.last_seen)),
-          stateOf(item) === 'not_replaced'
+          element('span', { title: `Last seen ${formatTime(item.last_seen)}. First seen ${formatTime(item.first_seen)}.` }, seen),
+          element('span', { class: 'recent__length' }, `in ${plural(item.requests, 'request', 'requests')}`),
+        ),
+      ),
+      element(
+        'td',
+        { class: 'recent__actions-cell' },
+        stateOf(item) === 'not_replaced'
             ? element(
                 'button',
                 {
@@ -379,7 +389,6 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurn
                 { class: 'button button--ghost button--small', type: 'button', 'aria-label': `Forget ${item.placeholder}`, onclick: () => forget({ id: item.id }) },
                 'Forget',
               ),
-        ),
       ),
     );
   }
@@ -397,12 +406,18 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurn
       pinned = nextPinned;
       if (shown && list) renderTable();
     },
-    // show moves to the card and shows the list, for the alert about secrets
-    // that went upstream unchanged.
-    async show() {
+    // showExposed moves to the card and shows only the secrets that went
+    // upstream unchanged, for the alert about them. A search or a pinned time
+    // could hide them, so both are cleared.
+    async showExposed() {
+      state = 'exposed';
+      query = null;
+      searchInput.value = '';
+      if (pinned) onClearPin();
       cardElement.scrollIntoView({ block: 'start', behavior: 'smooth' });
       cardElement.focus({ preventScroll: true });
-      if (!shown) await reveal();
+      if (shown) renderTable();
+      else await reveal();
     },
   };
 }

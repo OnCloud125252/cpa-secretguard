@@ -127,7 +127,8 @@ function baseOptions(colors, width) {
   return {
     width,
     height: CHART_HEIGHT,
-    padding: [12, 4, 0, 0],
+    // null on the right: uPlot makes room for half of the last time label.
+    padding: [12, null, 0, 0],
     legend: { show: false },
     cursor: {
       y: false,
@@ -889,7 +890,7 @@ export function createTrends({ onPick, onRangeChange }) {
   function renderPin() {
     pinSlot.set(pinned);
     let hint = 'Click or drag to pin a time. Pinch or Ctrl + scroll to zoom.';
-    if (pinned) hint = 'The rules and recent secrets below show this time only.';
+    if (pinned) hint = 'The rules and recent secrets below show this time only. Esc clears it.';
     else if (zoom) hint = 'Swipe or Shift + scroll to move. Double-click to reset.';
     pinText.textContent = hint;
   }

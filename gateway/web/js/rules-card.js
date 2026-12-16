@@ -1,15 +1,17 @@
-import { badge, createPinSlot, element, replaceContent } from './dom.js';
+import { badge, createPinSlot, element, replaceContent, setChildren } from './dom.js';
 import { formatNumber, formatWindow } from './format.js';
 
 const PREVIEW_COUNT = 12;
 const RULESET_LABELS = { extra: 'Extra rule', removed: 'Removed' };
+// The same order as the ranges of the Trends card.
 const RANGES = [
-  { key: 'start', label: 'Since start', seconds: null, description: 'since the plugin started' },
-  { key: '48h', label: '48 h', seconds: 48 * 3600, description: 'in the last 48 hours' },
-  { key: '24h', label: '24 h', seconds: 24 * 3600, description: 'in the last 24 hours' },
-  { key: '6h', label: '6 h', seconds: 6 * 3600, description: 'in the last 6 hours' },
   { key: '1h', label: '1 h', seconds: 3600, description: 'in the last hour' },
+  { key: '6h', label: '6 h', seconds: 6 * 3600, description: 'in the last 6 hours' },
+  { key: '24h', label: '24 h', seconds: 24 * 3600, description: 'in the last 24 hours' },
+  { key: '48h', label: '48 h', seconds: 48 * 3600, description: 'in the last 48 hours' },
+  { key: 'start', label: 'Since start', seconds: null, description: 'since the plugin started' },
 ];
+const SINCE_START = RANGES[RANGES.length - 1];
 
 // hitsInRange sums the minute history of each rule from rangeSeconds ago.
 export function hitsInRange(history, nowSeconds, rangeSeconds) {
@@ -41,7 +43,11 @@ export function createRulesCard({ onToggle, onOpenSettings, onClearPin, onRangeC
   let pinned = null;
   let filter = '';
   let showAll = false;
-  let range = RANGES[0];
+  let range = SINCE_START;
+  // Rows live across refreshes, so a refresh keeps keyboard focus on a switch.
+  const ruleRows = new Map();
+  const emptyCell = element('td', { class: 'table__empty', colspan: 4 });
+  const emptyRow = element('tr', null, emptyCell);
 
   const aside = element('span');
   const pinSlot = createPinSlot(formatWindow, onClearPin);
@@ -156,7 +162,9 @@ export function createRulesCard({ onToggle, onOpenSettings, onClearPin, onRangeC
   }
 
   function render() {
-    rangeButtons.forEach((button, index) => button.setAttribute('aria-pressed', String(!pinned && RANGES[index] === range)));
+    rangeButtons.forEach((button, index) => {
+      button.setAttribute('aria-pressed', String(!pinned && RANGES[index] === range));
+    });
     pinSlot.set(pinned);
     if (!status) return;
     const all = rows();
@@ -183,12 +191,21 @@ export function createRulesCard({ onToggle, onOpenSettings, onClearPin, onRangeC
 
     const { shown, hidden } = visibleRows(all);
     if (shown.length === 0) {
-      replaceContent(
-        body,
-        element('tr', null, element('td', { class: 'table__empty', colspan: 4 }, filter.trim() ? 'No rule ID matches the filter.' : `No rule replaced a secret ${description()}.`)),
-      );
+      emptyCell.textContent = filter.trim() ? 'No rule ID matches the filter.' : `No rule replaced a secret ${description()}.`;
+      setChildren(body, [emptyRow]);
     } else {
-      replaceContent(body, shown.map((rule) => ruleRow(rule, mostHits, onToggle)));
+      setChildren(
+        body,
+        shown.map((rule) => {
+          let row = ruleRows.get(rule.id);
+          if (!row) {
+            row = createRuleRow(onToggle);
+            ruleRows.set(rule.id, row);
+          }
+          row.update(rule, mostHits);
+          return row.element;
+        }),
+      );
     }
     footer.hidden = hidden === 0;
     footer.textContent = `${formatNumber(hidden)} more ${hidden === 1 ? 'rule' : 'rules'} replaced secrets. Use the filter, or show all rules.`;
@@ -225,44 +242,54 @@ function ruleId(rule) {
   return rule.id.startsWith(prefix) ? rule.id.slice(prefix.length) : rule.id;
 }
 
-function ruleRow(rule, mostHits, onToggle) {
+// createRuleRow returns the row of one rule. update() changes its text and
+// state in place.
+function createRuleRow(onToggle) {
+  let current = null;
+  const id = element('code');
+  const ruleset = element('td', { class: 'column--source' });
+  const switchLabel = element('span', { class: 'switch__label', 'aria-hidden': 'true' });
+  // The switch has no state in its name: a screen reader reads aria-checked.
+  const control = element(
+    'button',
+    { class: 'switch', type: 'button', role: 'switch', onclick: () => onToggle(current.id, !current.disabledNow) },
+    element('span', { class: 'switch__track', 'aria-hidden': 'true' }, element('span', { class: 'switch__thumb' })),
+    switchLabel,
+  );
+  const removed = element('span', { class: 'rule-state__text' }, 'Removed');
+  const notSaved = badge('warning', 'Not saved');
   const bar = element('div', { class: 'hits__bar' });
-  bar.style.width = `${(rule.hits / mostHits) * 100}%`;
-  return element(
+  const count = element('span', { class: 'hits__count' });
+  const row = element(
     'tr',
     null,
-    element('td', null, element('code', null, ruleId(rule))),
-    element('td', { class: 'column--source' }, RULESET_LABELS[rule.ruleset] ?? rule.ruleset),
-    element('td', null, element('div', { class: 'rule-state' }, stateControl(rule, onToggle), rule.changed ? badge('warning', 'Not saved') : null)),
+    element('td', null, id),
+    ruleset,
+    element('td', null, element('div', { class: 'rule-state' }, control, removed, notSaved)),
     element(
       'td',
       { class: 'numeric' },
-      element(
-        'div',
-        { class: 'hits' },
-        element('div', { class: 'hits__track', 'aria-hidden': 'true' }, bar),
-        element('span', { class: 'hits__count' }, formatNumber(rule.hits)),
-      ),
+      element('div', { class: 'hits' }, element('div', { class: 'hits__track', 'aria-hidden': 'true' }, bar), count),
     ),
   );
-}
 
-function stateControl(rule, onToggle) {
-  if (rule.ruleset === 'removed') return element('span', { class: 'rule-state__text' }, 'Removed');
-  const extra = rule.ruleset === 'extra';
-  return element(
-    'button',
-    {
-      class: 'switch',
-      type: 'button',
-      role: 'switch',
-      'aria-checked': String(!rule.disabledNow),
-      'aria-label': `${rule.id}: ${rule.disabledNow ? 'off' : 'on'}`,
-      title: extra ? 'To stop an extra rule, remove it on the Settings tab.' : undefined,
-      disabled: extra,
-      onclick: () => onToggle(rule.id, !rule.disabledNow),
+  return {
+    element: row,
+    update(rule, mostHits) {
+      current = rule;
+      const extra = rule.ruleset === 'extra';
+      id.textContent = ruleId(rule);
+      ruleset.textContent = RULESET_LABELS[rule.ruleset] ?? rule.ruleset;
+      control.hidden = rule.ruleset === 'removed';
+      removed.hidden = !control.hidden;
+      control.setAttribute('aria-checked', String(!rule.disabledNow));
+      control.setAttribute('aria-label', rule.id);
+      control.disabled = extra;
+      control.title = extra ? 'To stop an extra rule, remove it on the Settings tab.' : '';
+      switchLabel.textContent = rule.disabledNow ? 'Off' : 'On';
+      notSaved.hidden = !rule.changed;
+      bar.style.width = `${(rule.hits / mostHits) * 100}%`;
+      count.textContent = formatNumber(rule.hits);
     },
-    element('span', { class: 'switch__track', 'aria-hidden': 'true' }, element('span', { class: 'switch__thumb' })),
-    element('span', { class: 'switch__label', 'aria-hidden': 'true' }, rule.disabledNow ? 'Off' : 'On'),
-  );
+  };
 }

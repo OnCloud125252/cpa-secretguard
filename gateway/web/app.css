@@ -322,8 +322,39 @@ code,
   gap: 16px;
 }
 
+/* 5 stat cards: one row, or 3 and 2 that fill the width, or 2 per row with
+   the last card across. A card is never alone on a short row. */
 .grid--stats {
-  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+@media (max-width: 960px) {
+  .grid--stats {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .grid--stats > * {
+    grid-column: span 2;
+  }
+
+  .grid--stats > :nth-child(n + 4) {
+    grid-column: span 3;
+  }
+}
+
+@media (max-width: 560px) {
+  .grid--stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .grid--stats > *,
+  .grid--stats > :nth-child(n + 4) {
+    grid-column: auto;
+  }
+
+  .grid--stats > :last-child {
+    grid-column: 1 / -1;
+  }
 }
 
 .grid--three {
@@ -496,6 +527,10 @@ code,
 .path {
   overflow-wrap: normal;
   word-break: normal;
+}
+
+.path__part {
+  white-space: nowrap;
 }
 
 /* Meters */
@@ -1345,8 +1380,51 @@ code,
 
 .recent__seen {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+/* The table has 6 columns: closer cells keep its row buttons in view. */
+.table--recent th,
+.table--recent td {
+  padding-right: 10px;
+  padding-left: 10px;
+}
+
+.table--recent th:first-child,
+.table--recent td:first-child {
+  padding-left: 18px;
+}
+
+.table--recent th:last-child,
+.table--recent td:last-child {
+  padding-right: 18px;
+}
+
+/* A rule ID breaks after its slash, never inside a name. */
+.recent__rule {
+  white-space: normal;
+}
+
+.recent__actions-cell {
+  text-align: right;
+}
+
+.recent__placeholder-inline {
+  display: none;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+@media (max-width: 1100px) {
+  .table--recent .column--placeholder {
+    display: none;
+  }
+
+  .recent__placeholder-inline {
+    display: inline;
+  }
 }
 
 .recent__row--exposed td {
@@ -1613,7 +1691,7 @@ code,
   .column--source,
   .column--ran,
   .column--secrets,
-  .column--requests,
+  .column--seen,
   .hits__track {
     display: none;
   }
@@ -1626,6 +1704,11 @@ code,
 
   .table code {
     overflow-wrap: anywhere;
+  }
+
+  /* On a phone, a long rule name may break anywhere, as other code does. */
+  .table .path__part {
+    white-space: normal;
   }
 
   .header__actions {
