@@ -37,18 +37,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { goos: linux, goarch: amd64, runner: ubuntu-24.04 }
-          - { goos: linux, goarch: arm64, runner: ubuntu-24.04-arm }
-          - { goos: darwin, goarch: amd64, runner: macos-15-intel }
-          - { goos: darwin, goarch: arm64, runner: macos-15 }
-          - { goos: windows, goarch: amd64, runner: windows-2025 }
-          - { goos: windows, goarch: arm64, runner: windows-11-arm }
+          - { goos: linux, goarch: amd64, runner: ubuntu-24.04, extension: so }
+          - { goos: linux, goarch: arm64, runner: ubuntu-24.04-arm, extension: so }
+          - { goos: darwin, goarch: amd64, runner: macos-15-intel, extension: dylib }
+          - { goos: darwin, goarch: arm64, runner: macos-15, extension: dylib }
+          - { goos: windows, goarch: amd64, runner: windows-2025, extension: dll }
+          - { goos: windows, goarch: arm64, runner: windows-11-arm, extension: dll }
     defaults:
       run:
         shell: bash
     env:
       GOOS: ${{ matrix.goos }}
       GOARCH: ${{ matrix.goarch }}
+      LIBRARY: dist/secretguard.${{ matrix.extension }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,6 +66,20 @@ jobs:
       - name: Check that the runner is the platform
         run: test "$(go env GOHOSTOS)/$(go env GOHOSTARCH)" = "$GOOS/$GOARCH"
 
+      # The C compiler of the runner makes x86-64 code only. llvm-mingw makes
+      # native arm64 code, as cgo needs.
+      - name: Install the C compiler (Windows arm64)
+        if: matrix.goos == 'windows' && matrix.goarch == 'arm64'
+        env:
+          RELEASE: "20261202"
+          ARCHIVE: llvm-mingw-20261202-ucrt-aarch64
+          SHA256: cd0f47fbc4ce22b9b584fc57e0b9a0107fca4230c462c26302415834fa880d0a
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/$ARCHIVE.zip" "https://github.com/mstorsjo/llvm-mingw/releases/download/$RELEASE/$ARCHIVE.zip"
+          echo "$SHA256  $RUNNER_TEMP/$ARCHIVE.zip" | sha256sum -c
+          python -m zipfile -e "$RUNNER_TEMP/$ARCHIVE.zip" "$RUNNER_TEMP"
+          echo "CC=$(cygpath -w "$RUNNER_TEMP/$ARCHIVE/bin/aarch64-w64-mingw32-clang.exe")" >> "$GITHUB_ENV"
+
       - name: Unit tests
         run: |
           go vet ./...
@@ -75,21 +90,21 @@ jobs:
         if: matrix.goos == 'linux'
         run: |
           docker build --platform "linux/$GOARCH" --target dist --output dist .
-          mv dist/secretguard-v*.so dist/secretguard.so
+          mv dist/secretguard-v*.so "$LIBRARY"
 
-      # 12.0 is the oldest macOS that Go supports.
+      # The Go 1.26 linker marks its own objects for macOS 13.0, so a lower
+      # target gives only a linker warning, not an older minimum.
       - name: Build (macOS, Windows)
         if: matrix.goos != 'linux'
         env:
           CGO_ENABLED: "1"
-          MACOSX_DEPLOYMENT_TARGET: "12.0"
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
         run: |
-          extension=$([ "$GOOS" = windows ] && echo dll || echo dylib)
-          go build -trimpath -buildmode=c-shared -ldflags='-s -w' \
-            -o "dist/secretguard.$extension" ./cmd/secretguard
+          go build -trimpath -buildmode=c-shared -ldflags='-s -w' -o "$LIBRARY" ./cmd/secretguard
+          rm dist/secretguard.h
 
       - name: Package for the plugin store
-        run: python scripts/package.py dist/secretguard.* "$GOOS" "$GOARCH" release
+        run: python scripts/package.py "$LIBRARY" "$GOOS" "$GOARCH" release
 
       - name: End-to-end test
         run: python test/e2e/run.py release/*.zip

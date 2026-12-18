@@ -34,6 +34,7 @@ CPA_RELEASE = f"https://github.com/router-for-me/CLIProxyAPI/releases/download/v
 CPA_ARCH = {"amd64": "amd64", "arm64": "aarch64"}
 EXTENSION = {"linux": ".so", "darwin": ".dylib", "windows": ".dll"}
 CLIENT_KEY = "e2e-client-key"
+MANAGEMENT_KEY = "e2e-management-key"
 WINDOWS = os.name == "nt"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -44,6 +45,26 @@ def sha256(path):
         for block in iter(lambda: file.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def get(url, key=None):
+    """Returns the status and body of a GET, or 0 when nothing answers."""
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=5) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.read()
+    except (urllib.error.URLError, OSError):
+        return 0, b""
+
+
+def wait(what, ready):
+    for _ in range(60):
+        if ready():
+            return
+        time.sleep(1)
+    raise RuntimeError(f"{what} did not start")
 
 
 def download(url, path):
@@ -70,15 +91,19 @@ def cliproxyapi(goos, goarch):
     if expected.get(archive) != sha256(archive_path):
         sys.exit(f"{archive} does not match checksums.txt")
     name = os.path.basename(binary)
+    # A temporary name, so an interrupted run never leaves a cut binary that
+    # later runs reuse.
+    partial = binary + ".partial"
     if extension == "zip":
         with zipfile.ZipFile(archive_path) as zipped:
-            with zipped.open(name) as source, open(binary, "wb") as out:
+            with zipped.open(name) as source, open(partial, "wb") as out:
                 shutil.copyfileobj(source, out)
     else:
         with tarfile.open(archive_path) as tarred:
-            with tarred.extractfile(name) as source, open(binary, "wb") as out:
+            with tarred.extractfile(name) as source, open(partial, "wb") as out:
                 shutil.copyfileobj(source, out)
-    os.chmod(binary, 0o755)
+    os.chmod(partial, 0o755)
+    os.replace(partial, binary)
     os.remove(archive_path)
     return binary
 
@@ -116,17 +141,18 @@ class Host:
         self.process = subprocess.Popen([self.binary, "-config", os.path.join("data", "config.yaml")],
                                         cwd=self.work, stdout=self.log, stderr=subprocess.STDOUT,
                                         creationflags=flags)
-        for _ in range(60):
+
+        # Ready means the model route exists and the plugin is registered.
+        def ready():
             if self.process.poll() is not None:
                 raise RuntimeError(f"CLIProxyAPI exited with {self.process.returncode}")
-            request = urllib.request.Request("http://127.0.0.1:18317/v1/models",
-                                             headers={"Authorization": f"Bearer {CLIENT_KEY}"})
-            try:
-                with urllib.request.urlopen(request, timeout=5):
-                    return
-            except (urllib.error.URLError, OSError):
-                time.sleep(1)
-        raise RuntimeError("CLIProxyAPI did not start")
+            status, models = get("http://127.0.0.1:18317/v1/models", CLIENT_KEY)
+            if status != 200 or b'"mock-model"' not in models:
+                return False
+            status, _ = get("http://127.0.0.1:18317/v0/management/secretguard/status", MANAGEMENT_KEY)
+            return status == 200
+
+        wait("CLIProxyAPI with the plugin", ready)
 
     def stop(self):
         """Stops CLIProxyAPI the way a user does, so the plugin gets its shutdown call."""
@@ -161,10 +187,14 @@ def main():
         sys.exit(__doc__)
     plugin_zip = os.path.abspath(sys.argv[1])
     work = tempfile.mkdtemp(prefix="secretguard-e2e-")
-    for name in ("data", "received", "secrets", "auths"):
-        os.makedirs(os.path.join(work, name))
-    goos, goarch = install(plugin_zip, os.path.join(work, "plugins"))
-    binary = cliproxyapi(goos, goarch)
+    try:
+        for name in ("data", "received", "secrets", "auths"):
+            os.makedirs(os.path.join(work, name))
+        goos, goarch = install(plugin_zip, os.path.join(work, "plugins"))
+        binary = cliproxyapi(goos, goarch)
+    except BaseException:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
 
     key_file = os.path.join(work, "secrets", "key")
     config_path = os.path.join(work, "data", "config.yaml")
@@ -182,6 +212,7 @@ def main():
     host = Host(binary, work)
     ok = True
     try:
+        wait("The mock model API", lambda: get("http://127.0.0.1:19999/v1/models")[0] == 200)
         host.start()
         ok &= check(work, "normal")
 
@@ -228,8 +259,11 @@ def main():
         print(f"logs: {kept}")
     if not ok:
         with open(kept, errors="replace") as file:
-            print("--- last lines of the CLIProxyAPI log")
-            print("".join(file.readlines()[-40:]))
+            lines = file.readlines()
+        print("--- plugin lines of the CLIProxyAPI log")
+        print("".join(line for line in lines if "pluginhost" in line)[-8000:])
+        print("--- last lines of the CLIProxyAPI log")
+        print("".join(lines[-20:]))
     sys.exit(0 if ok else 1)
 
 

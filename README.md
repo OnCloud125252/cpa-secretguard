@@ -21,7 +21,7 @@ Your client gets the real values back in answers and tool calls, so the commands
 - **Short-lived secrets.** The plugin keeps the secrets of a request in memory only until that request completes. Its scan cache keeps offsets, not values. The optional list of [recent secrets](#recent-secrets) keeps only the first and last characters of each value.
 - **Status page.** A page in the CLIProxyAPI management center shows what the plugin replaced, blocked, and restored, with trends for the last 48 hours. It also shows what happened to open requests when CLIProxyAPI stopped, and it edits and tests the settings. See [Status page](#status-page).
 - **Recent secrets.** When you turn it on, the status page lists the secrets of the last hour with their first and last characters, so you can check a detection, find the value behind a placeholder, and see which secrets went to the model API unchanged. See [Recent secrets](#recent-secrets).
-- **End-to-end tested on 6 platforms.** On Linux, macOS, and Windows, each on amd64 and arm64, 91 checks run the release build of the plugin in the CLIProxyAPI v8.1.27 release with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, a missing key file, the key that the plugin makes itself, the status page, the list of recent secrets and its watch rules, an own ruleset saved through the Management API, a settings change, and a kill of CLIProxyAPI.
+- **End-to-end tested on 6 platforms.** On Linux, macOS, and Windows, each on amd64 and arm64, 93 checks run the release build of the plugin in the CLIProxyAPI v8.1.27 release with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, 256 requests at once, a missing key file, the key that the plugin makes itself, the status page, the list of recent secrets and its watch rules, an own ruleset saved through the Management API, a settings change, and a kill of CLIProxyAPI.
 - **Ready for the plugin store.** Each release has the zip files and checksums that the CLIProxyAPI plugin store installs, for all 6 platforms, with build provenance.
 
 ## Installation
@@ -39,7 +39,7 @@ Each release has a build for these platforms:
 The Linux build needs glibc 2.17 or later, as the CLIProxyAPI Linux release does.
 It also loads in the CLIProxyAPI Docker image.
 The `_no-plugin` builds of CLIProxyAPI cannot load plugins.
-The macOS build needs macOS 12 or later.
+The macOS build needs macOS 13 or later.
 
 The plugin directory of CLIProxyAPI must be on storage that persists, for example a Docker volume.
 The plugin keeps its placeholder key and its stop history there.
@@ -54,10 +54,10 @@ After a store install, do step 4 of [From a release](#from-a-release) to check t
 
 ### From a release
 
-These steps use the CLIProxyAPI Docker image on Linux amd64.
+These steps are for the CLIProxyAPI Docker image on Linux amd64.
 Run them in the directory that holds your CLIProxyAPI `docker-compose.yml`.
 The `plugins` directory there is the plugin directory of CLIProxyAPI.
-For another platform, use the release file and the path from the table above.
+For another platform, replace `linux_amd64` and `plugins/linux/amd64` with the release file and the path from the table above.
 
 1. Download the plugin and check its checksum.
 
@@ -72,7 +72,7 @@ For another platform, use the release file and the path from the table above.
 
    The last command must print `secretguard_<version>_linux_amd64.zip: OK`.
    On macOS, use `shasum -a 256 -c --ignore-missing checksums.txt`.
-   On Windows, compare the output of `Get-FileHash <zip>` with the line in `checksums.txt`.
+   On Windows, run `(Get-FileHash <zip>).Hash.ToLower()` in PowerShell, and compare the output with the line in `checksums.txt`.
 
 2. Put the plugin in the plugin directory.
    The file name must be `secretguard-v<version>` with the extension of the platform, because CLIProxyAPI reads the plugin version from the file name.
@@ -138,11 +138,12 @@ This is the macOS build:
 cd cpa-secretguard
 version=$(sed -n 's/^const Version = "\(.*\)"$/\1/p' gateway/plugin.go)
 mkdir -p "../plugins/darwin/$(go env GOARCH)"
-CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=12.0 go build -trimpath -buildmode=c-shared -ldflags='-s -w' \
+CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=13.0 go build -trimpath -buildmode=c-shared -ldflags='-s -w' \
   -o "../plugins/darwin/$(go env GOARCH)/secretguard-v$version.dylib" ./cmd/secretguard
 ```
 
-On Windows, run the same `go build` in Git Bash, without `MACOSX_DEPLOYMENT_TARGET`, with the output `../plugins/windows/<arch>/secretguard-v<version>.dll`.
+On Windows, run the same commands in Git Bash, without `MACOSX_DEPLOYMENT_TARGET`, with `windows` in place of `darwin` and the output `secretguard-v$version.dll`.
+On Windows arm64, set `CC` to the full path of `bin/aarch64-w64-mingw32-clang.exe` in [llvm-mingw](https://github.com/mstorsjo/llvm-mingw), because a MinGW GCC makes x86-64 code only.
 The build also writes a `.h` file next to the library, which CLIProxyAPI does not use.
 
 ### The placeholder key
@@ -448,7 +449,7 @@ secretguard:
           keywords: [tt-]
 ```
 
-Versions before 0.5.0 used the keys `allow`, `disabled_rules`, and `extra_rules`.
+Version 0.5.0 and earlier used the keys `allow`, `disabled_rules`, and `extra_rules`.
 The plugin no longer reads them: a configuration with one of them is an error, and the plugin blocks every request until you move them under `rules`.
 
 ## Blocked requests

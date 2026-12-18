@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -108,7 +109,7 @@ func TestEveryLinkedAssetIsServed(t *testing.T) {
 			if strings.HasPrefix(target, "data") {
 				continue
 			}
-			resolved := filepath.Join(filepath.Dir(base), target)
+			resolved := path.Join(path.Dir(base), target)
 			if _, ok := assets[resolved]; !ok {
 				t.Errorf("%s links %s, which is not served", route, resolved)
 			}
@@ -203,13 +204,13 @@ func TestStatusOfBrokenSettings(t *testing.T) {
 
 func TestValidate(t *testing.T) {
 	key := writeKey(t, strings.Repeat("0f", 32))
-	with := func(rules string) string { return `{"key_file":"` + key + `","rules":` + rules + `}` }
+	with := func(rules string) string { return `{"key_file":` + quote(key) + `,"rules":` + rules + `}` }
 	for name, test := range map[string]struct {
 		settings string
 		field    string
 	}{
 		"bad key file":         {`{"key_file":"/nonexistent/key"}`, "key_file"},
-		"negative number":      {`{"key_file":"` + key + `","min_length":-1}`, "min_length"},
+		"negative number":      {`{"key_file":` + quote(key) + `,"min_length":-1}`, "min_length"},
 		"bad ruleset name":     {with(`{"allow":{"rulesets":[{"name":"Mine","toml":"[[rules]]\nid = 'x'\nregex = 'a'"}]}}`), "rules.allow.rulesets.0.name"},
 		"repeated name":        {with(`{"watch":{"rulesets":[{"name":"gitleaks"}]},"replace":{"rulesets":[{"name":"gitleaks"}]}}`), "rules.watch.rulesets.0.name"},
 		"no TOML":              {with(`{"replace":{"rulesets":[{"name":"mine"}]}}`), "rules.replace.rulesets.0.toml"},
@@ -219,8 +220,8 @@ func TestValidate(t *testing.T) {
 		"entropy above 8":      {with(`{"replace":{"extra":[{"id":"x","regex":"a","entropy":9}]}}`), "rules.replace.extra.0.entropy"},
 		"bad allow rule":       {with(`{"allow":{"extra":[{"id":"x","regex":"("}]}}`), "rules.allow.extra.0.regex"},
 		"repeated extra ID":    {with(`{"replace":{"extra":[{"id":"x","regex":"a"}]},"watch":{"extra":[{"id":"x","regex":"b"}]}}`), "rules.watch.extra.0.id"},
-		"removed allow key":    {`{"key_file":"` + key + `","allow":["a"]}`, ""},
-		"removed disabled key": {`{"key_file":"` + key + `","disabled_rules":["github-pat"]}`, ""},
+		"removed allow key":    {`{"key_file":` + quote(key) + `,"allow":["a"]}`, ""},
+		"removed disabled key": {`{"key_file":` + quote(key) + `,"disabled_rules":["github-pat"]}`, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			result := Validate([]byte(test.settings))
@@ -249,7 +250,7 @@ func TestValidate(t *testing.T) {
 	if ok := Validate(raw); !ok.OK {
 		t.Fatalf("valid settings: %+v", ok)
 	}
-	if ok := Validate([]byte(`{"enabled":true,"priority":100,"key_file":"` + key + `"}`)); !ok.OK {
+	if ok := Validate([]byte(`{"enabled":true,"priority":100,"key_file":` + quote(key) + `}`)); !ok.OK {
 		t.Fatalf("the default rules: %+v", ok)
 	}
 }
@@ -259,7 +260,7 @@ func TestTestEndpoint(t *testing.T) {
 	key := writeKey(t, strings.Repeat("0f", 32))
 	token := fake.GitHubToken(90)
 	allowed := "itk_" + fake.Random(91, 32)
-	settings := json.RawMessage(`{"key_file":"` + key + `","min_length":45,"rules":{` +
+	settings := json.RawMessage(`{"key_file":` + quote(key) + `,"min_length":45,"rules":{` +
 		`"allow":{"extra":[{"id":"test-keys","regex":"itk_\\w+"}]},` +
 		`"replace":{"extra":[{"id":"internal-token","regex":"itk_[A-Za-z0-9]{32}","keywords":["itk_"]}]}}}`)
 	result := decodeJSON[TestResult](t, manage(t, plugin, http.MethodPost, testPath, TestRequest{Settings: settings, Value: "a " + token + " b " + allowed}, nil))

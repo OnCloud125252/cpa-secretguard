@@ -21,6 +21,8 @@ func open(t *testing.T, dir string, c *clock) *Store {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Windows cannot remove the test directory while a lock file in it is open.
+	t.Cleanup(func() { store.liveness.Close() })
 	return store
 }
 

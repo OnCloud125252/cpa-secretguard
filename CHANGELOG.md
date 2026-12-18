@@ -3,13 +3,10 @@
 All releases of cpa-secretguard are in this file.
 The newest release is at the top.
 
-## [0.5.0] - 2026-12-16
+## [Unreleased]
 
 ### Added
 
-- Each release has a plugin store zip for Linux, macOS, and Windows, each on amd64 and arm64, and `checksums.txt` covers all 6.
-  Each zip holds only `secretguard.so`, `secretguard.dylib`, or `secretguard.dll`.
-  The end-to-end test runs on each of the 6 platforms, in the CLIProxyAPI release for that platform.
 - The `show_recent_secrets` setting, off by default.
   When it is on, the status page lists the secrets of the last hour with their first and last characters, the rule, the placeholder, and the number of requests.
   - Search by placeholder to find the value behind `[[SECRET_<ID>]]`.
@@ -26,7 +23,7 @@ The newest release is at the top.
   **Not a secret** hides a value until the list is turned off or CLIProxyAPI restarts.
   Each row of the list also shows the key name before the value.
   **Test a text** shows the watch values of a text.
-- Click a trend chart to pin one minute, or drag across it to pin a range. The Rules table and the recent secrets show that time only, until you clear it.
+- Click a trend chart to pin one minute, or drag across it to pin a range. The Rules table and the recent secrets show that time only, until you clear it or press Esc.
 - Click a legend item to show only that item on its chart, or ⌘ or Ctrl and click to add or remove one. The scale fits the shown items.
 - Pinch, or Ctrl or ⌘ and scroll, to zoom the charts. Swipe or Shift and scroll to move. Double-click or **Reset zoom** to show the whole range.
 - A strip under the requests chart marks the minutes in which a request sent a secret unchanged in a signed field. A darker mark means more requests.
@@ -55,14 +52,25 @@ The newest release is at the top.
   - The warnings about the key file and the recent secrets show when you change that setting.
   - **Turn off rule** and **Turn on rule** in the recent secrets show the switch of that rule.
 - The private key detector is a rule of the `secretguard` ruleset. A private key keeps no characters in the recent secrets, whatever rule finds it.
-
 - **Sent unchanged** on the status page counts requests, not signed values. One request with a secret in 3 thinking blocks counts once.
 - The Requests, Memory, and Plugin cards are now one compact Details card below the Rules table, so the recent secrets come right after the requests chart. The memory chart is in the Details card, with the parts of the memory. The version and the start time are in the page header only.
 - The memory chart scales to the memory of the plugin, not to the memory limit. The limit line shows, with its value, when the memory comes near it.
   A few peaks far above the rest are cut at the top and marked with ▲ and their total.
 - Plugin stops are at the bottom of the Overview tab.
+
+## [0.5.0] - 2026-12-16
+
+### Added
+
+- Each release has a plugin store zip for Linux, macOS, and Windows, each on amd64 and arm64, and `checksums.txt` covers all 6.
+  Each zip holds only `secretguard.so`, `secretguard.dylib`, or `secretguard.dll`.
+  The end-to-end test runs on each platform, in the CLIProxyAPI release for that platform.
+
+### Changed
+
 - The Linux build needs glibc 2.17 or later, as the CLIProxyAPI Linux release does. Before, it was built on Debian bookworm, and older systems could not load it.
-- The macOS build needs macOS 12 or later.
+- The macOS build needs macOS 13 or later.
+  On macOS amd64 (Intel), CLIProxyAPI can load the plugin. The details are in CONTRIBUTING.md.
 
 ## [0.4.0] - 2026-12-16
 
@@ -130,6 +138,7 @@ The newest release is at the top.
 - When the plugin cannot check a JSON request, it blocks the request with an error in the API format of the client.
 - The settings `key_file`, `max_body_bytes`, `min_length`, `allow`, `disabled_rules`, `extra_rules`, `scan_cache_entries`, `memory_limit_mib`, and `request_ttl_seconds`.
 
+[Unreleased]: https://github.com/OnCloud125252/cpa-secretguard/compare/v0.5.0...HEAD
 [0.5.0]: https://github.com/OnCloud125252/cpa-secretguard/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/OnCloud125252/cpa-secretguard/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/OnCloud125252/cpa-secretguard/compare/v0.2.0...v0.3.0

@@ -24,10 +24,12 @@ Run these commands in the repository root.
 | `go vet ./...` | Runs the Go static checks. |
 | `(cd gateway/web && node --test)` | Runs the unit tests of the status page. They need no packages. |
 | `docker build --platform linux/<arch> --output dist .` | Builds `dist/secretguard-v<version>.so` and `dist/SHA256SUMS` on manylinux2014. The build fails if the library needs a glibc newer than 2.17. |
-| `CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=12.0 go build -trimpath -buildmode=c-shared -ldflags='-s -w' -o dist/secretguard.dylib ./cmd/secretguard` | Builds the plugin on macOS. On Windows, run it in Git Bash with `-o dist/secretguard.dll`. |
+| `CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=13.0 go build -trimpath -buildmode=c-shared -ldflags='-s -w' -o dist/secretguard.dylib ./cmd/secretguard` | Builds the plugin on macOS. On Windows, run it in Git Bash with `-o dist/secretguard.dll`. |
 | `python3 scripts/package.py <library> <goos> <goarch> release` | Packages a build as the plugin store zip in `release/`, with a `.sha256` file. |
 | `python3 test/e2e/run.py release/<zip>` | Runs the plugin from a store zip in CLIProxyAPI with a mock model API. It runs on the platform of the zip. |
 | `shellcheck scripts/*.sh install.sh` | Checks the shell scripts. |
+
+On Windows, run the Python scripts with `python` instead of `python3`.
 
 The end-to-end test downloads the CLIProxyAPI v8.1.27 release for the platform, checks it against its `checksums.txt`, and keeps it in `test/e2e/.cache`.
 It installs the plugin from the zip as the plugin store does, and runs CLIProxyAPI and the mock model API as local processes on ports 18317 and 19999.
@@ -128,12 +130,15 @@ It runs one job per platform, each on a runner of that platform:
 |---|---|---|
 | linux/amd64 | `ubuntu-24.04` | Docker, manylinux2014 |
 | linux/arm64 | `ubuntu-24.04-arm` | Docker, manylinux2014 |
-| darwin/amd64 | `macos-15-intel` | Go, macOS 12 target |
-| darwin/arm64 | `macos-15` | Go, macOS 12 target |
+| darwin/amd64 | `macos-15-intel` | Go, macOS 13 target |
+| darwin/arm64 | `macos-15` | Go, macOS 13 target |
 | windows/amd64 | `windows-2025` | Go |
 | windows/arm64 | `windows-11-arm` | Go |
 
-Each job runs `go vet` and the unit tests, builds the plugin, packages the store zip, and runs the end-to-end test on that zip.
+Each job runs `go vet` and the Go unit tests, builds the plugin, packages the store zip, and runs the end-to-end test on that zip.
+On darwin/amd64, every Go runtime keeps its current goroutine at the same thread-local slot, `%gs:0x30`.
+CLIProxyAPI is a Go program too, so [`cmd/secretguard/bridge_darwin_amd64.c`](cmd/secretguard/bridge_darwin_amd64.c) switches that slot to the plugin runtime at each call and back after it.
+The end-to-end test sends 256 requests at once, so that many threads cross the switch.
 
 The push of a tag also starts the release job.
 It refuses a tag that `main` does not hold, or that does not match the version.
