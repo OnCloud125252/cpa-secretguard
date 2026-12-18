@@ -18,8 +18,16 @@
   }
 
   const HOUR = 3600 * 1000;
-  // More than 48 hours ago, so every range of the charts is full.
-  const STARTED_AT = Date.now() - (50 * HOUR + 12 * 60 * 1000);
+  // The runs of the plugin, oldest first, in hours ago. The trends go on
+  // across the stops, so every range of the charts is full: a kill 29 hours
+  // ago, started again half an hour later, and a shutdown for an update 5
+  // hours ago.
+  const RUNS = [
+    { from: 109, to: 107, clean: true, cut: 0, cutWithSecrets: 0 },
+    { from: 106.5, to: 29, clean: false, cut: 5, cutWithSecrets: 2 },
+    { from: 28.5, to: 5.25, clean: true, cut: 3, cutWithSecrets: 1 },
+  ];
+  const STARTED_AT = Date.now() - 5.2 * HOUR;
   const HISTORY_MINUTES = 48 * 60;
   const APPLY_DELAY_MS = 1500;
   const DEFAULTS = { max_body_bytes: 1073741824, min_length: 8, scan_cache_entries: 200000, memory_limit_mib: 256, request_ttl_seconds: 3600 };
@@ -354,8 +362,8 @@
     const MIB = 1024 * 1024;
     const runtime = (8 + noise(minute + 23) * 2) * MIB;
     const data = 15.2 * MIB;
-    // The cache fills over the run, to the size that the status shows.
-    const cacheBytes = Math.min(61250, 20000 + (minute - Math.ceil(STARTED_AT / 60000)) * 23) * 176;
+    // The cache fills over each run, to the size that the status shows.
+    const cacheBytes = Math.min(61250, 20000 + Math.max(0, minute - runStartMinute(minute)) * 23) * 176;
     const rest = Math.max(0, memory - runtime - data - cacheBytes);
     const requests = rest * (large ? 0.8 : 0.35 + noise(minute + 31) * 0.3);
     const free = rest - requests;
@@ -365,25 +373,43 @@
   }
 
   const startMinute = Math.ceil(STARTED_AT / 60000);
-  function completeMinutes() {
+  const minuteAgo = (hours) => Math.floor((Date.now() - hours * HOUR) / 60000);
+  // The [first, last] minutes of each run, the current one last.
+  const runMinutes = () => [...RUNS.map((run) => [minuteAgo(run.from), minuteAgo(run.to)]), [startMinute, Math.floor(Date.now() / 60000)]];
+  function runStartMinute(minute) {
+    return runMinutes().findLast(([first]) => first <= minute)?.[0] ?? minute;
+  }
+  const isRunning = (minute) => runMinutes().some(([first, last]) => minute >= first && minute <= last);
+
+  function completeMinutes(fromMinute = startMinute) {
     const lastMinute = Math.floor(Date.now() / 60000) - 1;
     const minutes = [];
-    for (let minute = startMinute; minute <= lastMinute; minute += 1) minutes.push(minute);
+    for (let minute = fromMinute; minute <= lastMinute; minute += 1) minutes.push(minute);
     return minutes;
   }
 
   // history keeps the last seconds of the minute history, as the plugin does
-  // for the range query of the status.
+  // for the range query of the status. It goes back across the stops, and
+  // the minutes without a run hold 0.
   function history(seconds) {
-    const minutes = completeMinutes().slice(-Math.min(HISTORY_MINUTES, Math.ceil(seconds / 60)));
-    const buckets = minutes.map(minuteBucket);
+    const minutes = completeMinutes(runMinutes()[0][0]).slice(-Math.min(HISTORY_MINUTES, Math.ceil(seconds / 60)));
+    const empty = { scanned: 0, withSecrets: 0, rules: {}, blocked: 0, exposed: 0, requests: 0, cacheBytes: 0, data: 0, free: 0, runtime: 0 };
+    const buckets = minutes.map((minute) => (isRunning(minute) ? minuteBucket(minute) : empty));
     const ruleHits = {};
     buckets.forEach((bucket, offset) => {
       for (const [rule, count] of Object.entries(bucket.rules)) (ruleHits[rule] ??= []).push([offset, count]);
     });
+    const stopped = [];
+    minutes.forEach((minute, offset) => {
+      if (isRunning(minute)) return;
+      const last = stopped[stopped.length - 1];
+      if (last && last[1] === offset) last[1] = offset + 1;
+      else stopped.push([offset, offset + 1]);
+    });
     return {
       interval_seconds: 60,
       start: minutes[0] * 60,
+      stopped,
       requests_scanned: buckets.map((bucket) => bucket.scanned),
       requests_with_secrets: buckets.map((bucket) => bucket.withSecrets),
       requests_exposed: buckets.map((bucket) => bucket.exposed),
@@ -413,11 +439,14 @@
 
   const cache = { entries: 61250, hits: 412904, misses: 65311 };
   const iso = (millisecondsAgo) => new Date(Date.now() - millisecondsAgo).toISOString();
-  const stops = [
-    { started_at: iso(50.2 * HOUR + 6 * HOUR), stopped_at: iso(50.21 * HOUR), clean: true, requests_cut: 3, requests_cut_with_secrets: 1 },
-    { started_at: iso(56.5 * HOUR + 50 * HOUR), stopped_at: iso(56.5 * HOUR), clean: false, requests_cut: 5, requests_cut_with_secrets: 2 },
-    { started_at: iso(107 * HOUR + 2 * HOUR), stopped_at: iso(107 * HOUR), clean: true, requests_cut: 0, requests_cut_with_secrets: 0 },
-  ];
+  // Newest first, as the plugin sends them.
+  const stops = RUNS.map((run) => ({
+    started_at: iso(run.from * HOUR),
+    stopped_at: iso(run.to * HOUR),
+    clean: run.clean,
+    requests_cut: run.cut,
+    requests_cut_with_secrets: run.cutWithSecrets,
+  })).reverse();
 
   function status(historySeconds) {
     const sums = totals();

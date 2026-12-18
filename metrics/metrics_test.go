@@ -135,3 +135,79 @@ func TestSnapshotKeepsTheAskedMinutes(t *testing.T) {
 		t.Fatalf("rule hits = %v", got)
 	}
 }
+
+func TestImportGoesOnAcrossARestart(t *testing.T) {
+	first, c := newRecorder(t)
+	start := c.at.Truncate(time.Minute)
+	first.Scanned(map[string]int{"a": 2}, false)
+	first.Memory(MemorySample{Requests: 10, Data: 5})
+	c.at = start.Add(2*time.Minute + 10*time.Second)
+	first.Blocked("secretguard_internal")
+	saved := first.Export()
+
+	// The next run starts in minute 5: minutes 3 and 4 had no run.
+	c.at = start.Add(5*time.Minute + 20*time.Second)
+	next := New(c.now)
+	next.Import(saved)
+	next.Scanned(nil, false)
+	c.at = start.Add(7*time.Minute + 10*time.Second)
+	history := next.Snapshot(HistoryMinutes).History
+	if history.Start != start.Unix() || len(history.RequestsScanned) != 7 {
+		t.Fatalf("start %d, %d minutes", history.Start, len(history.RequestsScanned))
+	}
+	if got := history.RequestsScanned; got[0] != 1 || got[5] != 1 {
+		t.Fatalf("scanned = %v", got)
+	}
+	if history.RequestsBlocked[2] != 1 || history.MemoryBytesMax[0] != 15 || history.MemoryDataBytes[0] != 5 {
+		t.Fatalf("the earlier run must keep its blocked requests and memory: %+v", history)
+	}
+	if got := history.RuleHits["a"]; len(got) != 1 || got[0] != [2]int64{0, 2} {
+		t.Fatalf("rule hits = %v", got)
+	}
+	if want := [][2]int64{{3, 5}}; !reflect.DeepEqual(history.Stopped, want) {
+		t.Fatalf("stopped = %v, want %v", history.Stopped, want)
+	}
+	if next.Snapshot(HistoryMinutes).Totals.RequestsScanned != 1 {
+		t.Fatal("the totals count this run only")
+	}
+
+	// A third run keeps both gaps of the runs before it.
+	c.at = start.Add(9*time.Minute + 5*time.Second)
+	again := next.Export()
+	c.at = start.Add(12 * time.Minute)
+	third := New(c.now)
+	third.Import(again)
+	c.at = c.at.Add(time.Minute)
+	if want := [][2]int64{{3, 5}, {10, 12}}; !reflect.DeepEqual(third.Snapshot(HistoryMinutes).History.Stopped, want) {
+		t.Fatalf("stopped = %v, want %v", third.Snapshot(HistoryMinutes).History.Stopped, want)
+	}
+}
+
+func TestImportLeavesOutOldMinutes(t *testing.T) {
+	first, c := newRecorder(t)
+	first.Scanned(nil, false)
+	c.at = c.at.Add(10 * time.Minute)
+	first.Scanned(nil, false)
+	saved := first.Export()
+
+	c.at = c.at.Add((HistoryMinutes - 5) * time.Minute)
+	next := New(c.now)
+	next.Import(saved)
+	c.at = c.at.Add(time.Minute)
+	history := next.Snapshot(HistoryMinutes).History
+	var total uint64
+	for _, count := range history.RequestsScanned {
+		total += count
+	}
+	if total != 1 || len(history.RequestsScanned) != HistoryMinutes {
+		t.Fatalf("only the request inside the window stays: total %d, %d minutes", total, len(history.RequestsScanned))
+	}
+}
+
+func TestHistoryWithoutEarlierRunsHasNoGap(t *testing.T) {
+	recorder, c := newRecorder(t)
+	c.at = c.at.Add(5 * time.Minute)
+	if history := recorder.Snapshot(HistoryMinutes).History; len(history.Stopped) != 0 || len(history.RequestsScanned) != 5 {
+		t.Fatalf("history = %+v", history)
+	}
+}

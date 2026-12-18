@@ -2,7 +2,9 @@
 // seconds for the last rangeSeconds. It sums the counts and keeps the highest
 // memory sample of each bucket with its parts, so a 48-hour chart has fewer
 // points than pixels. A bucket with missing minutes, at the start or the end
-// of the history, would show a false drop, so it is left out.
+// of the history, would show a false drop, so it is left out. A bucket in
+// which no run of the plugin ran holds null, so the lines break there.
+// stopped holds the [from, to) seconds in which no run ran.
 // The parts of each memory sample, as the history names them memory_<part>_bytes.
 const MEMORY_PARTS = ['requests', 'cache', 'data', 'free', 'runtime'];
 
@@ -12,6 +14,10 @@ export function rebucket(history, rangeSeconds, stepSeconds, nowSeconds) {
   const width = interval * factor;
   const firstAllowed = nowSeconds - rangeSeconds;
   const column = (name, index) => history[name]?.[index] ?? 0;
+  const stoppedMinutes = new Set();
+  for (const [from, to] of history.stopped ?? []) {
+    for (let index = from; index < to; index += 1) stoppedMinutes.add(index);
+  }
   const buckets = [];
   history.requests_scanned.forEach((_value, index) => {
     const time = history.start + index * interval;
@@ -19,10 +25,12 @@ export function rebucket(history, rangeSeconds, stepSeconds, nowSeconds) {
     const bucketTime = Math.floor(time / width) * width;
     let bucket = buckets[buckets.length - 1];
     if (!bucket || bucket.time !== bucketTime) {
-      bucket = { time: bucketTime, minutes: 0, scanned: 0, withSecrets: 0, exposed: 0, blocked: 0, memory: -1, parts: {} };
+      bucket = { time: bucketTime, minutes: 0, running: 0, scanned: 0, withSecrets: 0, exposed: 0, blocked: 0, memory: -1, parts: {} };
       buckets.push(bucket);
     }
     bucket.minutes += 1;
+    if (stoppedMinutes.has(index)) return;
+    bucket.running += 1;
     bucket.scanned += column('requests_scanned', index);
     bucket.withSecrets += column('requests_with_secrets', index);
     bucket.exposed += column('requests_exposed', index);
@@ -34,13 +42,17 @@ export function rebucket(history, rangeSeconds, stepSeconds, nowSeconds) {
     }
   });
   const complete = buckets.filter((bucket) => bucket.minutes === factor);
+  const value = (read) => complete.map((bucket) => (bucket.running === 0 ? null : read(bucket)));
   return {
     time: complete.map((bucket) => bucket.time),
-    requests_scanned: complete.map((bucket) => bucket.scanned),
-    requests_with_secrets: complete.map((bucket) => bucket.withSecrets),
-    requests_exposed: complete.map((bucket) => bucket.exposed),
-    requests_blocked: complete.map((bucket) => bucket.blocked),
-    memory_bytes_max: complete.map((bucket) => bucket.memory),
-    ...Object.fromEntries(MEMORY_PARTS.map((part) => [`memory_${part}_bytes`, complete.map((bucket) => bucket.parts[part])])),
+    requests_scanned: value((bucket) => bucket.scanned),
+    requests_with_secrets: value((bucket) => bucket.withSecrets),
+    requests_exposed: value((bucket) => bucket.exposed),
+    requests_blocked: value((bucket) => bucket.blocked),
+    memory_bytes_max: value((bucket) => bucket.memory),
+    ...Object.fromEntries(MEMORY_PARTS.map((part) => [`memory_${part}_bytes`, value((bucket) => bucket.parts[part])])),
+    stopped: (history.stopped ?? [])
+      .map(([from, to]) => [Math.max(firstAllowed, history.start + from * interval), history.start + to * interval])
+      .filter(([from, to]) => to > from),
   };
 }

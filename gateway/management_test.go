@@ -321,6 +321,14 @@ func TestStopIsRecorded(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(work, "plugins", "data", Name, "runs", "runs.json")); err != nil {
 		t.Fatal(err)
 	}
+	// The next run goes on with the trends of the run before it.
+	var scanned uint64
+	for _, count := range next.gateway.metrics.Export().RequestsScanned {
+		scanned += count
+	}
+	if scanned != 2 {
+		t.Fatalf("the next run has %d scanned requests in its trends, want the 2 of the run before", scanned)
+	}
 }
 
 func TestStopHistoryWithoutDataDirectory(t *testing.T) {

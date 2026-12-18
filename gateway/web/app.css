@@ -46,6 +46,8 @@
   --chart-runtime: #8a6d4b;
   --chart-total: #16161a;
   --chart-limit: #6a6970;
+  --chart-stop-clean: #1b7d52;
+  --chart-stop-unclean: #b45309;
 }
 
 [data-theme="white"] {
@@ -96,6 +98,8 @@
   --chart-runtime: #c2a37e;
   --chart-total: #e6e7ec;
   --chart-limit: #858794;
+  --chart-stop-clean: #3fb67f;
+  --chart-stop-unclean: #eda93a;
 }
 
 *,
@@ -1662,6 +1666,16 @@ code,
   align-items: center;
   gap: 6px;
   white-space: nowrap;
+}
+
+/* The stops are not a series: their key is text, not a button. */
+.trend__stops {
+  color: var(--text-secondary);
+}
+
+.trend__swatch.trend__swatch--stop {
+  width: 2px;
+  height: 12px;
 }
 
 .trend__time {

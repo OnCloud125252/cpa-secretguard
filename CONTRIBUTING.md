@@ -36,10 +36,10 @@ It installs the plugin from the zip as the plugin store does, and runs CLIProxyA
 It prints one `PASS` or `FAIL` line per check and exits with status 1 if a check fails.
 It also reads the status page, saves a setting through the Management API, and restarts CLIProxyAPI four times:
 
-- With a `key_file` that is not there. Every request must be blocked, and the stop history must show a shutdown.
+- With a `key_file` that is not there. Every request must be blocked, the stop history must show a shutdown, and the trends must keep the requests of the run before.
 - Without `key_file`. The plugin must make its own key and redact requests. On Linux and macOS, the key must have mode 0600.
 - Again without `key_file`. The placeholders must stay the same.
-- After a kill. The stop history must show a stop without a shutdown.
+- After a kill. The stop history must show a stop without a shutdown, and the trends must still hold the requests of the first run.
 
 ## Work on the status page
 
@@ -86,8 +86,8 @@ go run ./cmd/replay -sessions ~/.pi/agent/sessions -every 10
 | [`cmd/replay`](cmd/replay) | The session replay tool. |
 | [`gateway`](gateway) | The plugin RPC calls, the configuration, the mapping of each request from its first hook to its completion, and the Management API routes. |
 | [`gateway/web`](gateway/web) | The status page, its unit tests, and its demo. |
-| [`metrics`](metrics) | The counts and the minute history for the status page. |
-| [`runs`](runs) | The stop history, which lasts across restarts. |
+| [`metrics`](metrics) | The counts and the minute history for the status page, with the history of earlier runs. |
+| [`runs`](runs) | The stop history, and the data that each run passes to the next, such as the trends. Both last across restarts. |
 | [`recent`](recent) | The list of recent secrets for the status page, with the first and last characters of each value. |
 | [`redact`](redact) | JSON scanning, placeholders, request edits, restore, and error responses. |
 | [`detect`](detect) | The rulesets and extra rules of the 3 sections, compiled into one gitleaks detector per section, and the bundled rulesets in `detect/rulesets`. |

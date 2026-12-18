@@ -6,6 +6,10 @@
 // shutdown, for example after a kill or a crash, and records it from the run's
 // last checkpoint. Several CLIProxyAPI processes can share one data directory:
 // a run whose lock is held is still alive and stays.
+//
+// Each run can also save its own data in <id>.data, such as its trends. The
+// next run takes the data of the run that ended last, so the data goes on
+// across restarts.
 package runs
 
 import (
@@ -18,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,8 +33,9 @@ import (
 const KeptStops = 20
 
 const (
-	stateFile = "runs.json"
-	stateLock = "runs.lock"
+	stateFile  = "runs.json"
+	stateLock  = "runs.lock"
+	dataSuffix = ".data"
 )
 
 // Stop is one end of a plugin run.
@@ -70,6 +76,11 @@ type Store struct {
 	mu         sync.Mutex
 	checkpoint [2]int
 	closed     bool
+
+	// previous is the data of the run that ended last, and previousPath its
+	// file. The first Save removes that file: this run's data holds it now.
+	previous     []byte
+	previousPath string
 }
 
 // Open starts the record of a run in dir. It records earlier runs that ended
@@ -96,6 +107,7 @@ func Open(dir string, now func() time.Time) (*Store, error) {
 	err = store.update(func(current *state) {
 		store.reap(current)
 		current.Running = append(current.Running, running{ID: store.id, StartedAt: store.started, CheckpointAt: store.started})
+		store.adoptData(current)
 	})
 	if err != nil {
 		store.release()
@@ -125,6 +137,67 @@ func (s *Store) reap(current *state) {
 		os.Remove(s.livenessPath(run.ID))
 	}
 	current.Running = alive
+}
+
+// adoptData reads the data of the run that ended last, and removes the data
+// of older ended runs. The caller holds the state lock, so two runs that
+// start at once do not remove the file that the other reads.
+func (s *Store) adoptData(current *state) {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return
+	}
+	live := map[string]bool{}
+	for _, run := range current.Running {
+		live[run.ID] = true
+	}
+	var newest string
+	var newestTime time.Time
+	var ended []string
+	for _, entry := range entries {
+		id, ok := strings.CutSuffix(entry.Name(), dataSuffix)
+		if !ok || live[id] {
+			continue
+		}
+		path := filepath.Join(s.dir, entry.Name())
+		ended = append(ended, path)
+		if info, err := entry.Info(); err == nil && (newest == "" || info.ModTime().After(newestTime)) {
+			newest, newestTime = path, info.ModTime()
+		}
+	}
+	for _, path := range ended {
+		if path != newest {
+			os.Remove(path)
+		}
+	}
+	if newest == "" {
+		return
+	}
+	if raw, err := os.ReadFile(newest); err == nil {
+		s.previous, s.previousPath = raw, newest
+	}
+}
+
+// Previous returns the data that the run that ended last saved, or nil.
+func (s *Store) Previous() []byte {
+	return s.previous
+}
+
+// Save replaces the data of this run.
+func (s *Store) Save(raw []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	if err := writeAtomic(s.dir, s.id+dataSuffix, raw); err != nil {
+		return err
+	}
+	if s.previousPath != "" {
+		os.Remove(s.previousPath)
+		s.previousPath = ""
+	}
+	return nil
 }
 
 func (s *Store) isAlive(id string) bool {
@@ -253,7 +326,12 @@ func (s *Store) write(current state) error {
 	if err != nil {
 		return err
 	}
-	temporary, err := os.CreateTemp(s.dir, ".runs-*")
+	return writeAtomic(s.dir, stateFile, raw)
+}
+
+// writeAtomic replaces dir/name with raw, so a reader never sees half a file.
+func writeAtomic(dir, name string, raw []byte) error {
+	temporary, err := os.CreateTemp(dir, ".runs-*")
 	if err != nil {
 		return err
 	}
@@ -269,5 +347,5 @@ func (s *Store) write(current state) error {
 	if err := temporary.Close(); err != nil {
 		return err
 	}
-	return os.Rename(temporary.Name(), filepath.Join(s.dir, stateFile))
+	return os.Rename(temporary.Name(), filepath.Join(dir, name))
 }

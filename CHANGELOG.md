@@ -28,6 +28,9 @@ The newest release is at the top.
 - Pinch, or Ctrl or ⌘ and scroll, to zoom the charts. Swipe or Shift and scroll to move. Double-click or **Reset zoom** to show the whole range.
 - 2 strips under the requests chart mark the minutes in which a request sent a secret unchanged in a signed field, and the minutes with blocked requests. A darker mark means more requests.
   Blocked requests are no longer dots on the chart, where they hid at the bottom.
+- The trends and the rule counts per time range go on across restarts. Each run saves them in `<plugins.dir>/data/secretguard/runs/` once a minute and when it stops, and the next run goes on from them.
+  The status has `history.stopped`, the minutes in which no run of the plugin ran.
+- Both charts mark each stop of the plugin with a line: solid for a shutdown, dashed for an end without one. The time without a run is shaded, and the lines break there. Point at a line to see the requests that the stop cut.
 - The memory chart splits the memory of the plugin by what it is for: plugin data, the scan cache, the work on requests, free heap, and the Go runtime.
   The Scan cache card shows the memory of the cache.
 

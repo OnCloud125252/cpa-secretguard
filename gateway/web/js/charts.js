@@ -66,6 +66,8 @@ function chartColors() {
     runtime: read('--chart-runtime'),
     total: read('--chart-total'),
     limit: read('--chart-limit'),
+    stopClean: read('--chart-stop-clean'),
+    stopUnclean: read('--chart-stop-unclean'),
     pinned: read('--primary'),
   };
 }
@@ -176,6 +178,21 @@ class TrendChart {
     this.time = element('span', { class: 'trend__time' });
     this.heading = element('h3', { class: 'trend__title' });
     this.plotHost = element('div', { class: 'trend__plot', role: 'img' });
+    this.stopsCount = element('span', { class: 'trend__value' });
+    this.stopsKey = element(
+      'li',
+      {
+        class: 'trend__item trend__stops',
+        hidden: true,
+        title:
+          'A solid line is a shutdown. A dashed line is an end without a shutdown, such as a kill: the plugin stopped after that time. The shaded time had no run of the plugin. Point at a line for its details.',
+      },
+      element('span', { class: 'trend__swatch trend__swatch--stop', 'data-series': 'stopClean' }),
+      element('span', { class: 'trend__label' }, 'Plugin stops'),
+      this.stopsCount,
+    );
+    // marks holds the plugin stops and the time without a run, from setMarks.
+    this.marks = { stops: [], stopped: [] };
     this.element = element(
       'div',
       { class: 'trend' },
@@ -187,6 +204,7 @@ class TrendChart {
           'ul',
           { class: 'trend__legend' },
           this.legendItems.map((item) => element('li', { class: 'trend__item' }, item.button)),
+          this.stopsKey,
         ),
       ),
       this.plotHost,
@@ -251,6 +269,7 @@ class TrendChart {
       draw: [
         (plot) => {
           this.drawExtra?.(plot, this);
+          this.drawMarks(plot);
           this.drawPinned(plot);
         },
       ],
@@ -394,6 +413,77 @@ class TrendChart {
     context.restore();
   }
 
+  // setMarks sets the plugin stops, each { time, clean, cut, cutWithSecrets }
+  // with time in Unix seconds, and the [from, to) seconds without a run. Call
+  // it before setData.
+  setMarks(marks) {
+    this.marks = marks;
+    this.stopsKey.hidden = marks.stops.length === 0;
+    this.stopsCount.textContent = formatNumber(marks.stops.length);
+  }
+
+  // drawMarks shades the time without a run, and draws a line at each stop:
+  // solid for a shutdown, dashed for an end without one, which happened some
+  // time after the line.
+  drawMarks(plot) {
+    const { top, height, left, width } = plot.bbox;
+    const ratio = devicePixelRatio;
+    const context = plot.ctx;
+    context.save();
+    context.beginPath();
+    context.rect(left, top, width, height);
+    context.clip();
+    for (const [from, to] of this.marks.stopped) {
+      const start = Math.max(left, plot.valToPos(from, 'x', true));
+      const end = Math.min(left + width, plot.valToPos(to, 'x', true));
+      if (end <= start) continue;
+      context.fillStyle = withAlpha(this.colors.limit, 0.12);
+      context.fillRect(start, top, end - start, height);
+      const label = 'Not running';
+      context.font = `${11 * ratio}px ${this.colors.font}`;
+      context.textAlign = 'center';
+      context.textBaseline = 'top';
+      if (context.measureText(label).width + 12 * ratio <= end - start) {
+        context.fillStyle = this.colors.text;
+        context.fillText(label, (start + end) / 2, top + 4 * ratio);
+      }
+    }
+    const line = Math.max(1, Math.round(1.5 * ratio));
+    for (const stop of this.marks.stops) {
+      const x = Math.round(plot.valToPos(stop.time, 'x', true));
+      if (x < left || x > left + width) continue;
+      const color = stop.clean ? this.colors.stopClean : this.colors.stopUnclean;
+      context.strokeStyle = color;
+      context.lineWidth = line;
+      context.setLineDash(stop.clean ? [] : [4 * ratio, 3 * ratio]);
+      context.beginPath();
+      context.moveTo(x, top);
+      context.lineTo(x, top + height);
+      context.stroke();
+      // A small flag at the top, so a stop shows on a busy chart.
+      context.setLineDash([]);
+      context.fillStyle = color;
+      context.beginPath();
+      context.moveTo(x - 5 * ratio, top);
+      context.lineTo(x + 5 * ratio, top);
+      context.lineTo(x, top + 6 * ratio);
+      context.closePath();
+      context.fill();
+    }
+    context.restore();
+  }
+
+  // markAt describes the stops and the time without a run in the bucket of
+  // time, for the chart header.
+  markAt(time) {
+    const times = this.data?.[0] ?? [];
+    const step = times.length > 1 ? times[1] - times[0] : 60;
+    const stops = this.marks.stops.filter((stop) => stop.time >= time && stop.time < time + step);
+    if (stops.length > 0) return stops.map(describeStop).join(' · ');
+    if (this.marks.stopped.some(([from, to]) => from <= time && to >= time + step)) return 'Plugin not running';
+    return '';
+  }
+
   // extra holds columns that only the legend shows, by name. xRange is the
   // time that the chart shows: the full range, or the zoom.
   setData(data, xRange, extra = {}, zoomed = false) {
@@ -401,10 +491,14 @@ class TrendChart {
     this.data = data;
     this.xRange = xRange;
     this.extra = extra;
-    this.plotHost.setAttribute('aria-label', this.describe(data, extra));
+    const stops = this.marks.stops.length;
+    const stopsText = stops === 0 ? '' : ` ${formatNumber(stops)} plugin ${stops === 1 ? 'stop' : 'stops'}: ${this.marks.stops.map(describeStop).join('; ')}.`;
+    this.plotHost.setAttribute('aria-label', this.describe(data, extra) + stopsText);
     this.plotHost.classList.toggle('trend__plot--zoomed', zoomed);
     if (!this.plot) return;
-    this.plot.setData(this.prepare ? this.prepare(data, extra, (key) => this.isShown(key)) : data, false);
+    // The y range follows the shown data, so it is computed again. The x
+    // range is set right after, so a zoom stays.
+    this.plot.setData(this.prepare ? this.prepare(data, extra, (key) => this.isShown(key)) : data, true);
     this.plot.setScale('x', { min: xRange[0], max: xRange[1] });
     this.showLegend(this.plot.cursor.idx);
   }
@@ -433,10 +527,19 @@ class TrendChart {
     }
     const time = pointFormat.format(new Date(this.data[0][index] * 1000));
     let label = `Latest: ${time}`;
-    if (hovering) label = time;
+    if (hovering) label = [time, this.markAt(this.data[0][index])].filter(Boolean).join(' · ');
     else if (this.zoomed) label = `Zoomed, last point: ${time}`;
     this.time.textContent = label;
   }
+}
+
+// describeStop names a stop with its time and the requests it cut.
+function describeStop(stop) {
+  const when = pointFormat.format(new Date(stop.time * 1000));
+  const kind = stop.clean ? `Plugin shut down at ${when}` : `Plugin ended without shutdown after ${when}`;
+  const cut = `${formatNumber(stop.cut)} ${stop.cut === 1 ? 'request' : 'requests'} cut`;
+  const secrets = stop.cutWithSecrets > 0 ? ` (${formatNumber(stop.cutWithSecrets)} with secrets)` : '';
+  return `${kind}, ${cut}${secrets}`;
 }
 
 function peak(times, values) {
@@ -485,7 +588,7 @@ function drawRequestStrips(plot, chart) {
 }
 
 function createRequestsChart(trends) {
-  const count = (value) => formatNumber(value ?? 0);
+  const count = (value) => (value === null || value === undefined ? '-' : formatNumber(value));
   return new TrendChart({
     onPick: trends.pick,
     onSelect: trends.select,
@@ -612,8 +715,9 @@ export function memoryScaleTop(totals, limit) {
 }
 
 // visibleTotals returns the totals inside the time on screen, also in a zoom.
-function visibleTotals(plot) {
-  const { min, max } = plot.scales.x;
+// It takes the time from the chart: uPlot ranges y before it sets the x scale.
+function visibleTotals(plot, xRange) {
+  const [min, max] = xRange ?? [Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY];
   const times = plot.data[0] ?? [];
   return (plot.data[MEMORY_TOTAL_SERIES] ?? []).filter((_value, index) => times[index] >= min && times[index] <= max);
 }
@@ -694,7 +798,7 @@ function drawLimitLabel(plot, chart) {
 
 function createMemoryChart(trends) {
   const mib = (value) => (value === null ? '-' : formatBytes(value * MIB));
-  return new TrendChart({
+  const chart = new TrendChart({
     onPick: trends.pick,
     onSelect: trends.select,
     onZoom: trends.zoom,
@@ -703,11 +807,17 @@ function createMemoryChart(trends) {
     drawExtra: drawMemoryExtras,
     // The plot stacks the shown parts only, so a part that is shown alone
     // starts at 0. A hidden part adds nothing, and its band has no height.
+    // With the total alone, the top line is the total, with no areas.
     prepare(data, extra, isShown) {
       const times = data[0];
-      let running = times.map(() => 0);
+      if (!MEMORY_PARTS.some((part) => isShown(part.color))) {
+        const none = times.map(() => null);
+        return [times, ...MEMORY_PARTS.slice(0, -1).map(() => none), extra.total, data[MEMORY_TOTAL_SERIES + 1]];
+      }
+      // A time without a run stays null, so the areas break there.
+      let running = times.map((_time, index) => (extra.total?.[index] === null ? null : 0));
       const sums = MEMORY_PARTS.map((part) => {
-        if (isShown(part.color)) running = running.map((value, index) => value + (extra[part.key]?.[index] ?? 0));
+        if (isShown(part.color)) running = running.map((value, index) => (value === null ? null : value + (extra[part.key]?.[index] ?? 0)));
         return running;
       });
       return [times, ...sums, data[MEMORY_TOTAL_SERIES + 1]];
@@ -745,7 +855,7 @@ function createMemoryChart(trends) {
           x: { time: true },
           // See memoryScaleTop. uPlot clips the areas at the top of the plot.
           y: {
-            range: (plot) => [0, memoryScaleTop(visibleTotals(plot), plot.data[MEMORY_TOTAL_SERIES + 1]?.[0] ?? 0).top],
+            range: (plot) => [0, memoryScaleTop(visibleTotals(plot, chart.xRange), plot.data[MEMORY_TOTAL_SERIES + 1]?.[0] ?? 0).top],
           },
         },
         axes: [
@@ -768,6 +878,7 @@ function createMemoryChart(trends) {
       };
     },
   });
+  return chart;
 }
 
 // createTrends returns the Trends card with the requests chart, and the
@@ -862,11 +973,12 @@ export function createTrends({ onPick, onRangeChange }) {
     for (const chart of charts) chart.element.hidden = !hasData;
     if (!hasData) return;
     const nowSeconds = Math.floor(new Date(status.now).getTime() / 1000);
-    const startedSeconds = Math.floor(new Date(status.started_at).getTime() / 1000);
+    // The history can start before this run, with the trends of earlier runs.
+    const firstSeconds = history.start;
     // The zoom stays on the same time while new data comes in. It ends when
     // that time leaves the range.
     const lastMinute = Math.floor(nowSeconds / 60) * 60 - 60;
-    full = [Math.max(nowSeconds - range.seconds, startedSeconds), Math.max(lastMinute, startedSeconds + 60)];
+    full = [Math.max(nowSeconds - range.seconds, firstSeconds), Math.max(lastMinute, firstSeconds + 60)];
     zoom = fitZoom(zoom, full);
     step = zoomStep(zoom, range.step);
     const columns = rebucket(history, range.seconds, step, nowSeconds);
@@ -881,18 +993,31 @@ export function createTrends({ onPick, onRangeChange }) {
     requests.setTitle(`Requests per ${bucket}`);
     // The memory chart is in another card: its title names the time range.
     memory.setTitle(`Go memory ${trends.rangeDescription()}, highest per ${bucket}`);
+    const marks = {
+      stopped: columns.stopped,
+      stops: (status.stops?.items ?? [])
+        .map((item) => ({
+          time: new Date(item.stopped_at).getTime() / 1000,
+          clean: item.clean,
+          cut: item.requests_cut,
+          cutWithSecrets: item.requests_cut_with_secrets,
+        }))
+        .filter((stop) => stop.time >= full[0] && stop.time < lastTime + step),
+    };
+    for (const chart of charts) chart.setMarks(marks);
     requests.setData(
       [columns.time, columns.requests_scanned, columns.requests_with_secrets],
       xRange,
       { exposed: columns.requests_exposed, blocked: columns.requests_blocked },
       Boolean(zoom),
     );
-    const toMiB = (values) => values.map((value) => value / MIB);
+    const toMiB = (values) => values.map((value) => (value === null ? null : value / MIB));
     const parts = Object.fromEntries(MEMORY_PARTS.map((part) => [part.key, toMiB(columns[`memory_${part.key}_bytes`])]));
     const sums = [];
-    let running = columns.time.map(() => 0);
+    // A time without a run stays null, so the areas break there.
+    let running = columns.memory_bytes_max.map((value) => (value === null ? null : 0));
     for (const part of MEMORY_PARTS) {
-      running = running.map((value, index) => value + parts[part.key][index]);
+      running = running.map((value, index) => (value === null ? null : value + parts[part.key][index]));
       sums.push(running);
     }
     memory.setData([columns.time, ...sums, columns.time.map(() => limitMiB)], xRange, { ...parts, total: sums[sums.length - 1] }, Boolean(zoom));

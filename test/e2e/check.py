@@ -352,6 +352,23 @@ def test_stops(clean):
         check("stops: newest stop is " + ("clean" if clean else "unclean"), items[0]["clean"] is clean)
 
 
+def test_trends_kept():
+    # Each run saves its trends in the runs directory, and the next run takes
+    # them over. The requests of the first run must still be there.
+    runs = os.path.join(os.environ["E2E_DIR"], "plugins", "data", "secretguard", "runs")
+    scanned = 0
+    for name in os.listdir(runs) if os.path.isdir(runs) else []:
+        if name.endswith(".data"):
+            try:
+                trends = json.load(open(os.path.join(runs, name))).get("trends", {})
+                scanned = max(scanned, sum(trends.get("requests_scanned", [])))
+            except (OSError, ValueError):
+                pass
+    check("trends: the requests of earlier runs are kept", scanned >= 5)
+    history = (status() or {}).get("history", {})
+    check("trends: the status lists the time without a run", isinstance(history.get("stopped"), list))
+
+
 def test_blocked(expect_message):
     clear_received()
     status, body = post("/v1/messages", {"model": "mock-model", "max_tokens": 10,
@@ -397,9 +414,11 @@ if __name__ == "__main__":
     elif mode == "broken-key":
         test_blocked("secretguard is not configured")
         test_stops(clean=True)
+        test_trends_kept()
     elif mode in ("own-key", "own-key-again"):
         test_own_key(again=mode == "own-key-again")
         test_stops(clean=True)
     elif mode == "after-kill":
         test_stops(clean=False)
+        test_trends_kept()
     sys.exit(1 if failures else 0)

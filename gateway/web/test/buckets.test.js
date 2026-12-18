@@ -55,6 +55,26 @@ describe('rebucket', () => {
     assert.deepEqual(columns.requests_scanned, [4 + 5 + 6 + 7 + 8]);
   });
 
+  it('holds null in buckets without a run, and returns that time in seconds', () => {
+    const start = 600_000;
+    // Minutes 3 to 7 had no run. In 2-minute buckets, minute 2 still ran.
+    const columns = rebucket({ ...history(start, 14), stopped: [[3, 8]] }, 3600, 120, start + 14 * 60);
+    assert.deepEqual(columns.requests_scanned, [1 + 2, 3, null, null, 9 + 10, 11 + 12, 13 + 14]);
+    assert.deepEqual(columns.memory_bytes_max, [10, 20, null, null, 90, 110, 130]);
+    assert.deepEqual(columns.memory_cache_bytes[2], null);
+    assert.deepEqual(columns.stopped, [[start + 180, start + 480]]);
+
+    const partly = rebucket({ ...history(start, 10), stopped: [[3, 4]] }, 3600, 300, start + 10 * 60);
+    assert.deepEqual(partly.requests_scanned, [1 + 2 + 3 + 5, 6 + 7 + 8 + 9 + 10]);
+  });
+
+  it('cuts the time without a run at the start of the range', () => {
+    const start = 600_000;
+    // The range starts at minute 5: the first gap ends before it.
+    const columns = rebucket({ ...history(start, 10), stopped: [[0, 4], [4, 7]] }, 5 * 60, 60, start + 10 * 60);
+    assert.deepEqual(columns.stopped, [[start + 300, start + 420]]);
+  });
+
   it('returns empty columns for an empty history', () => {
     const columns = rebucket(history(600_000, 0), 3600, 60, 600_000);
     assert.deepEqual(columns.time, []);

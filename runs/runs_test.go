@@ -136,3 +136,57 @@ func TestUnreadableStateStartsAgain(t *testing.T) {
 		t.Fatal("the unreadable file must be kept aside")
 	}
 }
+
+func TestTheNextRunTakesTheDataOfTheLastRun(t *testing.T) {
+	dir, c := t.TempDir(), newClock()
+	first := open(t, dir, c)
+	if first.Previous() != nil {
+		t.Fatal("the first run has no data before it")
+	}
+	if err := first.Save([]byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	first.Close(0, 0)
+
+	second := open(t, dir, c)
+	if string(second.Previous()) != "first" {
+		t.Fatalf("previous = %q", second.Previous())
+	}
+	if err := second.Save([]byte("second")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, first.id+dataSuffix)); !os.IsNotExist(err) {
+		t.Fatal("the first save removes the data that this run took over")
+	}
+	c.at = c.at.Add(time.Minute)
+	crash(second)
+
+	third := open(t, dir, c)
+	defer third.Close(0, 0)
+	if string(third.Previous()) != "second" {
+		t.Fatalf("a run that ended without a shutdown passes its data on: %q", third.Previous())
+	}
+}
+
+func TestDataOfLiveRunsStays(t *testing.T) {
+	dir, c := t.TempDir(), newClock()
+	live := open(t, dir, c)
+	defer live.Close(0, 0)
+	if err := live.Save([]byte("live")); err != nil {
+		t.Fatal(err)
+	}
+	ended := open(t, dir, c)
+	if err := ended.Save([]byte("ended")); err != nil {
+		t.Fatal(err)
+	}
+	ended.Close(0, 0)
+
+	next := open(t, dir, c)
+	defer next.Close(0, 0)
+	if string(next.Previous()) != "ended" {
+		t.Fatalf("previous = %q", next.Previous())
+	}
+	if _, err := os.Stat(filepath.Join(dir, live.id+dataSuffix)); err != nil {
+		t.Fatal("the data of a live run must stay")
+	}
+}

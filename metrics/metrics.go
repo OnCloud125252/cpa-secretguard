@@ -1,9 +1,11 @@
 // Package metrics counts what the plugin does, for its status page. It keeps
-// totals since the plugin started and one bucket per minute for the last 24
-// hours. It never keeps a secret: only counts and rule IDs.
+// totals since the plugin started and one bucket per minute for the last 48
+// hours. The minute history can come from earlier runs, so the charts go on
+// across restarts. It never keeps a secret: only counts and rule IDs.
 package metrics
 
 import (
+	"slices"
 	"sync"
 	"time"
 )
@@ -40,10 +42,13 @@ type Totals struct {
 // complete minute from Start. The memory columns are the parts of the highest
 // sample of each minute, so they add up to MemoryBytesMax. RuleHits holds
 // [minute offset, count] pairs for the minutes in which a rule replaced
-// secrets.
+// secrets. Stopped holds [first offset, end offset) pairs for the minutes in
+// which no run of the plugin ran: their columns hold 0, which does not mean
+// that no request came.
 type History struct {
 	IntervalSeconds     int                   `json:"interval_seconds"`
 	Start               int64                 `json:"start"`
+	Stopped             [][2]int64            `json:"stopped"`
 	RequestsScanned     []uint64              `json:"requests_scanned"`
 	RequestsWithSecrets []uint64              `json:"requests_with_secrets"`
 	RequestsExposed     []uint64              `json:"requests_exposed"`
@@ -103,6 +108,9 @@ type Recorder struct {
 	totals   Totals
 	ruleHits map[string]uint64
 	minutes  [HistoryMinutes + 1]minute
+	// earlier holds the [first, last] Unix minutes of earlier runs, from
+	// Import.
+	earlier [][2]int64
 }
 
 // New returns a Recorder that starts now.
@@ -221,10 +229,129 @@ func (r *Recorder) Snapshot(historyMinutes int) Snapshot {
 	for rule, count := range r.ruleHits {
 		ruleHits[rule] = count
 	}
-
 	last := unixMinute(r.now()) - 1
-	first := max(r.started, last-int64(min(max(historyMinutes, 0), HistoryMinutes))+1)
-	history := History{IntervalSeconds: 60, Start: first * 60, RuleHits: map[string][][2]int64{}}
+	history := r.history(last-int64(min(max(historyMinutes, 0), HistoryMinutes))+1, last)
+	return Snapshot{Totals: totals, RuleHits: ruleHits, History: history}
+}
+
+// Export returns the whole minute history with the current minute, for the
+// next run to Import. A stop does not wait for the minute to end.
+func (r *Recorder) Export() History {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	last := unixMinute(r.now())
+	return r.history(last-HistoryMinutes+1, last)
+}
+
+// Import adds the minute history of an earlier run. Minutes that are older
+// than HistoryMinutes are left out. A minute that this run also recorded, as
+// when the plugin starts again within the minute, adds both.
+func (r *Recorder) Import(earlier History) {
+	if earlier.IntervalSeconds != 60 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	oldest := unixMinute(r.now()) - HistoryMinutes
+	first := earlier.Start / 60
+	count := len(earlier.RequestsScanned)
+	column := func(values []uint64, index int) uint64 {
+		if index < len(values) {
+			return values[index]
+		}
+		return 0
+	}
+	for _, span := range runningSpans(first, count, earlier.Stopped) {
+		if span[1] >= oldest {
+			r.earlier = append(r.earlier, [2]int64{max(span[0], oldest), span[1]})
+		}
+	}
+	slot := func(index int) *minute {
+		at := first + int64(index)
+		bucket := &r.minutes[at%int64(len(r.minutes))]
+		if bucket.at != at {
+			*bucket = minute{at: at}
+		}
+		return bucket
+	}
+	for index := range count {
+		if first+int64(index) < oldest {
+			continue
+		}
+		memory := MemorySample{
+			Requests: column(earlier.MemoryRequestsBytes, index),
+			Cache:    column(earlier.MemoryCacheBytes, index),
+			Data:     column(earlier.MemoryDataBytes, index),
+			Free:     column(earlier.MemoryFreeBytes, index),
+			Runtime:  column(earlier.MemoryRuntimeBytes, index),
+		}
+		scanned, withSecrets := column(earlier.RequestsScanned, index), column(earlier.RequestsWithSecrets, index)
+		exposed, blocked := column(earlier.RequestsExposed, index), column(earlier.RequestsBlocked, index)
+		if scanned+withSecrets+exposed+blocked+memory.Total() == 0 {
+			continue
+		}
+		bucket := slot(index)
+		bucket.scanned += scanned
+		bucket.withSecrets += withSecrets
+		bucket.exposed += exposed
+		bucket.blocked += blocked
+		if memory.Total() > bucket.memoryMax.Total() {
+			bucket.memoryMax = memory
+		}
+	}
+	for rule, pairs := range earlier.RuleHits {
+		for _, pair := range pairs {
+			if pair[0] < 0 || pair[0] >= int64(count) || first+pair[0] < oldest || pair[1] <= 0 {
+				continue
+			}
+			bucket := slot(int(pair[0]))
+			if bucket.rules == nil {
+				bucket.rules = map[string]uint64{}
+			}
+			bucket.rules[rule] += uint64(pair[1])
+		}
+	}
+}
+
+// runningSpans returns the [first, last] minutes of a history of count
+// minutes from first that are not in its stopped pairs.
+func runningSpans(first int64, count int, stopped [][2]int64) [][2]int64 {
+	var spans [][2]int64
+	next := int64(0)
+	for _, gap := range stopped {
+		from, to := max(gap[0], next), min(gap[1], int64(count))
+		if from >= to {
+			continue
+		}
+		if from > next {
+			spans = append(spans, [2]int64{first + next, first + from - 1})
+		}
+		next = to
+	}
+	if next < int64(count) {
+		spans = append(spans, [2]int64{first + next, first + int64(count) - 1})
+	}
+	return spans
+}
+
+// history returns the minutes from first to last that a run covered: it
+// starts with the first minute of the oldest run. The caller holds mu.
+func (r *Recorder) history(first, last int64) History {
+	runs := append(slices.Clone(r.earlier), [2]int64{r.started, last})
+	slices.SortFunc(runs, func(left, right [2]int64) int { return int(left[0] - right[0]) })
+	first = max(first, runs[0][0])
+	history := History{IntervalSeconds: 60, Start: first * 60, Stopped: [][2]int64{}, RuleHits: map[string][][2]int64{}}
+	// The gaps between the runs, as offsets from first.
+	covered := first
+	for _, run := range runs {
+		if run[0] > covered && covered <= last {
+			history.Stopped = append(history.Stopped, [2]int64{covered - first, min(run[0], last+1) - first})
+		}
+		covered = max(covered, run[1]+1)
+	}
+	if covered <= last {
+		history.Stopped = append(history.Stopped, [2]int64{covered - first, last + 1 - first})
+	}
 	count := max(0, int(last-first+1))
 	history.RequestsScanned = make([]uint64, count)
 	history.RequestsWithSecrets = make([]uint64, count)
@@ -256,5 +383,5 @@ func (r *Recorder) Snapshot(historyMinutes int) Snapshot {
 			history.RuleHits[rule] = append(history.RuleHits[rule], [2]int64{int64(index), int64(hits)})
 		}
 	}
-	return Snapshot{Totals: totals, RuleHits: ruleHits, History: history}
+	return history
 }

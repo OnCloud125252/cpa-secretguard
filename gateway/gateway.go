@@ -406,6 +406,8 @@ func (g *Gateway) Start() {
 	}
 	if err != nil {
 		g.runsError = err
+	} else if trends, ok := decodeSavedRun(g.runs.Previous()); ok {
+		g.metrics.Import(trends)
 	}
 	g.stopLoop, g.loopDone = make(chan struct{}), make(chan struct{})
 	go g.loop(g.stopLoop, g.loopDone)
@@ -416,6 +418,7 @@ func (g *Gateway) loop(stop <-chan struct{}, done chan<- struct{}) {
 	samples := time.NewTicker(sampleInterval)
 	defer samples.Stop()
 	lastCheckpoint := time.Time{}
+	lastSave := time.Now().Truncate(time.Minute)
 	for {
 		select {
 		case <-stop:
@@ -426,8 +429,36 @@ func (g *Gateway) loop(stop <-chan struct{}, done chan<- struct{}) {
 				lastCheckpoint = at
 				g.checkpoint()
 			}
+			// Once a minute, so a kill loses at most the minute it happens in.
+			if minute := at.Truncate(time.Minute); minute.After(lastSave) {
+				lastSave = minute
+				g.saveTrends()
+			}
 		}
 	}
+}
+
+// saveTrends saves the minute history for the next run.
+func (g *Gateway) saveTrends() {
+	g.lifecycle.Lock()
+	store := g.runs
+	g.lifecycle.Unlock()
+	if store == nil {
+		return
+	}
+	if err := g.saveTrendsTo(store); err != nil {
+		g.lifecycle.Lock()
+		g.runsError = err
+		g.lifecycle.Unlock()
+	}
+}
+
+func (g *Gateway) saveTrendsTo(store *runs.Store) error {
+	raw, err := encodeSavedRun(g.metrics.Export())
+	if err != nil {
+		return err
+	}
+	return store.Save(raw)
 }
 
 func (g *Gateway) checkpoint() {
@@ -471,6 +502,9 @@ func (g *Gateway) Stop() {
 		}
 	}
 	g.mu.Unlock()
+	if err := g.saveTrendsTo(g.runs); err != nil {
+		fmt.Fprintf(os.Stderr, "secretguard: cannot save the trends: %v\n", err)
+	}
 	if err := g.runs.Close(open, withSecrets); err != nil {
 		fmt.Fprintf(os.Stderr, "secretguard: cannot record the stop: %v\n", err)
 	}
