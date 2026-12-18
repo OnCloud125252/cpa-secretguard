@@ -15,10 +15,12 @@ const RANGES = [
   { key: '48h', label: '48 h', description: 'the last 48 hours', seconds: 48 * 3600, step: 600 },
 ];
 const CHART_HEIGHT = 200;
-// The strip under the requests plot that marks the minutes in which a secret
-// went to the model API unchanged. A count of 1 on the request scale would
-// hide at the bottom of the plot, so the strip shows these minutes on its own.
-const STRIP_SPACE = 14;
+// The strips under the requests plot, from the top down: the minutes in which
+// a secret went to the model API unchanged, and the minutes with blocked
+// requests. A count of 1 on the request scale would hide at the bottom of the
+// plot, so these requests show on strips of their own.
+const REQUEST_STRIPS = ['exposed', 'blocked'];
+const STRIP_SPACE = 12;
 const STRIP_HEIGHT = 8;
 // The opacity of a bucket with one request, when the busiest has many.
 const STRIP_LIGHTEST = 0.35;
@@ -449,32 +451,35 @@ function sum(values) {
   return values.reduce((total, value) => total + (value ?? 0), 0);
 }
 
-// drawExposedStrip fills the strip under the plot for each bucket with a
-// secret sent unchanged. The more requests in a bucket, the darker it is, next
-// to the busiest bucket on the chart. Neighbor buckets touch, so a session
-// that sends the secret again and again shows as one stretch of time.
-function drawExposedStrip(plot, chart) {
-  if (!chart.isShown('exposed')) return;
-  const exposed = chart.extra?.exposed ?? [];
+// drawRequestStrips fills each strip under the plot for each bucket with such
+// requests. The more requests in a bucket, the darker it is, next to the
+// busiest bucket of that strip. Neighbor buckets touch, so a session that
+// sends the secret again and again shows as one stretch of time.
+function drawRequestStrips(plot, chart) {
   const times = chart.data?.[0] ?? [];
+  const step = times.length > 1 ? times[1] - times[0] : 60;
   const { left, width, top, height } = plot.bbox;
   const ratio = devicePixelRatio;
-  const y = top + height + Math.round(((STRIP_SPACE - STRIP_HEIGHT) / 2) * ratio);
   const barHeight = Math.round(STRIP_HEIGHT * ratio);
   const context = plot.ctx;
   context.save();
-  context.fillStyle = withAlpha(chart.colors.exposed, 0.12);
-  context.fillRect(left, y, width, barHeight);
-  const busiest = exposed.reduce((result, value) => Math.max(result, value ?? 0), 0);
-  const step = times.length > 1 ? times[1] - times[0] : 60;
-  times.forEach((time, index) => {
-    const count = exposed[index] ?? 0;
-    if (count <= 0) return;
-    const from = Math.max(left, Math.floor(plot.valToPos(time - step / 2, 'x', true)));
-    const to = Math.min(left + width, Math.ceil(plot.valToPos(time + step / 2, 'x', true)));
-    if (to <= from) return;
-    context.fillStyle = withAlpha(chart.colors.exposed, STRIP_LIGHTEST + (1 - STRIP_LIGHTEST) * (count / busiest));
-    context.fillRect(from, y, Math.max(ratio, to - from), barHeight);
+  REQUEST_STRIPS.forEach((key, row) => {
+    if (!chart.isShown(key)) return;
+    const counts = chart.extra?.[key] ?? [];
+    const color = chart.colors[key];
+    const y = top + height + Math.round((row * STRIP_SPACE + (STRIP_SPACE - STRIP_HEIGHT) / 2) * ratio);
+    context.fillStyle = withAlpha(color, 0.12);
+    context.fillRect(left, y, width, barHeight);
+    const busiest = counts.reduce((result, value) => Math.max(result, value ?? 0), 0);
+    times.forEach((time, index) => {
+      const count = counts[index] ?? 0;
+      if (count <= 0) return;
+      const from = Math.max(left, Math.floor(plot.valToPos(time - step / 2, 'x', true)));
+      const to = Math.min(left + width, Math.ceil(plot.valToPos(time + step / 2, 'x', true)));
+      if (to <= from) return;
+      context.fillStyle = withAlpha(color, STRIP_LIGHTEST + (1 - STRIP_LIGHTEST) * (count / busiest));
+      context.fillRect(from, y, Math.max(ratio, to - from), barHeight);
+    });
   });
   context.restore();
 }
@@ -487,9 +492,9 @@ function createRequestsChart(trends) {
     onZoom: trends.zoom,
     onPan: trends.pan,
     onResetZoom: trends.resetZoom,
-    // Taller by the strip, so its plot area is as tall as the memory chart's.
-    height: CHART_HEIGHT + STRIP_SPACE,
-    drawExtra: drawExposedStrip,
+    // Taller by the strips, so its plot area is as tall as the memory chart's.
+    height: CHART_HEIGHT + STRIP_SPACE * REQUEST_STRIPS.length,
+    drawExtra: drawRequestStrips,
     legend: [
       { label: 'Scanned', color: 'scanned', swatch: 'line', column: 1, format: count },
       { label: 'With secrets', color: 'secrets', swatch: 'line', column: 2, format: count },
@@ -501,9 +506,16 @@ function createRequestsChart(trends) {
         format: count,
         title: 'Requests in which a signed field, such as thinking text, held a secret. The plugin cannot change signed fields, so the secret went to the model API. A darker mark on the strip means more of these requests.',
       },
-      { label: 'Blocked', color: 'blocked', swatch: 'dot', column: 3, format: count },
+      {
+        label: 'Blocked',
+        color: 'blocked',
+        swatch: 'strip',
+        extra: 'blocked',
+        format: count,
+        title: 'Requests that the plugin stopped and did not send: bad JSON, a body that is too large, broken settings, or an internal error. A darker mark on the strip means more of these requests.',
+      },
     ],
-    describe([times, scanned, withSecrets, blocked], { exposed = [] } = {}) {
+    describe([times, scanned, withSecrets], { exposed = [], blocked = [] } = {}) {
       if (!times.length) return 'Requests chart: no data yet.';
       const highest = peak(times, scanned);
       return `Requests ${trends.rangeDescription()}: ${formatNumber(sum(scanned))} scanned, ${formatNumber(sum(withSecrets))} with secrets, ${formatNumber(sum(exposed))} sent a secret unchanged, ${formatNumber(sum(blocked))} blocked. Most scanned: ${formatNumber(highest.value)} at ${highest.time}.`;
@@ -519,8 +531,8 @@ function createRequestsChart(trends) {
           y: { range: (_plot, _min, max) => [0, Math.max(4, (max ?? 0) * 1.1)] },
         },
         axes: [
-          // Space for the strip, right under the plot. drawExposedStrip draws it.
-          { scale: 'x', side: 2, size: STRIP_SPACE, gap: 0, values: (_plot, splits) => splits.map(() => ''), grid: { show: false }, ticks: { show: false }, border: { show: false } },
+          // Space for the strips, right under the plot. drawRequestStrips draws them.
+          { scale: 'x', side: 2, size: STRIP_SPACE * REQUEST_STRIPS.length, gap: 0, values: (_plot, splits) => splits.map(() => ''), grid: { show: false }, ticks: { show: false }, border: { show: false } },
           // Axes after the first default to the y scale: name each scale.
           { ...options.axis, scale: 'x', side: 2, size: 28, space: 72, values: timeAxisValues },
           { ...options.axis, scale: 'y', side: 3, size: fitAxisToLabels, values: (_plot, splits) => splits.map((value) => formatCompact(value)) },
@@ -529,8 +541,6 @@ function createRequestsChart(trends) {
           {},
           { show: isShown('scanned'), stroke: colors.scanned, width: 1.5, fill: verticalGradient(colors.scanned, 0.22), points: { show: false } },
           { show: isShown('secrets'), stroke: colors.secrets, width: 1.5, fill: verticalGradient(colors.secrets, 0.18), points: { show: false } },
-          // Only dots, in a ring of the card color, so they stand out on the lines.
-          { show: isShown('blocked'), stroke: colors.blocked, width: 0, paths: () => null, points: { show: true, size: 8, width: 2, stroke: colors.card, fill: colors.blocked } },
         ],
       };
     },
@@ -813,7 +823,9 @@ export function createTrends({ onPick, onRangeChange }) {
         onclick: () => {
           range = option;
           zoom = null;
-          rangeButtons.forEach((button, index) => button.setAttribute('aria-pressed', String(RANGES[index] === option)));
+          rangeButtons.forEach((button, index) => {
+            button.setAttribute('aria-pressed', String(RANGES[index] === option));
+          });
           update(status);
           // The status holds only the history of the range it was asked for.
           onRangeChange();
@@ -869,11 +881,10 @@ export function createTrends({ onPick, onRangeChange }) {
     requests.setTitle(`Requests per ${bucket}`);
     // The memory chart is in another card: its title names the time range.
     memory.setTitle(`Go memory ${trends.rangeDescription()}, highest per ${bucket}`);
-    const dots = (values) => values.map((value) => (value > 0 ? value : null));
     requests.setData(
-      [columns.time, columns.requests_scanned, columns.requests_with_secrets, dots(columns.requests_blocked)],
+      [columns.time, columns.requests_scanned, columns.requests_with_secrets],
       xRange,
-      { exposed: columns.requests_exposed },
+      { exposed: columns.requests_exposed, blocked: columns.requests_blocked },
       Boolean(zoom),
     );
     const toMiB = (values) => values.map((value) => value / MIB);

@@ -1706,12 +1706,6 @@ code,
   border-radius: 1px;
 }
 
-.trend__swatch--dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-}
-
 .trend__plot {
   min-width: 0;
 }

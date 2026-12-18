@@ -26,7 +26,8 @@ The newest release is at the top.
 - Click a trend chart to pin one minute, or drag across it to pin a range. The Rules table and the recent secrets show that time only, until you clear it or press Esc.
 - Click a legend item to show only that item on its chart, or ⌘ or Ctrl and click to add or remove one. The scale fits the shown items.
 - Pinch, or Ctrl or ⌘ and scroll, to zoom the charts. Swipe or Shift and scroll to move. Double-click or **Reset zoom** to show the whole range.
-- A strip under the requests chart marks the minutes in which a request sent a secret unchanged in a signed field. A darker mark means more requests.
+- 2 strips under the requests chart mark the minutes in which a request sent a secret unchanged in a signed field, and the minutes with blocked requests. A darker mark means more requests.
+  Blocked requests are no longer dots on the chart, where they hid at the bottom.
 - The memory chart splits the memory of the plugin by what it is for: plugin data, the scan cache, the work on requests, free heap, and the Go runtime.
   The Scan cache card shows the memory of the cache.
 
