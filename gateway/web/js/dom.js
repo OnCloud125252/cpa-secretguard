@@ -70,13 +70,29 @@ export function rows(entries) {
   );
 }
 
-// A file path that may break after each slash, never inside a name.
+// setChildren gives node these children, in this order. It moves nothing
+// when the order is the same, and it gives focus back to a child that had it,
+// because a moved node loses focus.
+export function setChildren(node, children) {
+  const current = node.children;
+  if (current.length === children.length && children.every((child, index) => current[index] === child)) return;
+  const focused = node.contains(document.activeElement) ? document.activeElement : null;
+  node.replaceChildren(...children);
+  if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
+}
+
+// A path, such as a file path or a rule ID, that may break after each slash,
+// never inside a name, also not at a hyphen.
 export function breakablePath(path) {
   const parts = path.split('/');
   return element(
     'code',
     { class: 'path' },
-    parts.flatMap((part, index) => (index < parts.length - 1 ? [`${part}/`, element('wbr')] : [part])),
+    parts.flatMap((part, index) => {
+      const last = index === parts.length - 1;
+      const text = element('span', { class: 'path__part' }, last ? part : `${part}/`);
+      return last ? [text] : [text, element('wbr')];
+    }),
   );
 }
 

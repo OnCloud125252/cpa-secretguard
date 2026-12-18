@@ -3,6 +3,7 @@ import { alert, badge, breakablePath, card, cardHeader, element, replaceContent,
 import { elapsed, formatBytes, formatDuration, formatNumber, formatPercent, formatTime } from './format.js';
 import { createRecentCard } from './recent-card.js';
 import { createRulesCard } from './rules-card.js';
+import { tooltipOpen } from './tooltip.js';
 
 const BLOCK_CODES = [
   ['secretguard_malformed_json', 'bad JSON'],
@@ -15,17 +16,31 @@ const BLOCK_CODES = [
 export function createOverview({ client, onOpenSettings, onToggleRule, onTurnOffRule, onTurnOnRule, onAddRule, onRangeChange }) {
   const alerts = element('div', { class: 'stack' });
   const notices = element('div', { class: 'stack' });
-  const exposedAlert = createExposedAlert(() => recent.show());
+  const exposedAlert = createExposedAlert(() => recent.showExposed());
   alerts.append(notices, exposedAlert.element);
   const stats = createStats();
   // A click on a chart pins a time. The Rules and Recent secrets cards show
   // that time until it is cleared.
+  let pinnedNow = null;
   const setPinned = (pinned) => {
+    pinnedNow = pinned;
     trends.setPinned(pinned);
     rules.setPinned(pinned);
     recent.setPinned(pinned);
   };
   const clearPin = () => setPinned(null);
+  // Escape clears a pinned time. It runs in the capture phase, before the
+  // tooltip closes on the same key: an Escape that closes a tooltip, a
+  // dialog, or the text of a search box does only that.
+  document.addEventListener(
+    'keydown',
+    (event) => {
+      if (event.key !== 'Escape' || !pinnedNow || panel.hidden || tooltipOpen()) return;
+      if (event.target instanceof Element && event.target.closest('input, textarea, dialog')) return;
+      clearPin();
+    },
+    true,
+  );
   const trends = createTrends({ onPick: setPinned, onRangeChange });
   const requestsBody = element('div');
   const cacheBody = element('div');
@@ -123,8 +138,8 @@ function createExposedAlert(onShow) {
       title.textContent = `${formatNumber(exposed)} ${exposed === 1 ? 'secret' : 'secrets'} went to the model API unchanged`;
       text.textContent =
         exposed === 1
-          ? 'A signed field, such as thinking text, held it. Rotate it, then forget it in the list.'
-          : 'Signed fields, such as thinking text, held them. Rotate them, then forget them in the list.';
+          ? 'A signed field, such as thinking text, held it. Rotate it, start a new session, then forget it in the list.'
+          : 'Signed fields, such as thinking text, held them. Rotate them, start a new session, then forget them in the list.';
     },
   };
 }
@@ -169,11 +184,13 @@ function createStats() {
       unchanged.value.textContent = formatNumber(exposed);
       unchanged.container.classList.toggle('stat--warning', exposed > 0);
       unchanged.container.title = 'Requests in which a signed field, such as thinking text, held a secret. Signed fields go to the model API unchanged, because the provider checks their signature.';
+      // The alert above the cards tells what to do. The hint only says what
+      // the count is, or where to see which secrets they were.
       let hint = 'no request had a secret in a signed field';
       if (exposed > 0) {
         hint = status.recent_secrets?.enabled
-          ? 'requests had a secret in a signed field. Start a new session to remove it.'
-          : 'requests had a secret in a signed field. Turn on Show recent secrets in Settings to see which.';
+          ? 'requests held a secret in a signed field'
+          : 'requests held a secret in a signed field. Turn on the recent secrets list to see which.';
       }
       unchanged.hint.textContent = hint;
     },

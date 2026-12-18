@@ -55,6 +55,12 @@ function start() {
   window.addEventListener('resize', hide);
 }
 
+// tooltipOpen tells whether a tooltip shows now, so that Escape closes only
+// the tooltip and nothing else.
+export function tooltipOpen() {
+  return Boolean(bubble && !bubble.hidden);
+}
+
 function triggerOf(target) {
   let node = target instanceof Element ? target : null;
   while (node && !contents.has(node)) node = node.parentElement;

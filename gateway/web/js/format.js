@@ -49,6 +49,20 @@ export function formatTime(iso) {
   return Number.isNaN(date.getTime()) ? '-' : timeFormat.format(date);
 }
 
+// formatAgo names a recent time by how long ago it was, measured against
+// nowIso, the clock of the plugin, so a wrong clock in the browser does not
+// matter. A time 24 hours ago or more gets its date.
+export function formatAgo(iso, nowIso) {
+  const milliseconds = elapsed(iso, nowIso);
+  if (Number.isNaN(milliseconds)) return '-';
+  const minutes = Math.floor(Math.max(0, milliseconds) / 60000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  return formatTime(iso);
+}
+
 const windowStartFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const windowEndFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 
