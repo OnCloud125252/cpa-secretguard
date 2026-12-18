@@ -19,16 +19,21 @@
 
   const HOUR = 3600 * 1000;
   // The runs of the plugin, oldest first, in hours ago. The trends go on
-  // across the stops, so every range of the charts is full: a kill 29 hours
-  // ago, started again half an hour later, and a shutdown for an update 5
-  // hours ago.
+  // across the stops, so every range of the charts is full: an update 25
+  // days ago, a crash 14 days ago with 4 hours down, a kill 29 hours ago,
+  // started again half an hour later, and a shutdown for an update 5 hours
+  // ago.
   const RUNS = [
-    { from: 109, to: 107, clean: true, cut: 0, cutWithSecrets: 0 },
+    { from: 800, to: 612, clean: true, cut: 2, cutWithSecrets: 0 },
+    { from: 611.9, to: 330, clean: false, cut: 4, cutWithSecrets: 1 },
+    { from: 326, to: 170, clean: true, cut: 0, cutWithSecrets: 0 },
+    { from: 169.95, to: 107, clean: true, cut: 1, cutWithSecrets: 0 },
     { from: 106.5, to: 29, clean: false, cut: 5, cutWithSecrets: 2 },
     { from: 28.5, to: 5.25, clean: true, cut: 3, cutWithSecrets: 1 },
   ];
   const STARTED_AT = Date.now() - 5.2 * HOUR;
   const HISTORY_MINUTES = 48 * 60;
+  const HISTORY_HOURS = 30 * 24;
   const APPLY_DELAY_MS = 1500;
   const DEFAULTS = { max_body_bytes: 1073741824, min_length: 8, scan_cache_entries: 200000, memory_limit_mib: 256, request_ttl_seconds: 3600 };
   // The rule IDs of gitleaks v8.30.1, which the plugin uses.
@@ -388,33 +393,54 @@
     return minutes;
   }
 
-  // history keeps the last seconds of the minute history, as the plugin does
-  // for the range query of the status. It goes back across the stops, and
-  // the minutes without a run hold 0.
-  function history(seconds) {
-    const minutes = completeMinutes(runMinutes()[0][0]).slice(-Math.min(HISTORY_MINUTES, Math.ceil(seconds / 60)));
-    const empty = { scanned: 0, withSecrets: 0, rules: {}, blocked: 0, exposed: 0, requests: 0, cacheBytes: 0, data: 0, free: 0, runtime: 0 };
-    const buckets = minutes.map((minute) => (isRunning(minute) ? minuteBucket(minute) : empty));
+  const EMPTY_BUCKET = { scanned: 0, withSecrets: 0, rules: {}, blocked: 0, exposed: 0, requests: 0, cacheBytes: 0, data: 0, free: 0, runtime: 0 };
+  const memoryOf = (bucket) => ['requests', 'cacheBytes', 'data', 'free', 'runtime'].reduce((total, key) => total + Math.round(bucket[key]), 0);
+
+  // hourBucket sums the minutes of an hour in which a run ran, and keeps the
+  // highest memory of them.
+  const hourCache = new Map();
+  function hourBucket(hour) {
+    if (hourCache.has(hour)) return hourCache.get(hour);
+    const sum = { ...EMPTY_BUCKET, rules: {} };
+    let highest = -1;
+    for (let minute = hour * 60; minute < hour * 60 + 60; minute += 1) {
+      if (!isRunning(minute)) continue;
+      const bucket = minuteBucket(minute);
+      for (const key of ['scanned', 'withSecrets', 'blocked', 'exposed']) sum[key] += bucket[key];
+      for (const [rule, count] of Object.entries(bucket.rules)) sum.rules[rule] = (sum.rules[rule] ?? 0) + count;
+      if (memoryOf(bucket) > highest) {
+        highest = memoryOf(bucket);
+        for (const key of ['requests', 'cacheBytes', 'data', 'free', 'runtime']) sum[key] = bucket[key];
+      }
+    }
+    hourCache.set(hour, sum);
+    return sum;
+  }
+
+  // buildHistory makes a history of units of interval seconds, as the plugin
+  // does. Units without a run hold 0, and stopped lists them.
+  function buildHistory(units, interval, bucketOf, ran) {
+    const buckets = units.map((unit) => (ran(unit) ? bucketOf(unit) : EMPTY_BUCKET));
     const ruleHits = {};
     buckets.forEach((bucket, offset) => {
       for (const [rule, count] of Object.entries(bucket.rules)) (ruleHits[rule] ??= []).push([offset, count]);
     });
     const stopped = [];
-    minutes.forEach((minute, offset) => {
-      if (isRunning(minute)) return;
+    units.forEach((unit, offset) => {
+      if (ran(unit)) return;
       const last = stopped[stopped.length - 1];
       if (last && last[1] === offset) last[1] = offset + 1;
       else stopped.push([offset, offset + 1]);
     });
     return {
-      interval_seconds: 60,
-      start: minutes[0] * 60,
+      interval_seconds: interval,
+      start: units[0] * interval,
       stopped,
       requests_scanned: buckets.map((bucket) => bucket.scanned),
       requests_with_secrets: buckets.map((bucket) => bucket.withSecrets),
       requests_exposed: buckets.map((bucket) => bucket.exposed),
       requests_blocked: buckets.map((bucket) => bucket.blocked),
-      memory_bytes_max: buckets.map((bucket) => ['requests', 'cacheBytes', 'data', 'free', 'runtime'].reduce((total, key) => total + Math.round(bucket[key]), 0)),
+      memory_bytes_max: buckets.map(memoryOf),
       memory_requests_bytes: buckets.map((bucket) => Math.round(bucket.requests)),
       memory_cache_bytes: buckets.map((bucket) => Math.round(bucket.cacheBytes)),
       memory_data_bytes: buckets.map((bucket) => Math.round(bucket.data)),
@@ -422,6 +448,25 @@
       memory_runtime_bytes: buckets.map((bucket) => Math.round(bucket.runtime)),
       rule_hits: ruleHits,
     };
+  }
+
+  // history keeps the last seconds of the minute history, as the plugin does
+  // for the range query of the status. It goes back across the stops.
+  function history(seconds) {
+    const minutes = completeMinutes(runMinutes()[0][0]).slice(-Math.min(HISTORY_MINUTES, Math.ceil(seconds / 60)));
+    return buildHistory(minutes, 60, minuteBucket, isRunning);
+  }
+
+  // hourlyHistory is the hour history, which the plugin sends only for a
+  // range above the minute history.
+  function hourlyHistory(seconds) {
+    if (seconds <= HISTORY_MINUTES * 60) return undefined;
+    const lastHour = Math.floor(Date.now() / HOUR) - 1;
+    const firstHour = Math.max(Math.floor(runMinutes()[0][0] / 60), lastHour - Math.min(HISTORY_HOURS, Math.ceil(seconds / 3600)) + 1);
+    const hours = [];
+    for (let hour = firstHour; hour <= lastHour; hour += 1) hours.push(hour);
+    const ran = (hour) => runMinutes().some(([first, last]) => first <= hour * 60 + 59 && last >= hour * 60);
+    return buildHistory(hours, 3600, hourBucket, ran);
   }
 
   function totals() {
@@ -485,6 +530,7 @@
         cache: { ...cache, capacity: effective?.scan_cache_entries ?? 200000, bytes: cache.entries * 176 },
       },
       history: history(historySeconds),
+      hourly_history: hourlyHistory(historySeconds),
       rules,
       stops: { error: '', items: stops },
       recent_secrets: {
@@ -566,7 +612,7 @@
     if (key === 'wrong') return json({ error: 'invalid management key' }, { status: 401 });
     if (path === '/v0/management/secretguard/status') {
       const range = url.searchParams.get('range');
-      return json(status(range === null ? HISTORY_MINUTES * 60 : Number(range)));
+      return json(status(range === null ? HISTORY_HOURS * 3600 : Number(range)));
     }
     if (path === '/v0/management/secretguard/validate' && method === 'POST') {
       const errors = validateConfig(JSON.parse(options.body));

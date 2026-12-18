@@ -134,7 +134,7 @@ func (g *Gateway) handleManagement(request pluginapi.ManagementRequest) pluginap
 	case http.MethodGet + " " + statusPath:
 		seconds, ok := historyRange(request.Query.Get("range"))
 		if !ok {
-			return jsonResponse(http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("range must be whole seconds from 0 to %d", stats.HistoryMinutes*60)})
+			return jsonResponse(http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("range must be whole seconds from 0 to %d", maxHistorySeconds)})
 		}
 		return jsonResponse(http.StatusOK, g.Status(seconds))
 	case http.MethodPost + " " + validatePath:
@@ -172,16 +172,19 @@ func (g *Gateway) handleManagement(request pluginapi.ManagementRequest) pluginap
 	return jsonResponse(http.StatusNotFound, map[string]string{"error": "not_found"})
 }
 
-// historyRange reads the range query of the status: the seconds of minute
-// history that the page shows. The page refreshes the status every few
-// seconds, so it asks only for the time it shows. Without range, the status
-// holds the whole history.
+// maxHistorySeconds is the longest range of the status: the hour history.
+const maxHistorySeconds = stats.HistoryHours * 3600
+
+// historyRange reads the range query of the status: the seconds of history
+// that the page shows. The page refreshes the status every few seconds, so it
+// asks only for the time it shows. Without range, the status holds the whole
+// history.
 func historyRange(text string) (int, bool) {
 	if text == "" {
-		return stats.HistoryMinutes * 60, true
+		return maxHistorySeconds, true
 	}
 	seconds, err := strconv.Atoi(text)
-	if err != nil || seconds < 0 || seconds > stats.HistoryMinutes*60 {
+	if err != nil || seconds < 0 || seconds > maxHistorySeconds {
 		return 0, false
 	}
 	return seconds, true

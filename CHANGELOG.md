@@ -14,8 +14,8 @@ The newest release is at the top.
   - Secrets that went to the model API unchanged in a signed field are marked, with an alert to rotate them, and stay in the list until you forget them.
     The mark names the fields that held the secret, such as `thinking` or `reasoning_content`, and explains why the plugin cannot change them.
   - The list is in the plugin memory only. It is cleared when the setting is off, when the settings break, and when CLIProxyAPI restarts.
-- The trends and the rule counts keep the last 48 hours, and both have a 48 h range.
-  The page asks the status only for the history that it shows, with `?range=<seconds>`.
+- The trends and the rule counts keep one point per minute for the last 48 hours, and one point per hour for the last 30 days. Both have 48 h, 7 d, and 30 d ranges.
+  The page asks the status only for the history that it shows, with `?range=<seconds>`. A range above 48 hours also returns `hourly_history`.
 - While the list of recent secrets is on, the plugin also lists values that no rule replaced, as **Not replaced**, so you can see what the rules miss:
   values of replace rules that are turned off, values that `min_length` lets through, values after key names such as `DB_PASSWORD=`, long random strings, and values of your own watch rules.
   It never replaces these values.

@@ -323,7 +323,7 @@ func TestStopIsRecorded(t *testing.T) {
 	}
 	// The next run goes on with the trends of the run before it.
 	var scanned uint64
-	for _, count := range next.gateway.metrics.Export().RequestsScanned {
+	for _, count := range next.gateway.metrics.Export().Minutes.RequestsScanned {
 		scanned += count
 	}
 	if scanned != 2 {
@@ -490,14 +490,24 @@ func TestStatusRange(t *testing.T) {
 			Method: http.MethodGet, Path: statusPath, Query: url.Values{"range": {value}},
 		})
 	}
-	for _, value := range []string{"3600", "0", strconv.Itoa(stats.HistoryMinutes * 60)} {
+	for _, value := range []string{"3600", "0", strconv.Itoa(stats.HistoryHours * 3600)} {
 		if response := ask(value); response.StatusCode != http.StatusOK {
 			t.Errorf("range=%s: status %d", value, response.StatusCode)
 		}
 	}
-	for _, value := range []string{"-1", "1.5", "day", strconv.Itoa(stats.HistoryMinutes*60 + 1)} {
+	for _, value := range []string{"-1", "1.5", "day", strconv.Itoa(stats.HistoryHours*3600 + 1)} {
 		if response := ask(value); response.StatusCode != http.StatusBadRequest {
 			t.Errorf("range=%s: status %d, want 400", value, response.StatusCode)
+		}
+	}
+	// The hour history comes only for a range above the minute history.
+	for value, hourly := range map[string]bool{strconv.Itoa(stats.HistoryMinutes * 60): false, strconv.Itoa(stats.HistoryMinutes*60 + 1): true} {
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal(ask(value).Body, &body); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := body["hourly_history"]; ok != hourly {
+			t.Errorf("range=%s: hourly_history present %v, want %v", value, ok, hourly)
 		}
 	}
 }

@@ -8,6 +8,17 @@
 // The parts of each memory sample, as the history names them memory_<part>_bytes.
 const MEMORY_PARTS = ['requests', 'cache', 'data', 'free', 'runtime'];
 
+// MINUTE_HISTORY_SECONDS is the length of the minute history. Longer ranges
+// use the hour history, which the status holds only when the page asks for
+// more.
+export const MINUTE_HISTORY_SECONDS = 48 * 3600;
+
+// historyFor returns the history of the status for the last seconds: the
+// minute history, or the hour history for a longer time.
+export function historyFor(status, seconds) {
+  return seconds > MINUTE_HISTORY_SECONDS && status?.hourly_history ? status.hourly_history : status?.history;
+}
+
 export function rebucket(history, rangeSeconds, stepSeconds, nowSeconds) {
   const interval = history.interval_seconds;
   const factor = Math.max(1, Math.round(stepSeconds / interval));

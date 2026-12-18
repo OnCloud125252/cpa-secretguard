@@ -1,4 +1,4 @@
-import { rebucket } from './buckets.js';
+import { historyFor, rebucket } from './buckets.js';
 import { createPinSlot, element } from './dom.js';
 import { formatBytes, formatCompact, formatNumber, formatWindow } from './format.js';
 import { fitZoom, panZoom, wheelFactor, zoomAround, zoomStep } from './zoom.js';
@@ -13,8 +13,18 @@ const RANGES = [
   { key: '6h', label: '6 h', description: 'the last 6 hours', seconds: 6 * 3600, step: 60 },
   { key: '24h', label: '24 h', description: 'the last 24 hours', seconds: 24 * 3600, step: 300 },
   { key: '48h', label: '48 h', description: 'the last 48 hours', seconds: 48 * 3600, step: 600 },
+  // Above 48 hours, the hour history.
+  { key: '7d', label: '7 d', description: 'the last 7 days', seconds: 7 * 86400, step: 3600 },
+  { key: '30d', label: '30 d', description: 'the last 30 days', seconds: 30 * 86400, step: 3 * 3600 },
 ];
 const CHART_HEIGHT = 200;
+
+// stepName names the seconds per point, as "minute", "10 minutes" or "3 hours".
+function stepName(seconds) {
+  if (seconds === 60) return 'minute';
+  if (seconds === 3600) return 'hour';
+  return seconds % 3600 === 0 ? `${seconds / 3600} hours` : `${seconds / 60} minutes`;
+}
 // The strips under the requests plot, from the top down: the minutes in which
 // a secret went to the model API unchanged, and the minutes with blocked
 // requests. A count of 1 on the request scale would hide at the bottom of the
@@ -896,6 +906,8 @@ export function createTrends({ onPick, onRangeChange }) {
   // full is the time of the whole range, step the seconds per point now.
   let full = null;
   let step = range.step;
+  // finest is the interval of the history that the range uses.
+  let finest = 60;
   let frame = 0;
   // A pinch sends many events per frame: draw once per frame.
   const redraw = () => {
@@ -915,14 +927,14 @@ export function createTrends({ onPick, onRangeChange }) {
     rangeDescription: () => (zoom ? `from ${formatWindow({ from: zoom.min, to: zoom.max }).replace('–', ' to ')}` : `in ${range.description}`),
     pick: (time) => onPick(pinned?.from === time && pinned.to === time + step ? null : { from: time, to: time + step, step }),
     select: (first, last) => onPick({ from: first, to: last + step, step }),
-    zoom: (anchor, factor) => full && setZoom(zoomAround(zoom, full, anchor, factor)),
-    pan: (seconds) => full && setZoom(panZoom(zoom, full, seconds)),
+    zoom: (anchor, factor) => full && setZoom(zoomAround(zoom, full, anchor, factor, finest)),
+    pan: (seconds) => full && setZoom(panZoom(zoom, full, seconds, finest)),
     resetZoom: () => zoom && setZoom(null),
   };
   const requests = createRequestsChart(trends);
   const memory = createMemoryChart(trends);
   const charts = [requests, memory];
-  const empty = element('p', { class: 'trend-empty' }, 'The charts start after the first full minute of the plugin.');
+  const empty = element('p', { class: 'trend-empty' }, 'The charts start after the first full minute of the plugin. The 7 d and 30 d ranges start after the first full hour.');
 
   const rangeButtons = RANGES.map((option) =>
     element(
@@ -967,7 +979,7 @@ export function createTrends({ onPick, onRangeChange }) {
 
   function update(nextStatus) {
     status = nextStatus;
-    const history = status?.history;
+    const history = historyFor(status, range.seconds);
     const hasData = Boolean(history?.requests_scanned?.length);
     empty.hidden = hasData;
     for (const chart of charts) chart.element.hidden = !hasData;
@@ -977,18 +989,19 @@ export function createTrends({ onPick, onRangeChange }) {
     const firstSeconds = history.start;
     // The zoom stays on the same time while new data comes in. It ends when
     // that time leaves the range.
-    const lastMinute = Math.floor(nowSeconds / 60) * 60 - 60;
-    full = [Math.max(nowSeconds - range.seconds, firstSeconds), Math.max(lastMinute, firstSeconds + 60)];
-    zoom = fitZoom(zoom, full);
-    step = zoomStep(zoom, range.step);
+    finest = history.interval_seconds;
+    const lastInterval = Math.floor(nowSeconds / finest) * finest - finest;
+    full = [Math.max(nowSeconds - range.seconds, firstSeconds), Math.max(lastInterval, firstSeconds + finest)];
+    zoom = fitZoom(zoom, full, finest);
+    step = Math.max(finest, zoomStep(zoom, range.step, finest));
     const columns = rebucket(history, range.seconds, step, nowSeconds);
     const lastTime = columns.time[columns.time.length - 1] ?? nowSeconds;
     full[1] = lastTime;
-    zoom = fitZoom(zoom, full);
+    zoom = fitZoom(zoom, full, finest);
     const xRange = zoom ? [zoom.min, zoom.max] : full;
     resetZoomButton.hidden = !zoom;
     renderPin();
-    const bucket = step === 60 ? 'minute' : `${step / 60} minutes`;
+    const bucket = stepName(step);
     const limitMiB = status.memory.memory_limit_bytes / MIB;
     requests.setTitle(`Requests per ${bucket}`);
     // The memory chart is in another card: its title names the time range.

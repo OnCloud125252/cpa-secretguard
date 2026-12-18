@@ -361,12 +361,18 @@ def test_trends_kept():
         if name.endswith(".data"):
             try:
                 trends = json.load(open(os.path.join(runs, name))).get("trends", {})
-                scanned = max(scanned, sum(trends.get("requests_scanned", [])))
+                for history in (trends.get("minutes", {}), trends.get("hours", {})):
+                    scanned = max(scanned, sum(history.get("requests_scanned", [])))
             except (OSError, ValueError):
                 pass
     check("trends: the requests of earlier runs are kept", scanned >= 5)
     history = (status() or {}).get("history", {})
     check("trends: the status lists the time without a run", isinstance(history.get("stopped"), list))
+    code, _, raw = management("GET", "/v0/management/secretguard/status?range=" + str(30 * 86400))
+    hourly = json.loads(raw).get("hourly_history", {}) if code == 200 else {}
+    # The test runs for minutes: the hour history ends with the last complete
+    # hour, so it can be empty.
+    check("trends: a 30-day range has the hour history", hourly.get("interval_seconds") == 3600 and isinstance(hourly.get("requests_scanned"), list))
 
 
 def test_blocked(expect_message):

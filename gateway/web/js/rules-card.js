@@ -1,3 +1,4 @@
+import { historyFor } from './buckets.js';
 import { badge, createPinSlot, element, replaceContent, setChildren } from './dom.js';
 import { formatNumber, formatWindow } from './format.js';
 
@@ -9,17 +10,19 @@ const RANGES = [
   { key: '6h', label: '6 h', seconds: 6 * 3600, description: 'in the last 6 hours' },
   { key: '24h', label: '24 h', seconds: 24 * 3600, description: 'in the last 24 hours' },
   { key: '48h', label: '48 h', seconds: 48 * 3600, description: 'in the last 48 hours' },
+  { key: '7d', label: '7 d', seconds: 7 * 86400, description: 'in the last 7 days' },
+  { key: '30d', label: '30 d', seconds: 30 * 86400, description: 'in the last 30 days' },
   { key: 'start', label: 'Since start', seconds: null, description: 'since the plugin started' },
 ];
 const SINCE_START = RANGES[RANGES.length - 1];
 
-// hitsInRange sums the minute history of each rule from rangeSeconds ago.
+// hitsInRange sums the history of each rule from rangeSeconds ago.
 export function hitsInRange(history, nowSeconds, rangeSeconds) {
   return hitsBetween(history, nowSeconds - rangeSeconds, Infinity);
 }
 
-// hitsBetween sums the minute history of each rule for the minutes that start
-// at from or later, and before to.
+// hitsBetween sums the history of each rule for the intervals that start at
+// from or later, and before to.
 export function hitsBetween(history, from, to) {
   const hits = new Map();
   for (const [rule, minutes] of Object.entries(history?.rule_hits ?? {})) {
@@ -131,13 +134,14 @@ export function createRulesCard({ onToggle, onOpenSettings, onClearPin, onRangeC
   function rows() {
     const rules = status?.rules ?? [];
     let hits;
+    const nowSeconds = Math.floor(new Date(status.now).getTime() / 1000);
     if (pinned) {
-      hits = hitsBetween(status.history, pinned.from, pinned.to);
+      // The minute history when it holds the pinned time, else the hours.
+      hits = hitsBetween(historyFor(status, nowSeconds - pinned.from + 1), pinned.from, pinned.to);
     } else if (range.seconds === null) {
       hits = new Map(rules.map((rule) => [rule.id, rule.hits]));
     } else {
-      const nowSeconds = Math.floor(new Date(status.now).getTime() / 1000);
-      hits = hitsInRange(status.history, nowSeconds, range.seconds);
+      hits = hitsInRange(historyFor(status, range.seconds), nowSeconds, range.seconds);
     }
     return rules.map((rule) => {
       const disabledNow = draft ? draft.has(rule.id) : rule.disabled;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { MIN_ZOOM_SECONDS, fitZoom, panZoom, wheelFactor, zoomAround, zoomStep } from '../js/zoom.js';
+import { MIN_ZOOM_POINTS, fitZoom, panZoom, wheelFactor, zoomAround, zoomStep } from '../js/zoom.js';
 
 const full = [0, 3600];
 
@@ -15,7 +15,7 @@ describe('zoomAround', () => {
 
   it('stops at the shortest zoom', () => {
     const zoom = zoomAround(null, full, 1800, 0.001);
-    assert.ok(Math.abs(zoom.max - zoom.min - MIN_ZOOM_SECONDS) < 1e-6);
+    assert.ok(Math.abs(zoom.max - zoom.min - MIN_ZOOM_POINTS * 60) < 1e-6);
   });
 
   it('returns to the full range when zoomed out past it', () => {
@@ -41,6 +41,9 @@ describe('zoomStep and wheelFactor', () => {
     assert.equal(zoomStep(null, 300), 300);
     assert.equal(zoomStep({ min: 0, max: 6 * 3600 }, 300), 60);
     assert.equal(zoomStep({ min: 0, max: 7 * 3600 }, 300), 300);
+    // Hour points in the 30-day range, for a zoom of 15 days or less.
+    assert.equal(zoomStep({ min: 0, max: 15 * 86400 }, 10800, 3600), 3600);
+    assert.equal(zoomStep({ min: 0, max: 16 * 86400 }, 10800, 3600), 10800);
   });
 
   it('zooms in for a negative delta, and caps large steps', () => {

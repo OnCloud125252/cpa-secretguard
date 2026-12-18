@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { rebucket } from '../js/buckets.js';
+import { historyFor, MINUTE_HISTORY_SECONDS, rebucket } from '../js/buckets.js';
 
 // history makes minute buckets from start, with scanned = index + 1 and the
 // memory in bytes = index, so each bucket is easy to check.
@@ -79,5 +79,14 @@ describe('rebucket', () => {
     const columns = rebucket(history(600_000, 0), 3600, 60, 600_000);
     assert.deepEqual(columns.time, []);
     assert.deepEqual(columns.memory_bytes_max, []);
+  });
+});
+
+describe('historyFor', () => {
+  it('uses the hour history only above the minute history, when the status has it', () => {
+    const status = { history: 'minutes', hourly_history: 'hours' };
+    assert.equal(historyFor(status, MINUTE_HISTORY_SECONDS), 'minutes');
+    assert.equal(historyFor(status, MINUTE_HISTORY_SECONDS + 1), 'hours');
+    assert.equal(historyFor({ history: 'minutes' }, 30 * 86400), 'minutes');
   });
 });

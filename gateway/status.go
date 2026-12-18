@@ -22,8 +22,11 @@ type Status struct {
 	Counters  stats.Totals  `json:"counters"`
 	Memory    MemoryStatus  `json:"memory"`
 	History   stats.History `json:"history"`
-	Rules     []RuleStatus  `json:"rules"`
-	Stops     StopsStatus   `json:"stops"`
+	// HourlyHistory is the hour history, only for a range above the minute
+	// history.
+	HourlyHistory *stats.History `json:"hourly_history,omitempty"`
+	Rules         []RuleStatus   `json:"rules"`
+	Stops         StopsStatus    `json:"stops"`
 	// RecentSecrets counts the list of recent secrets. The list itself has
 	// its own route, so the page loads it only when a person asks.
 	RecentSecrets recent.Summary `json:"recent_secrets"`
@@ -84,7 +87,7 @@ const sourceRemoved = "removed"
 // minute history. It holds counts, rule IDs and settings, never a secret or a
 // part of one.
 func (g *Gateway) Status(historySeconds int) Status {
-	snapshot := g.metrics.Snapshot((historySeconds + 59) / 60)
+	snapshot := g.metrics.Snapshot(historySeconds)
 	open, withSecrets := g.inFlight()
 
 	g.mu.Lock()
@@ -111,9 +114,10 @@ func (g *Gateway) Status(historySeconds int) Status {
 			MemoryBytes:         memoryInUse(),
 			MemoryLimitBytes:    debug.SetMemoryLimit(-1),
 		},
-		History: snapshot.History,
-		Rules:   ruleStatuses(config.rules, snapshot.RuleHits),
-		Stops:   g.stops(),
+		History:       snapshot.History,
+		HourlyHistory: snapshot.Hours,
+		Rules:         ruleStatuses(config.rules, snapshot.RuleHits),
+		Stops:         g.stops(),
 		// The counts only: the list has its own route.
 		RecentSecrets: g.recent.Summary(),
 	}
