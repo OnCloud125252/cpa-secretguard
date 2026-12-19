@@ -67,11 +67,13 @@ type alerts struct {
 }
 
 // exposedSecret is a secret that went upstream unchanged, as an event lists
-// it: its placeholder, never its value.
+// it: its placeholder, never its value. Listed tells that the list of recent
+// secrets was on, so it has the secret.
 type exposedSecret struct {
 	Rule        string   `json:"rule"`
 	Placeholder string   `json:"placeholder"`
 	Fields      []string `json:"fields"`
+	Listed      bool     `json:"in_recent_secrets"`
 }
 
 // missedValue is a value that no rule replaced, as an event lists it. KeyName
@@ -121,8 +123,9 @@ func (a *alerts) blocked(code string, byBrokenSettings bool) {
 }
 
 // scanned takes the secrets of a request. It collects secrets that went
-// upstream unchanged and values that no rule replaced, once each.
-func (a *alerts) scanned(secrets []redact.Secret) {
+// upstream unchanged and values that no rule replaced, once each. listed
+// tells that the list of recent secrets is on, so it has these secrets.
+func (a *alerts) scanned(secrets []redact.Secret, listed bool) {
 	if !slices.ContainsFunc(secrets, func(secret redact.Secret) bool { return len(secret.ExposedIn) > 0 || secret.Reason != "" }) {
 		return
 	}
@@ -136,7 +139,7 @@ func (a *alerts) scanned(secrets []redact.Secret) {
 			}
 			a.exposedCount++
 			if len(a.exposed) < listedItems {
-				a.exposed = append(a.exposed, exposedSecret{Rule: secret.Rule, Placeholder: secret.Placeholder, Fields: slices.Clone(secret.ExposedIn)})
+				a.exposed = append(a.exposed, exposedSecret{Rule: secret.Rule, Placeholder: secret.Placeholder, Fields: slices.Clone(secret.ExposedIn), Listed: listed})
 			}
 		case secret.Reason != "":
 			if seen, _ := a.notifiedMissed.ContainsOrAdd(secret.ID, struct{}{}); seen {
@@ -291,13 +294,19 @@ func exposedEvent(now time.Time, window batchWindow, secrets []exposedSecret, co
 	if count > len(secrets) {
 		fields = append(fields, notify.Field{Name: "More", Value: plural(count-len(secrets), "secret")})
 	}
+	// The list of recent secrets finds the secret of a placeholder, but only
+	// when it was on as the request came.
+	action := "Rotate each secret, then start a new session. Search a placeholder in Recent secrets to find its secret."
+	if slices.ContainsFunc(secrets, func(secret exposedSecret) bool { return !secret.Listed }) {
+		action = "Rotate each secret of these rules, then start a new session. To see the secret of a placeholder next time, turn on show_recent_secrets."
+	}
 	return notify.Event{
 		Type:     notify.SecretsSentUnchanged,
 		Severity: notify.Critical,
 		Time:     now,
 		Title:    plural(count, "secret") + " sent to the model API unchanged",
 		Text:     "A signed field, such as thinking text, held them. The plugin cannot change a signed field.",
-		Action:   "Rotate each secret, then start a new session. Search a placeholder in Recent secrets to find its secret.",
+		Action:   action,
 		Fields:   fields,
 		Details:  map[string]any{"from": window.From, "to": window.To, "count": count, "secrets": secrets},
 	}
@@ -408,6 +417,7 @@ func memoryEvent(now time.Time, high bool, used uint64, limit int64) *notify.Eve
 		Severity: notify.Info,
 		Time:     now,
 		Title:    fmt.Sprintf("Memory at %d%% of the limit again", percent),
+		Text:     "Garbage collection and requests run at their normal speed again.",
 		Fields:   []notify.Field{{Name: "Memory", Value: fmt.Sprintf("%d MiB of %d MiB", used>>20, limit>>20), Short: true}},
 		Details:  map[string]any{"memory_bytes": used, "limit_bytes": limit},
 	}

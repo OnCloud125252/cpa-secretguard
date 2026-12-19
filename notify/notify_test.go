@@ -380,8 +380,19 @@ func TestCloseStopsWaitingDeliveries(t *testing.T) {
 }
 
 func TestRetryAfter(t *testing.T) {
-	for header, want := range map[string]time.Duration{"": 0, "2": 2 * time.Second, "0.5": 500 * time.Millisecond, "9999": maxRetryAfter, "Wed, 21 Oct 2015 07:28:00 GMT": 0} {
-		if got := retryAfter(header); got != want {
+	now := time.Date(2015, 10, 21, 7, 28, 0, 0, time.UTC)
+	for header, want := range map[string]time.Duration{
+		"":                              0,
+		"2":                             2 * time.Second,
+		"0.5":                           500 * time.Millisecond,
+		"-3":                            0,
+		"9999":                          maxRetryAfter,
+		"soon":                          0,
+		"Wed, 21 Oct 2015 07:28:30 GMT": 30 * time.Second,
+		"Wed, 21 Oct 2015 07:27:00 GMT": 0,
+		"Wed, 21 Oct 2015 09:00:00 GMT": maxRetryAfter,
+	} {
+		if got := retryAfter(header, now); got != want {
 			t.Errorf("retryAfter(%q) = %v, want %v", header, got, want)
 		}
 	}
@@ -408,6 +419,42 @@ func TestLastRow(t *testing.T) {
 	} {
 		if got := lastRow(test.fields); got != test.want {
 			t.Errorf("lastRow(%v) = %d, want %d", test.fields, got, test.want)
+		}
+	}
+}
+
+func TestLongCodeFieldsKeepTheirMarkup(t *testing.T) {
+	event := sampleEvent()
+	event.Fields = []Field{{Name: "Error", Value: strings.Repeat("x", 5000), Code: true}, {Name: "Next", Value: "1"}}
+	raw, _ := Payload(FormatDiscord, event, source)
+	var discord discordMessage
+	_ = json.Unmarshal(raw, &discord)
+	value := discord.Embeds[0].Fields[0].Value
+	if !strings.HasPrefix(value, "`") || !strings.HasSuffix(value, "…`"+discordGap) || len(value) > discordFieldValue {
+		t.Fatalf("Discord code field of %d bytes ends with %q", len(value), value[max(0, len(value)-12):])
+	}
+	raw, _ = Payload(FormatSlack, event, source)
+	var slack slackMessage
+	_ = json.Unmarshal(raw, &slack)
+	text := slack.Blocks[2].Fields[0].Text
+	if !strings.HasPrefix(text, "*Error*\n`") || !strings.HasSuffix(text, "…`") || len(text) > slackFieldText {
+		t.Fatalf("Slack code field of %d bytes ends with %q", len(text), text[max(0, len(text)-12):])
+	}
+}
+
+func TestURLChecks(t *testing.T) {
+	for url, want := range map[string]string{
+		"https://example.com/hook":  "",
+		"http://relay:8080/hook":    "",
+		" https://example.com/hook": "Remove the spaces from the URL.",
+		"https://example.com/hook ": "Remove the spaces from the URL.",
+		"https://example.com/a b":   "Remove the spaces from the URL.",
+		"ftp://example.com":         "Enter a URL that starts with https:// or http://.",
+		"localhost:8080":            "Enter a URL that starts with https:// or http://.",
+		"   ":                       "Enter the URL of the webhook.",
+	} {
+		if got := checkURL(url); got != want {
+			t.Errorf("checkURL(%q) = %q, want %q", url, got, want)
 		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // Webhook is one webhook of the settings. Format is json, discord or slack,
@@ -34,15 +35,15 @@ func (webhook Webhook) Check() []Problem {
 	if message := checkURL(webhook.URL); message != "" {
 		fail("url", "%s", message)
 	}
-	if webhook.Format != "" && !slices.Contains(Formats, webhook.Format) {
-		fail("format", "Use %s.", strings.Join(Formats, ", "))
+	if webhook.Format != "" && !slices.Contains(formats, webhook.Format) {
+		fail("format", "Use %s.", strings.Join(formats, ", "))
 	}
 	seen := map[string]bool{}
 	for index, name := range webhook.Events {
 		field := fmt.Sprintf("events.%d", index)
 		switch {
 		case !IsEventType(name):
-			fail(field, "There is no event %q. Use %s.", name, strings.Join(EventTypes, ", "))
+			fail(field, "There is no event %q. Use %s.", name, strings.Join(eventTypes, ", "))
 		case seen[name]:
 			fail(field, "The event %s is in the list twice.", name)
 		}
@@ -56,12 +57,17 @@ func checkURL(text string) string {
 	if strings.TrimSpace(text) == "" {
 		return "Enter the URL of the webhook."
 	}
+	// YAML keeps the spaces of a quoted value, and a request would then go to
+	// another path.
+	if strings.ContainsFunc(text, unicode.IsSpace) {
+		return "Remove the spaces from the URL."
+	}
 	if len(text) > maxURLLength {
 		return fmt.Sprintf("The URL is longer than %d characters.", maxURLLength)
 	}
 	parsed, err := url.Parse(text)
 	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
-		return "Enter a URL that starts with https://."
+		return "Enter a URL that starts with https:// or http://."
 	}
 	return ""
 }

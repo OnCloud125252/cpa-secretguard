@@ -89,13 +89,26 @@ const ALL_EVENTS = WEBHOOK_EVENTS.map((event) => event.name);
 // EMPTY_WEBHOOK is the raw value of a new webhook in the form: every event.
 export const EMPTY_WEBHOOK = { url: '', format: 'json', events: ALL_EVENTS };
 
-const WEBHOOK_URL = /^https?:\/\/[^/?#\s]+/i;
+// webhookUrlError tells what is wrong with a webhook URL, or returns ''. It
+// checks a URL as checkURL in the notify package does.
+export function webhookUrlError(text) {
+  if (!text.trim()) return 'Enter the URL of the webhook.';
+  if (/\s/.test(text)) return 'Remove the spaces from the URL.';
+  try {
+    const url = new URL(text);
+    if ((url.protocol === 'https:' || url.protocol === 'http:') && url.host) return '';
+  } catch {
+    // The message below says what a URL needs.
+  }
+  return 'Enter a URL that starts with https:// or http://.';
+}
 
 // maskedUrl shows only the scheme and host of a webhook URL, as the status
 // does: the path holds the token.
 export function maskedUrl(text) {
   try {
     const url = new URL(text);
+    if (!url.host) return '…';
     const rest = (url.pathname && url.pathname !== '/') || url.search ? '/…' : '';
     return `${url.protocol}//${url.host}${rest}`;
   } catch {
@@ -183,8 +196,8 @@ function parseWebhooks(rawWebhooks, fail) {
   const webhooks = rawWebhooks.map((raw, index) => {
     const field = (name) => `webhooks.${index}.${name}`;
     const webhook = { url: raw.url.trim() };
-    if (!webhook.url) fail(field('url'), 'Enter the URL of the webhook.');
-    else if (!WEBHOOK_URL.test(webhook.url)) fail(field('url'), 'Enter a URL that starts with https://.');
+    const urlError = webhookUrlError(webhook.url);
+    if (urlError) fail(field('url'), urlError);
     else if (urls.has(webhook.url)) fail(field('url'), 'Another webhook has this URL.');
     urls.add(webhook.url);
     if (raw.format !== 'json') webhook.format = raw.format;
@@ -455,7 +468,7 @@ export function describeChanges(before, after) {
     const name = url ? maskedUrl(url) : '(no URL)';
     newUrls.add(url);
     const old = oldWebhooks.get(url);
-    if (!old || !url) {
+    if (!old) {
       add('webhooks', target('url'), `Add webhook ${name}`);
       return;
     }

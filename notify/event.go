@@ -36,9 +36,9 @@ const (
 	Test = "test"
 )
 
-// EventTypes are the event types that a webhook can subscribe to, in the
+// eventTypes are the event types that a webhook can subscribe to, in the
 // order that the settings page lists them.
-var EventTypes = []string{
+var eventTypes = []string{
 	ProtectionLost,
 	ProtectionRestored,
 	SecretsSentUnchanged,
@@ -51,7 +51,7 @@ var EventTypes = []string{
 
 // IsEventType tells whether a webhook can subscribe to name.
 func IsEventType(name string) bool {
-	return slices.Contains(EventTypes, name)
+	return slices.Contains(eventTypes, name)
 }
 
 // Field is one fact of an event, for the chat formats. Code shows the value

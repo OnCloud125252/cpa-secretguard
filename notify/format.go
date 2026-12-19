@@ -16,9 +16,8 @@ const (
 	FormatSlack   = "slack"
 )
 
-// Formats are the payload formats, in the order that the settings page lists
-// them.
-var Formats = []string{FormatJSON, FormatDiscord, FormatSlack}
+// formats are the payload formats.
+var formats = []string{FormatJSON, FormatDiscord, FormatSlack}
 
 // Source names the plugin that sends an event, so one channel can take the
 // events of several CLIProxyAPI hosts.
@@ -148,22 +147,29 @@ func discordPayload(event Event, source Source) ([]byte, error) {
 		Timestamp:   event.Time.UTC().Format(time.RFC3339),
 	}
 	embed.Footer.Text = cut(footer(source), discordFooter)
+	// The callers end a long list with its count, so the limit on the number
+	// of fields is only a guard.
 	for index, field := range event.Fields {
 		if index == discordFields {
 			break
 		}
-		value := discordEscape(field.Value)
+		// The value is cut before it gets its markup, so a code span keeps
+		// its closing backtick. A gap can follow the value.
+		limit := discordFieldValue - len(discordGap)
+		var value string
 		switch {
 		case !field.Time.IsZero():
 			// Discord shows the time and how long ago it was, in the time
 			// zone of each reader.
 			value = fmt.Sprintf("<t:%d:f> (<t:%d:R>)", field.Time.Unix(), field.Time.Unix())
 		case field.Code:
-			value = codeSpan(field.Value, discordFieldValue)
+			value = codeSpan(nonEmpty(field.Value), limit)
+		default:
+			value = cut(discordEscape(nonEmpty(field.Value)), limit)
 		}
 		embed.Fields = append(embed.Fields, discordField{
 			Name:   cut(field.Name, discordFieldName),
-			Value:  cut(nonEmpty(value), discordFieldValue-len(discordGap)),
+			Value:  value,
 			Inline: field.Short,
 		})
 	}
@@ -217,6 +223,7 @@ const (
 	slackHeader     = 150
 	slackTextLimit  = 3000
 	slackFieldText  = 2000
+	slackFieldName  = 200
 	slackFields     = 10
 	slackFieldBlock = 5
 )
@@ -255,22 +262,28 @@ func slackPayload(event Event, source Source) ([]byte, error) {
 	if text = strings.TrimSpace(text); text != "" {
 		message.Blocks = append(message.Blocks, slackBlock{Type: "section", Text: &slackText{Type: "mrkdwn", Text: cut(text, slackTextLimit)}})
 	}
-	// A section holds at most 10 fields, and a message at most 50 blocks: a
-	// long list ends with its count.
+	// A section holds at most 10 fields, and a message at most 50 blocks.
+	// The callers end a long list with its count, so the limit on the number
+	// of fields is only a guard.
 	var fields []slackText
 	for index, field := range event.Fields {
 		if index == slackFields*slackFieldBlock {
 			break
 		}
-		value := slackEscape(field.Value)
+		name := "*" + cut(slackEscape(field.Name), slackFieldName) + "*\n"
+		// The value is cut before it gets its markup, so a code span keeps
+		// its closing backtick.
+		limit := slackFieldText - len(name)
+		var value string
 		switch {
 		case !field.Time.IsZero():
 			value = slackDate(field.Time)
 		case field.Code:
-			value = codeSpan(slackEscape(field.Value), slackFieldText)
+			value = codeSpan(slackEscape(nonEmpty(field.Value)), limit)
+		default:
+			value = cut(slackEscape(nonEmpty(field.Value)), limit)
 		}
-		text := "*" + slackEscape(field.Name) + "*\n" + nonEmpty(value)
-		fields = append(fields, slackText{Type: "mrkdwn", Text: cut(text, slackFieldText)})
+		fields = append(fields, slackText{Type: "mrkdwn", Text: name + value})
 	}
 	for start := 0; start < len(fields); start += slackFields {
 		message.Blocks = append(message.Blocks, slackBlock{Type: "section", Fields: fields[start:min(start+slackFields, len(fields))]})
