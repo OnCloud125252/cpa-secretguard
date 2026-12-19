@@ -407,7 +407,8 @@ A message holds rule IDs, placeholders, field names such as `thinking`, key name
 It never holds a secret or a part of one, also when `show_recent_secrets` is true.
 To find the value behind a placeholder of a message, search for it in the list of [recent secrets](#recent-secrets).
 This works only when `show_recent_secrets` was true when the request came: the list does not keep secrets from before it was on.
-Each secret of `secrets_sent_unchanged` tells this in `in_recent_secrets`, and the **To do** line of the message changes with it.
+In the `json` format, each secret of `secrets_sent_unchanged` tells this in `in_recent_secrets`.
+In every format, the **To do** line of the message sends you to the list only when the list has every secret of the message.
 
 The `json` format sends one object per event:
 
@@ -432,7 +433,8 @@ The `json` format sends one object per event:
 ```
 
 Each message has the same parts: a title with the fact, one line about the effect, a **To do** line when you must act, and the facts.
-A title holds a number when the event has one, such as the number of secrets or the share of the memory limit.
+The titles of `secrets_sent_unchanged`, `values_not_replaced`, and `requests_blocked` hold their count, and the titles of the memory events hold the share of the memory limit.
+Other numbers, such as the requests that a stop cut, are in the facts.
 The `discord` format sends an embed with mentions turned off.
 The `slack` format sends blocks with a header, the facts, and the time.
 Both chat formats show times in the time zone of each reader.

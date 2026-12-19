@@ -381,7 +381,24 @@ describe('webhooks', () => {
     assert.equal(webhookUrlError('http://relay:8080/hook'), '');
     assert.equal(webhookUrlError(''), 'Enter the URL of the webhook.');
     assert.equal(webhookUrlError('https://example.com/a b'), 'Remove the spaces from the URL.');
-    for (const text of ['ftp://example.com', 'localhost:8080', 'https://', 'https://[', 'example.com/hook']) {
+    assert.equal(webhookUrlError('HTTPS://example.com/x'), '');
+    assert.equal(webhookUrlError('https://example.com/?a=%zz'), '');
+    assert.equal(webhookUrlError('https://example.com/%2F'), '');
+    assert.equal(webhookUrlError(`https://example.com/${'a'.repeat(2028)}`), '');
+    assert.equal(webhookUrlError(`https://example.com/${'a'.repeat(2029)}`), 'The URL is longer than 2048 characters.');
+    assert.equal(webhookUrlError(`https://example.com/${'é'.repeat(1015)}`), 'The URL is longer than 2048 characters.');
+    for (const text of [
+      'ftp://example.com',
+      'localhost:8080',
+      'https://',
+      'https://[',
+      'example.com/hook',
+      'http:example.com',
+      'https:/example.com',
+      'https://example.com/%zz',
+      'https://example.com/#%zz',
+      'https://ex%zzample.com/',
+    ]) {
       assert.equal(webhookUrlError(text), 'Enter a URL that starts with https:// or http://.', text);
     }
   });

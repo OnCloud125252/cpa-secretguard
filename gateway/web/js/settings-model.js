@@ -89,16 +89,29 @@ const ALL_EVENTS = WEBHOOK_EVENTS.map((event) => event.name);
 // EMPTY_WEBHOOK is the raw value of a new webhook in the form: every event.
 export const EMPTY_WEBHOOK = { url: '', format: 'json', events: ALL_EVENTS };
 
+// MAX_WEBHOOK_URL is the longest webhook URL in bytes, as maxURLLength in the
+// notify package.
+const MAX_WEBHOOK_URL = 2048;
+
+// BAD_ESCAPE finds a % without 2 hex digits. Go rejects one in the host, the
+// path, and the fragment, but not in the query.
+const BAD_ESCAPE = /%(?![0-9a-f]{2})/i;
+
 // webhookUrlError tells what is wrong with a webhook URL, or returns ''. It
-// checks a URL as checkURL in the notify package does.
+// checks a URL as checkURL in the notify package does, with the same
+// messages, so the form shows what the plugin would say.
 export function webhookUrlError(text) {
   if (!text.trim()) return 'Enter the URL of the webhook.';
   if (/\s/.test(text)) return 'Remove the spaces from the URL.';
-  try {
-    const url = new URL(text);
-    if ((url.protocol === 'https:' || url.protocol === 'http:') && url.host) return '';
-  } catch {
-    // The message below says what a URL needs.
+  if (new TextEncoder().encode(text).length > MAX_WEBHOOK_URL) return `The URL is longer than ${MAX_WEBHOOK_URL} characters.`;
+  const withoutQuery = text.replace(/\?[^#]*/, '');
+  // Go needs the //: without it, a URL such as http:example.com has no host.
+  if (/^https?:\/\//i.test(text) && !BAD_ESCAPE.test(withoutQuery)) {
+    try {
+      if (new URL(text).host) return '';
+    } catch {
+      // The message below says what a URL needs.
+    }
   }
   return 'Enter a URL that starts with https:// or http://.';
 }

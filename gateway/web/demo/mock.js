@@ -210,7 +210,8 @@
       });
     }
     (candidate.webhooks ?? []).forEach((webhook, index) => {
-      if (!demoUrl(webhook.url)) fail(`webhooks.${index}.url`, 'Enter a URL that starts with https:// or http://.');
+      const urlError = demoUrlError(webhook.url);
+      if (urlError) fail(`webhooks.${index}.url`, urlError);
     });
     return errors;
   }
@@ -577,15 +578,26 @@
     };
   }
 
-  // demoUrl parses a webhook URL as the plugin checks it, or returns null.
-  function demoUrl(text) {
-    if (typeof text !== 'string' || /\s/.test(text)) return null;
-    try {
-      const url = new URL(text);
-      return (url.protocol === 'https:' || url.protocol === 'http:') && url.host ? url : null;
-    } catch {
-      return null;
+  // demoUrlError tells what is wrong with a webhook URL, or returns '', as
+  // checkURL in the plugin does. webhookUrlError in settings-model.js has
+  // the same rules: this script is not a module, so it cannot import it.
+  function demoUrlError(text) {
+    if (typeof text !== 'string' || !text.trim()) return 'Enter the URL of the webhook.';
+    if (/\s/.test(text)) return 'Remove the spaces from the URL.';
+    if (new TextEncoder().encode(text).length > 2048) return 'The URL is longer than 2048 characters.';
+    if (/^https?:\/\//i.test(text) && !/%(?![0-9a-f]{2})/i.test(text.replace(/\?[^#]*/, ''))) {
+      try {
+        if (new URL(text).host) return '';
+      } catch {
+        // The message below says what a URL needs.
+      }
     }
+    return 'Enter a URL that starts with https:// or http://.';
+  }
+
+  // demoUrl parses a webhook URL that the plugin takes, or returns null.
+  function demoUrl(text) {
+    return demoUrlError(text) ? null : new URL(text);
   }
 
   // demoWebhooks shows the webhooks of the settings by their host, as the
@@ -687,8 +699,9 @@
     }
     if (path === '/v0/management/secretguard/webhooks/test' && method === 'POST') {
       const webhook = JSON.parse(options.body);
-      if (!demoUrl(webhook.url)) {
-        return json({ ok: false, errors: [{ field: 'url', message: 'Enter a URL that starts with https:// or http://.' }], error: '' });
+      const urlError = demoUrlError(webhook.url);
+      if (urlError) {
+        return json({ ok: false, errors: [{ field: 'url', message: urlError }], error: '' });
       }
       await new Promise((resolve) => setTimeout(resolve, 600));
       return webhook.url.includes('example.com')

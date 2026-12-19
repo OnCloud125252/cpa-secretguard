@@ -204,8 +204,7 @@ func (g *Gateway) InterceptRequest(req pluginapi.RequestInterceptRequest) (respo
 		return g.Block(req.SourceFormat, err)
 	}
 	g.metrics.Scanned(result.Rules, result.OpaqueExposures > 0)
-	g.recordRecent(result.Secrets)
-	g.alerts.scanned(result.Secrets, g.recent.Enabled())
+	g.alerts.scanned(result.Secrets, g.recordRecent(result.Secrets))
 	g.metrics.Memory(g.memorySample())
 	defer releaseMemory(len(req.Body))
 	if len(result.Edits) == 0 {
@@ -219,9 +218,11 @@ func (g *Gateway) InterceptRequest(req pluginapi.RequestInterceptRequest) (respo
 	return pluginapi.RequestInterceptResponse{BodyEdits: edits}
 }
 
-func (g *Gateway) recordRecent(secrets []redact.Secret) {
+// recordRecent adds the secrets of a request to the list of recent secrets,
+// and tells whether the list took them.
+func (g *Gateway) recordRecent(secrets []redact.Secret) bool {
 	if len(secrets) == 0 || !g.recent.Enabled() {
-		return
+		return false
 	}
 	findings := make([]recent.Finding, len(secrets))
 	for index, secret := range secrets {
@@ -230,7 +231,7 @@ func (g *Gateway) recordRecent(secrets []redact.Secret) {
 			NotReplaced: secret.Reason, Context: secret.Context,
 		}
 	}
-	g.recent.Record(findings)
+	return g.recent.Record(findings)
 }
 
 // scope separates callers, so their placeholders differ.

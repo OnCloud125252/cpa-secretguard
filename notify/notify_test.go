@@ -387,6 +387,10 @@ func TestRetryAfter(t *testing.T) {
 		"0.5":                           500 * time.Millisecond,
 		"-3":                            0,
 		"9999":                          maxRetryAfter,
+		"1e300":                         maxRetryAfter,
+		"9223372037":                    maxRetryAfter,
+		"Inf":                           maxRetryAfter,
+		"NaN":                           0,
 		"soon":                          0,
 		"Wed, 21 Oct 2015 07:28:30 GMT": 30 * time.Second,
 		"Wed, 21 Oct 2015 07:27:00 GMT": 0,
@@ -449,9 +453,18 @@ func TestURLChecks(t *testing.T) {
 		" https://example.com/hook": "Remove the spaces from the URL.",
 		"https://example.com/hook ": "Remove the spaces from the URL.",
 		"https://example.com/a b":   "Remove the spaces from the URL.",
-		"ftp://example.com":         "Enter a URL that starts with https:// or http://.",
-		"localhost:8080":            "Enter a URL that starts with https:// or http://.",
-		"   ":                       "Enter the URL of the webhook.",
+		// The settings page checks these the same way, in webhookUrlError.
+		"HTTPS://example.com/x":                            "",
+		"https://example.com/?a=%zz":                       "",
+		"https://example.com/" + strings.Repeat("a", 2028): "",
+		"https://example.com/" + strings.Repeat("a", 2029): "The URL is longer than 2048 characters.",
+		"http:example.com":                                 "Enter a URL that starts with https:// or http://.",
+		"https://example.com/%zz":                          "Enter a URL that starts with https:// or http://.",
+		"https://example.com/#%zz":                         "Enter a URL that starts with https:// or http://.",
+		"https://ex%zzample.com/":                          "Enter a URL that starts with https:// or http://.",
+		"ftp://example.com":                                "Enter a URL that starts with https:// or http://.",
+		"localhost:8080":                                   "Enter a URL that starts with https:// or http://.",
+		"   ":                                              "Enter the URL of the webhook.",
 	} {
 		if got := checkURL(url); got != want {
 			t.Errorf("checkURL(%q) = %q, want %q", url, got, want)
