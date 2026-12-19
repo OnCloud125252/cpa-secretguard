@@ -1,6 +1,7 @@
 package recent
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -54,7 +55,7 @@ func TestOffKeepsNothing(t *testing.T) {
 	store, _ := newStore(t)
 	store.SetEnabled(false)
 	store.Record([]Finding{finding("AAAAAAAAAAAAAAAAAAAAAAAA", "secretvalue1234", false)})
-	if items := store.Items(); len(items) != 0 {
+	if items := store.Items(nil); len(items) != 0 {
 		t.Fatalf("items = %d, want 0", len(items))
 	}
 	if summary := store.Summary(); summary.Enabled || summary.Count != 0 {
@@ -67,7 +68,7 @@ func TestTurningOffForgetsEverything(t *testing.T) {
 	store.Record([]Finding{finding("AAAAAAAAAAAAAAAAAAAAAAAA", "secretvalue1234", true)})
 	store.SetEnabled(false)
 	store.SetEnabled(true)
-	if items := store.Items(); len(items) != 0 {
+	if items := store.Items(nil); len(items) != 0 {
 		t.Fatalf("items = %d, want 0", len(items))
 	}
 }
@@ -79,7 +80,7 @@ func TestRecordMergesRepeatsAndKeepsNoValue(t *testing.T) {
 	first := c.at
 	c.at = c.at.Add(time.Minute)
 	store.Record([]Finding{finding("AAAAAAAAAAAAAAAAAAAAAAAA", value, true)})
-	items := store.Items()
+	items := store.Items(nil)
 	if len(items) != 1 {
 		t.Fatalf("items = %d, want 1", len(items))
 	}
@@ -93,7 +94,7 @@ func TestRecordMergesRepeatsAndKeepsNoValue(t *testing.T) {
 	later := finding("AAAAAAAAAAAAAAAAAAAAAAAA", value, false)
 	later.ExposedIn = []string{"reasoning_content", "thinking"}
 	store.Record([]Finding{later})
-	if got := strings.Join(store.Items()[0].ExposedIn, ","); got != "reasoning_content,thinking" {
+	if got := strings.Join(store.Items(nil)[0].ExposedIn, ","); got != "reasoning_content,thinking" {
 		t.Fatalf("exposed in = %s, want both fields once", got)
 	}
 	if item.Head != "ghp_" || item.Tail != "tail" || item.Length != 40 {
@@ -104,19 +105,19 @@ func TestRecordMergesRepeatsAndKeepsNoValue(t *testing.T) {
 	}
 }
 
-func TestIdleItemsExpireExceptExposed(t *testing.T) {
+func TestItemsStayForTheWholeRun(t *testing.T) {
 	store, c := newStore(t)
+	since := c.at
 	store.Record([]Finding{
 		finding("AAAAAAAAAAAAAAAAAAAAAAAA", "secretvalue1234", false),
-		finding("BBBBBBBBBBBBBBBBBBBBBBBB", "secretvalue5678", true),
+		notReplaced("BBBBBBBBBBBBBBBBBBBBBBBB", "Tr0ub4dor-3x", "watch", ""),
 	})
-	c.at = c.at.Add(IdleTime + time.Second)
-	items := store.Items()
-	if len(items) != 1 || items[0].ID != "[[SECRET_BBBBBBBBBBBBBBBBBBBBBBBB]]" {
-		t.Fatalf("items = %+v", items)
-	}
-	if summary := store.Summary(); summary.Count != 1 || summary.Exposed != 1 {
+	c.at = c.at.Add(45 * 24 * time.Hour)
+	if summary := store.Summary(); summary.Count != 2 {
 		t.Fatalf("summary = %+v", summary)
+	}
+	if !store.Since().Equal(since) {
+		t.Fatalf("since = %v, want %v", store.Since(), since)
 	}
 }
 
@@ -127,33 +128,63 @@ func TestItemsListExposedFirstThenRecent(t *testing.T) {
 	store.Record([]Finding{finding("BBBBBBBBBBBBBBBBBBBBBBBB", "secretvalue0002", true)})
 	c.at = c.at.Add(time.Second)
 	store.Record([]Finding{finding("CCCCCCCCCCCCCCCCCCCCCCCC", "secretvalue0003", false)})
-	items := store.Items()
+	items := store.Items(nil)
 	order := []string{items[0].ID[9:10], items[1].ID[9:10], items[2].ID[9:10]}
 	if strings.Join(order, "") != "BCA" {
 		t.Fatalf("order = %v", order)
 	}
 }
 
-func TestCapacityEvictsTheOldestUnexposedItem(t *testing.T) {
+// ids returns count distinct item IDs with a prefix.
+func ids(prefix string, count int) []string {
+	result := make([]string, count)
+	for index := range count {
+		result[index] = fmt.Sprintf("%s%020d", prefix, index)
+	}
+	return result
+}
+
+func TestEachKindDropsItsOwnOldestRows(t *testing.T) {
 	store, c := newStore(t)
-	store.Record([]Finding{finding("EXPOSEDXXXXXXXXXXXXXXXXX", "secretvalue0000", true)})
-	for index := range Capacity {
+	for _, id := range ids("EXPO", Limits.Exposed) {
 		c.at = c.at.Add(time.Second)
-		id := strings.Repeat(string(rune('A'+index%26)), 8) + strings.Repeat("Q", 12) + string(rune('A'+index/26)) + "XYZ"
-		store.Record([]Finding{finding(id, "secretvalue0001", false)})
+		store.Record([]Finding{finding(id, "secretvalue0001", true)})
 	}
-	items := store.Items()
-	if len(items) != Capacity {
-		t.Fatalf("items = %d, want %d", len(items), Capacity)
+	for _, id := range ids("REPL", Limits.Replaced+2) {
+		c.at = c.at.Add(time.Second)
+		store.Record([]Finding{finding(id, "secretvalue0002", false)})
 	}
-	if !items[0].Exposed {
-		t.Fatal("the exposed item was evicted")
+	// Many values that were not replaced must not push out a secret.
+	for _, id := range ids("MISS", Limits.NotReplaced+30) {
+		c.at = c.at.Add(time.Second)
+		store.Record([]Finding{notReplaced(id, "Tr0ub4dor-3x", "watch", "")})
 	}
-	oldest := "[[SECRET_" + strings.Repeat("A", 8) + strings.Repeat("Q", 12) + "AXYZ]]"
-	for _, item := range items {
-		if item.ID == oldest {
-			t.Fatal("the oldest unexposed item is still in the list")
-		}
+	summary := store.Summary()
+	if summary.Exposed != Limits.Exposed || summary.NotReplaced != Limits.NotReplaced || summary.Count != Limits.Exposed+Limits.Replaced+Limits.NotReplaced {
+		t.Fatalf("summary = %+v", summary)
+	}
+	if want := (Counts{Replaced: 2, NotReplaced: 30}); summary.Dropped != want {
+		t.Fatalf("dropped = %+v, want %+v", summary.Dropped, want)
+	}
+	kept := map[string]bool{}
+	for _, item := range store.Items(nil) {
+		kept[item.ID] = true
+	}
+	if kept["[[SECRET_"+ids("REPL", 1)[0]+"]]"] || !kept["[[SECRET_"+ids("REPL", 3)[2]+"]]"] {
+		t.Fatal("the replaced secrets seen least recently must go first")
+	}
+
+	// A further secret that went upstream unchanged drops the oldest of its
+	// kind only.
+	c.at = c.at.Add(time.Second)
+	store.Record([]Finding{finding("EXPONEWXXXXXXXXXXXXXXXXX", "secretvalue0003", true)})
+	if summary := store.Summary(); summary.Dropped.Exposed != 1 || summary.Exposed != Limits.Exposed {
+		t.Fatalf("summary = %+v", summary)
+	}
+	store.SetEnabled(false)
+	store.SetEnabled(true)
+	if summary := store.Summary(); summary.Dropped != (Counts{}) {
+		t.Fatalf("turning the list off resets the counts: %+v", summary)
 	}
 }
 
@@ -175,26 +206,72 @@ func TestForget(t *testing.T) {
 	}
 }
 
-func TestSeenMinutesKeepTheLastHour(t *testing.T) {
+func TestWindowMatchesTheSeenTimes(t *testing.T) {
 	store, c := newStore(t)
-	c.at = time.Unix(1_800_000_000, 0).Truncate(time.Minute).Add(10 * time.Second)
+	c.at = time.Unix(1_800_000_000, 0).Truncate(time.Hour).Add(10*time.Minute + 10*time.Second)
 	start := c.at.Unix() / 60 * 60
-	value := finding("AAAAAAAAAAAAAAAAAAAAAAAA", "secretvalue1234", true)
+	value := finding("AAAAAAAAAAAAAAAAAAAAAAAA", "secretvalue1234", false)
 	store.Record([]Finding{value})
-	c.at = c.at.Add(30 * time.Second)
+	c.at = c.at.Add(5 * time.Minute)
 	store.Record([]Finding{value})
-	c.at = c.at.Add(time.Minute)
-	store.Record([]Finding{value})
-	if got := store.Items()[0].SeenMinutes; len(got) != 2 || got[0] != start || got[1] != start+60 {
-		t.Fatalf("seen minutes = %v, want %d and %d", got, start, start+60)
+	inWindow := func(from, to int64) bool {
+		return store.Items(&Window{From: from, To: to})[0].InWindow
 	}
-	c.at = c.at.Add(IdleTime)
-	if got := store.Items()[0].SeenMinutes; len(got) != 1 || got[0] != start+60 {
-		t.Fatalf("after an hour, seen minutes = %v, want only %d", got, start+60)
+	for _, test := range []struct {
+		from, to int64
+		want     bool
+	}{
+		{start, start + 60, true},
+		{start + 60, start + 300, false},
+		{start + 300, start + 360, true},
+		{start - 600, start + 600, true},
+		{start + 360, start + 3600, false},
+	} {
+		if got := inWindow(test.from, test.to); got != test.want {
+			t.Errorf("window %d to %d: %v, want %v", test.from-start, test.to-start, got, test.want)
+		}
 	}
-	c.at = c.at.Add(2 * time.Minute)
-	if got := store.Items()[0].SeenMinutes; len(got) != 0 {
-		t.Fatalf("the exposed item keeps old minutes: %v", got)
+	if store.Items(nil)[0].InWindow {
+		t.Fatal("without a window, no item is in it")
+	}
+
+	// After 48 hours, only the hour is known: a minute without a request of
+	// that hour matches too.
+	c.at = c.at.Add(49 * time.Hour)
+	if !inWindow(start+60, start+120) {
+		t.Fatal("after 48 hours, a window in the hour of a request must match")
+	}
+	if inWindow(start+3600, start+7200) {
+		t.Fatal("an hour without a request must not match")
+	}
+	// After 30 days, nothing is known.
+	c.at = c.at.Add(30 * 24 * time.Hour)
+	if inWindow(start-3600, start+7200) {
+		t.Fatal("seen times older than 30 days must go")
+	}
+}
+
+func TestBitRingClearsWhatItPasses(t *testing.T) {
+	ring := newBitRing(10)
+	ring.mark(3)
+	ring.mark(5)
+	if !ring.any(3, 3, 5) || ring.any(4, 4, 5) || !ring.any(0, 9, 5) {
+		t.Fatal("marks are wrong")
+	}
+	// Unit 13 reuses the slot of 3, and 14 is past: the old marks go.
+	ring.mark(14)
+	if ring.any(3, 3, 14) || !ring.any(5, 5, 14) || !ring.any(14, 14, 14) || ring.any(13, 13, 14) {
+		t.Fatal("old marks must not come back in a reused slot")
+	}
+	// A jump of more than the length clears all.
+	ring.mark(100)
+	if ring.any(0, 99, 100) {
+		t.Fatal("a long jump must clear every mark")
+	}
+	// A unit older than the ring holds is not marked.
+	ring.mark(80)
+	if ring.any(80, 80, 100) {
+		t.Fatal("a unit older than the ring must not be marked")
 	}
 }
 
@@ -211,7 +288,7 @@ func TestNotReplacedValues(t *testing.T) {
 		finding("BBBBBBBBBBBBBBBBBBBBBBBB", "secretvalue5678", false),
 	})
 	items := map[string]Item{}
-	for _, item := range store.Items() {
+	for _, item := range store.Items(nil) {
 		items[item.ID[9:10]] = item
 	}
 	if got := items["A"]; got.NotReplaced != "watch" || got.Context != "DB_PASSWORD" || got.Placeholder != "" {
@@ -225,7 +302,7 @@ func TestNotReplacedValues(t *testing.T) {
 	// and keeps its key name.
 	replaced := finding("AAAAAAAAAAAAAAAAAAAAAAAA", "Tr0ub4dor-3x", false)
 	store.Record([]Finding{replaced})
-	for _, got := range store.Items() {
+	for _, got := range store.Items(nil) {
 		if got.ID == replaced.ID && (got.NotReplaced != "" || got.Placeholder == "" || got.Context != "DB_PASSWORD") {
 			t.Fatalf("item = %+v", got)
 		}
@@ -252,20 +329,4 @@ func TestDismissSkipsTheValue(t *testing.T) {
 	if store.Summary().NotReplaced != 1 {
 		t.Fatal("turning the list off forgets the dismissed values")
 	}
-}
-
-func TestEvictionDropsNotReplacedFirst(t *testing.T) {
-	store, c := newStore(t)
-	store.Record([]Finding{finding("REPLACEDXXXXXXXXXXXXXXXX", "secretvalue0000", false)})
-	for index := range Capacity {
-		c.at = c.at.Add(time.Second)
-		id := strings.Repeat(string(rune('A'+index%26)), 8) + strings.Repeat("Q", 12) + string(rune('A'+index/26)) + "XYZ"
-		store.Record([]Finding{notReplaced(id, "Tr0ub4dor-3x", "watch", "")})
-	}
-	for _, item := range store.Items() {
-		if item.ID == "[[SECRET_REPLACEDXXXXXXXXXXXXXXXX]]" {
-			return
-		}
-	}
-	t.Fatal("the oldest replaced secret was evicted before values that were not replaced")
 }

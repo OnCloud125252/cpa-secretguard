@@ -20,8 +20,8 @@ Your client gets the real values back in answers and tool calls, so the commands
 - **Fail closed.** When the plugin cannot check a JSON request, it stops the request and does not send it. The client gets an error in its own API format. See [Blocked requests](#blocked-requests).
 - **Short-lived secrets.** The plugin keeps the secrets of a request in memory only until that request completes. Its scan cache keeps offsets, not values. The optional list of [recent secrets](#recent-secrets) keeps only the first and last characters of each value.
 - **Status page.** A page in the CLIProxyAPI management center shows what the plugin replaced, blocked, and restored, with trends for the last 30 days. It also shows what happened to open requests when CLIProxyAPI stopped, and it edits and tests the settings. See [Status page](#status-page).
-- **Recent secrets.** When you turn it on, the status page lists the secrets of the last hour with their first and last characters, so you can check a detection, find the value behind a placeholder, and see which secrets went to the model API unchanged. See [Recent secrets](#recent-secrets).
-- **End-to-end tested on 6 platforms.** On Linux, macOS, and Windows, each on amd64 and arm64, 99 checks run the release build of the plugin in the CLIProxyAPI v8.1.27 release with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, 256 requests at once, a missing key file, the key that the plugin makes itself, the status page, the list of recent secrets and its watch rules, an own ruleset saved through the Management API, a settings change, a kill of CLIProxyAPI, and the trends that go on across restarts.
+- **Recent secrets.** When you turn it on, the status page lists the secrets of the run with their first and last characters, so you can check a detection, find the value behind a placeholder, and see which secrets went to the model API unchanged. See [Recent secrets](#recent-secrets).
+- **End-to-end tested on 6 platforms.** On Linux, macOS, and Windows, each on amd64 and arm64, 100 checks run the release build of the plugin in the CLIProxyAPI v8.1.27 release with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, 256 requests at once, a missing key file, the key that the plugin makes itself, the status page, the list of recent secrets and its watch rules, an own ruleset saved through the Management API, a settings change, a kill of CLIProxyAPI, and the trends that go on across restarts.
 - **Ready for the plugin store.** Each release has the zip files and checksums that the CLIProxyAPI plugin store installs, for all 6 platforms, with build provenance.
 
 ## Installation
@@ -294,8 +294,10 @@ Use the list to:
 - Find the secrets that went to the model API unchanged in a signed field, such as thinking text: the page marks them **Sent unchanged** and tells you to rotate them. Point at the mark, or move the keyboard focus to it, to see which fields held the secret, why the plugin cannot change those fields, and how the secret got there.
 
 Each row holds the rule, the placeholder, the first and last characters, the length, the number of requests that held the value, and when the plugin saw it first and last.
-The plugin also keeps the minutes of the last hour in which a request held the value, so a time that you pin on a chart shows only the secrets of that time.
-For a time more than 1 hour ago, only the Rules table has data.
+The plugin also marks the times in which a request held the value, so a time that you pin on a chart shows only the secrets of that time.
+It marks them as the charts do: minutes for the last 48 hours, whole hours up to 30 days, and nothing older. The marks take a fixed 456 bytes per row, whatever the traffic.
+The page asks for the list with the pinned time, as `?from=<seconds>&to=<seconds>`, and the plugin tells in `in_window` which rows a request held then.
+For a time before the list started, only the Rules table has data.
 The plugin keeps one row per value and client key: each client key gets its own placeholders.
 
 The plugin limits what the list keeps:
@@ -303,8 +305,8 @@ The plugin limits what the list keeps:
 - It keeps at most 4 characters at each end, and at most an eighth of the value at each end. A value of 8 characters shows 1 character at each end, and a shorter value shows none. A private key shows none, because its ends are the fixed PEM lines.
 - It never keeps the whole value. It makes the characters to show when it adds a row.
 - It keeps the list in its memory only, and never writes it to disk. The request log of CLIProxyAPI skips the Management API, so the log does not record the list either.
-- It drops a row 1 hour after the last request that held the value. A row marked **Sent unchanged** stays until you forget it, because you must rotate that secret.
-- It keeps at most 100 rows. When the list is full, it drops the row seen least recently: first a row marked **Not replaced**, then a replaced secret, and a row marked **Sent unchanged** last.
+- A row stays until you forget it, or until the list is cleared. It does not expire.
+- It keeps at most 100 rows marked **Sent unchanged**, 300 replaced secrets, and 100 rows marked **Not replaced**. When a kind is full, it drops the row of that kind seen least recently. A kind never drops the rows of another kind, so values that are often not secret never push out a secret. The card tells how many rows of each kind it dropped since the list started.
 - It clears the list when you turn the setting off, when the settings have an error, and when CLIProxyAPI stops or restarts.
 
 The page shows the list only after you click **Show the list**, and **Hide** removes it from the page again.

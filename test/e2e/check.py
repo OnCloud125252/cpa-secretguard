@@ -313,7 +313,12 @@ def test_recent_secrets():
     check("recent: shows the ends only", github.get("head") == GITHUB[:4] and github.get("tail") == GITHUB[-4:] and github.get("length") == 40)
     check("recent: counts the requests", github.get("requests") == 2)
     minute = int(time.time()) // 60 * 60
-    check("recent: records the minute", github.get("seen_minutes", [])[-1:] in ([minute], [minute - 60]))
+    code, _, raw_window = management("GET", RECENT + f"?from={minute - 60}&to={minute + 60}")
+    marked = {item["rule"]: item.get("in_window") for item in (json.loads(raw_window).get("items", []) if code == 200 else [])}
+    code, _, raw_before = management("GET", RECENT + "?from=0&to=60")
+    before = [item.get("in_window") for item in (json.loads(raw_before).get("items", []) if code == 200 else [])]
+    check("recent: marks the secrets of a pinned minute", marked.get("gitleaks/github-pat") is True and before == [False, False])
+    check("recent: has a start and a limit for each kind", listed is not None and listed.get("since") is not None and listed.get("limits", {}).get("replaced") == 300)
     check("recent: marks the secret in a signed field", github.get("exposed") is True and aws.get("exposed") is False)
     check("recent: names the signed field", github.get("exposed_in") == ["thinking"] and aws.get("exposed_in") == [])
     current = status() or {}

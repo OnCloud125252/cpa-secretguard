@@ -173,13 +173,17 @@ func ruleStatuses(rules []detect.RuleInfo, hits map[string]uint64) []RuleStatus 
 	return statuses
 }
 
-// RecentStatus is the answer of the recent secrets routes. Items is empty
-// while the list is off.
+// RecentStatus is the answer of the recent secrets routes. Since is when the
+// list started, null while it is off: it holds nothing older. Limits is the
+// largest number of rows of each kind, and Dropped counts the rows that a
+// full kind dropped since the list started. Items is empty while the list is
+// off.
 type RecentStatus struct {
-	Enabled     bool          `json:"enabled"`
-	Capacity    int           `json:"capacity"`
-	IdleSeconds int           `json:"idle_seconds"`
-	Items       []recent.Item `json:"items"`
+	Enabled bool          `json:"enabled"`
+	Since   *time.Time    `json:"since"`
+	Limits  recent.Counts `json:"limits"`
+	Dropped recent.Counts `json:"dropped"`
+	Items   []recent.Item `json:"items"`
 }
 
 // ForgetRequest is the body of POST /v0/management/secretguard/recent/forget:
@@ -190,14 +194,19 @@ type ForgetRequest struct {
 }
 
 // Recent returns the list of recent secrets: the first and last characters of
-// each value, never the whole value.
-func (g *Gateway) Recent() RecentStatus {
-	return RecentStatus{
-		Enabled:     g.recent.Enabled(),
-		Capacity:    recent.Capacity,
-		IdleSeconds: int(recent.IdleTime / time.Second),
-		Items:       g.recent.Items(),
+// each value, never the whole value. With a window, each item tells whether a
+// request held it then.
+func (g *Gateway) Recent(window *recent.Window) RecentStatus {
+	list := RecentStatus{
+		Enabled: g.recent.Enabled(),
+		Limits:  recent.Limits,
+		Dropped: g.recent.Summary().Dropped,
+		Items:   g.recent.Items(window),
 	}
+	if since := g.recent.Since(); !since.IsZero() {
+		list.Since = &since
+	}
+	return list
 }
 
 // Forget removes one item or every item from the list, and returns the list.
@@ -211,7 +220,7 @@ func (g *Gateway) Forget(raw []byte) (RecentStatus, bool) {
 	} else {
 		g.recent.Forget(request.ID)
 	}
-	return g.Recent(), true
+	return g.Recent(nil), true
 }
 
 // Dismiss marks a value that was not replaced as not secret: the list drops it
@@ -221,5 +230,5 @@ func (g *Gateway) Dismiss(raw []byte) (RecentStatus, bool) {
 	if err := json.Unmarshal(raw, &request); err != nil || request.ID == "" || !g.recent.Dismiss(request.ID) {
 		return RecentStatus{}, false
 	}
-	return g.Recent(), true
+	return g.Recent(nil), true
 }

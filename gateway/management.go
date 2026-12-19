@@ -16,6 +16,7 @@ import (
 
 	"secretguard/detect"
 	stats "secretguard/metrics"
+	"secretguard/recent"
 )
 
 // The page and its assets. The demo, the tests and package.json stay out of
@@ -142,7 +143,11 @@ func (g *Gateway) handleManagement(request pluginapi.ManagementRequest) pluginap
 	case http.MethodPost + " " + testPath:
 		return jsonResponse(http.StatusOK, Test(request.Body))
 	case http.MethodGet + " " + recentPath:
-		return jsonResponse(http.StatusOK, g.Recent())
+		window, ok := recentWindow(request.Query.Get("from"), request.Query.Get("to"))
+		if !ok {
+			return jsonResponse(http.StatusBadRequest, map[string]string{"error": "from and to must be Unix seconds, both or neither, with from before to"})
+		}
+		return jsonResponse(http.StatusOK, g.Recent(window))
 	case http.MethodPost + " " + forgetPath:
 		list, ok := g.Forget(request.Body)
 		if !ok {
@@ -188,6 +193,20 @@ func historyRange(text string) (int, bool) {
 		return 0, false
 	}
 	return seconds, true
+}
+
+// recentWindow reads the from and to query of the recent secrets: a time
+// pinned on the charts, in Unix seconds. Without both, the list marks no item.
+func recentWindow(from, to string) (*recent.Window, bool) {
+	if from == "" && to == "" {
+		return nil, true
+	}
+	first, fromErr := strconv.ParseInt(from, 10, 64)
+	end, toErr := strconv.ParseInt(to, 10, 64)
+	if fromErr != nil || toErr != nil || first < 0 || end <= first {
+		return nil, false
+	}
+	return &recent.Window{From: first, To: end}, true
 }
 
 func jsonResponse(status int, value any) pluginapi.ManagementResponse {

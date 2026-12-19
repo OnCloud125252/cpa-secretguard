@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { exposure, filterItems, maskedValue, missReason, pinnedTooOld, searchQuery, seenIn, stateOf, suggestedRule, withState } from '../js/recent-model.js';
+import { exposure, filterItems, maskedValue, missReason, droppedText, pinnedBeforeList, sameWindow, searchQuery, seenIn, stateOf, suggestedRule, withState } from '../js/recent-model.js';
 
 const items = [
   { id: '[[SECRET_ABCD2345EFGH6723IJKLMNOP]]', rule: 'gitleaks/github-pat', head: 'ghp_', tail: 'x9Q2', length: 40 },
@@ -61,18 +61,34 @@ describe('exposure', () => {
 });
 
 describe('seenIn', () => {
-  const seen = [{ rule: 'a', seen_minutes: [600, 720] }, { rule: 'b', seen_minutes: [660] }, { rule: 'c' }];
+  const items = [{ rule: 'a', in_window: true }, { rule: 'b', in_window: false }, { rule: 'c' }];
 
-  it('keeps the items seen in the pinned time', () => {
-    assert.deepEqual(seenIn(seen, { from: 660, to: 720 }).map((item) => item.rule), ['b']);
-    assert.deepEqual(seenIn(seen, { from: 600, to: 900 }).map((item) => item.rule), ['a', 'b']);
-    assert.equal(seenIn(seen, null).length, 3);
+  it('keeps the items that the plugin marked in the pinned time', () => {
+    assert.deepEqual(seenIn(items, { from: 660, to: 720 }).map((item) => item.rule), ['a']);
+    assert.equal(seenIn(items, null).length, 3);
   });
 
-  it('tells when the pinned time is older than the list keeps', () => {
-    assert.equal(pinnedTooOld({ from: 0, to: 60 }, 3660, 3600), true);
-    assert.equal(pinnedTooOld({ from: 60, to: 120 }, 3660, 3600), false);
-    assert.equal(pinnedTooOld(null, 3660, 3600), false);
+  it('tells whether a list holds the marks of the pinned time', () => {
+    assert.equal(sameWindow(null, null), true);
+    assert.equal(sameWindow(null, { from: 0, to: 60 }), false);
+    assert.equal(sameWindow({ from: 0, to: 60 }, { from: 0, to: 60, step: 60 }), true);
+    assert.equal(sameWindow({ from: 0, to: 60 }, { from: 60, to: 120 }), false);
+    assert.equal(sameWindow({ from: 0, to: 60 }, null), false);
+  });
+
+  it('tells a pinned time that ends before the list started', () => {
+    assert.equal(pinnedBeforeList({ from: 0, to: 60 }, 90), true);
+    assert.equal(pinnedBeforeList({ from: 60, to: 120 }, 90), false);
+    assert.equal(pinnedBeforeList(null, 90), false);
+  });
+});
+
+describe('droppedText', () => {
+  it('names only the kinds that dropped rows', () => {
+    assert.equal(droppedText({ exposed: 0, replaced: 0, not_replaced: 0 }, {}), '');
+    const text = droppedText({ exposed: 0, replaced: 2, not_replaced: 1200 }, { exposed: 100, replaced: 300, not_replaced: 100 });
+    assert.match(text, /2 replaced \(it keeps 300\), 1,200 not replaced \(it keeps 100\)/);
+    assert.doesNotMatch(text, /sent unchanged/);
   });
 });
 

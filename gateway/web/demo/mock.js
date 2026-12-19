@@ -269,6 +269,9 @@
       { rule: 'extra/build-ticket', head: 'Q7', tail: 'm2', length: 16, requests: 2, first: 9, last: 8, notReplaced: 'watch' },
       { rule: 'secretguard/private-key', head: '', tail: '', length: 1704, requests: 3, first: 12, last: 11 },
       { rule: 'secretguard/jwt-any-boundary', head: 'eyJh', tail: 'Qssw', length: 212, requests: 8, first: 40, last: 27, exposed: 39, exposedIn: ['reasoning_content', 'thinking'] },
+      // Rows stay for the whole run: these were last seen hours ago.
+      { rule: 'gitleaks/stripe-access-token', head: 'sk_l', tail: 'R2dQ', length: 107, requests: 21, first: 290, last: 183, context: 'STRIPE_SECRET_KEY' },
+      { rule: 'secretguard-watch/assignment', head: 'h', tail: 'q', length: 14, requests: 3, first: 241, last: 236, context: 'SMTP_PASSWORD' },
     ];
     return samples.map((sample, index) => {
       const id = placeholderID(index + 1);
@@ -289,27 +292,51 @@
         exposed: Boolean(sample.exposed),
         exposed_at: sample.exposed ? new Date(Date.now() - sample.exposed * MINUTE).toISOString() : null,
         exposed_in: sample.exposedIn ?? [],
-        seen_minutes: seenMinutes(index, sample.first, sample.last),
+        // Only the demo keeps the seen times in the item: the plugin keeps
+        // them inside and sends in_window.
+        seen: seenRanges(index, sample.first, sample.last),
       };
     });
   }
 
-  // seenMinutes picks minutes between the first and the last time a sample
-  // was seen, within the last hour, as the plugin keeps them.
-  function seenMinutes(index, firstAgo, lastAgo) {
+  // seenRanges picks minutes between the first and the last time a sample
+  // was seen, as [from, to) seconds that join neighbor minutes, as the plugin
+  // keeps them.
+  function seenRanges(index, firstAgo, lastAgo) {
     const now = Math.floor(Date.now() / 60000);
-    const minutes = [];
-    for (let ago = Math.min(Math.floor(firstAgo), 60); ago >= Math.floor(lastAgo); ago -= 1) {
+    const ranges = [];
+    for (let ago = Math.floor(firstAgo); ago >= Math.floor(lastAgo); ago -= 1) {
       const isEnd = ago === Math.floor(firstAgo) || ago === Math.floor(lastAgo);
-      if (isEnd || noise(index * 1000 + ago) > 0.55) minutes.push((now - ago) * 60);
+      if (!isEnd && noise(index * 1000 + ago) <= 0.55) continue;
+      const minute = (now - ago) * 60;
+      const last = ranges[ranges.length - 1];
+      if (last && last[1] === minute) last[1] = minute + 60;
+      else ranges.push([minute, minute + 60]);
     }
-    return minutes;
+    return ranges;
   }
 
-  function recentList() {
+  // recentList answers as the plugin does: with a window, each item tells
+  // whether a request held it then. Older than 48 hours, whole hours match.
+  function recentList(window = null) {
     const enabled = Boolean(applied.effective?.show_recent_secrets);
-    const items = [...recentItems].sort((left, right) => Number(right.exposed) - Number(left.exposed) || right.last_seen.localeCompare(left.last_seen));
-    return { enabled, capacity: 100, idle_seconds: 3600, items: enabled ? items : [] };
+    const fineFrom = (Math.floor(Date.now() / 60000) - HISTORY_MINUTES + 1) * 60;
+    const widen = ([from, to]) => (from < fineFrom ? [Math.floor(from / 3600) * 3600, Math.ceil(to / 3600) * 3600] : [from, to]);
+    const items = [...recentItems]
+      .sort((left, right) => Number(right.exposed) - Number(left.exposed) || right.last_seen.localeCompare(left.last_seen))
+      .map(({ seen, ...item }) => ({
+        ...item,
+        in_window: Boolean(window) && seen.map(widen).some(([from, to]) => from < window.to && to > window.from),
+      }));
+    // The demo list started with the run, and the watch rules filled their
+    // kind once.
+    return {
+      enabled,
+      since: enabled ? new Date(STARTED_AT).toISOString() : null,
+      limits: { exposed: 100, replaced: 300, not_replaced: 100 },
+      dropped: { exposed: 0, replaced: 0, not_replaced: enabled ? 37 : 0 },
+      items: enabled ? items : [],
+    };
   }
 
   // Deterministic noise: the same minute always gets the same values.
@@ -622,7 +649,11 @@
       const request = JSON.parse(options.body);
       return json(test(request.settings, request.value));
     }
-    if (path === '/v0/management/secretguard/recent') return json(recentList());
+    if (path === '/v0/management/secretguard/recent') {
+      const from = url.searchParams.get('from');
+      const to = url.searchParams.get('to');
+      return json(recentList(from === null ? null : { from: Number(from), to: Number(to) }));
+    }
     if (path === '/v0/management/secretguard/rulesets/bundled') {
       const text = bundledToml(url.searchParams.get('name'));
       if (text === null) return json({ error: 'no bundled ruleset has this name' }, { status: 404 });

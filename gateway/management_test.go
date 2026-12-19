@@ -384,7 +384,7 @@ func TestRecentSecrets(t *testing.T) {
 	send("first")
 	send("second")
 	list, raw := recentList(t, plugin)
-	if !list.Enabled || list.Capacity != 100 || list.IdleSeconds != 3600 || len(list.Items) != 2 {
+	if !list.Enabled || list.Since == nil || list.Limits != recent.Limits || list.Dropped != (recent.Counts{}) || len(list.Items) != 2 {
 		t.Fatalf("on: %+v", list)
 	}
 	for _, secret := range []string{exposed, plain} {
@@ -404,6 +404,23 @@ func TestRecentSecrets(t *testing.T) {
 	}
 	if summary := status(t, plugin).RecentSecrets; !summary.Enabled || summary.Count != 2 || summary.Exposed != 1 {
 		t.Fatalf("on: summary %+v", summary)
+	}
+	if top.InWindow || strings.Contains(raw, `"seen`) {
+		t.Fatalf("without a window, the list marks no item and sends no seen times: %s", raw)
+	}
+	minute := time.Now().Unix() / 60 * 60
+	for query, want := range map[string]bool{"from=" + strconv.FormatInt(minute, 10) + "&to=" + strconv.FormatInt(minute+60, 10): true, "from=0&to=60": false} {
+		window, _ := url.ParseQuery(query)
+		listed := decodeJSON[RecentStatus](t, call[pluginapi.ManagementResponse](t, plugin, pluginabi.MethodManagementHandle, pluginapi.ManagementRequest{Method: http.MethodGet, Path: recentPath, Query: window}))
+		if listed.Items[0].InWindow != want {
+			t.Errorf("%s: in window %v, want %v", query, listed.Items[0].InWindow, want)
+		}
+	}
+	for _, query := range []string{"from=10", "from=60&to=60", "from=a&to=b"} {
+		window, _ := url.ParseQuery(query)
+		if response := call[pluginapi.ManagementResponse](t, plugin, pluginabi.MethodManagementHandle, pluginapi.ManagementRequest{Method: http.MethodGet, Path: recentPath, Query: window}); response.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", query, response.StatusCode)
+		}
 	}
 
 	if bad := manage(t, plugin, http.MethodPost, forgetPath, map[string]any{}, nil); bad.StatusCode != http.StatusBadRequest {

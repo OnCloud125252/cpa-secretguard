@@ -8,7 +8,8 @@ The newest release is at the top.
 ### Added
 
 - The `show_recent_secrets` setting, off by default.
-  When it is on, the status page lists the secrets of the last hour with their first and last characters, the rule, the placeholder, and the number of requests.
+  When it is on, the status page lists the secrets since the list started with their first and last characters, the rule, the placeholder, and the number of requests.
+  A row stays until you forget it or CLIProxyAPI restarts. The list keeps at most 100 secrets sent unchanged, 300 replaced secrets, and 100 values that were not replaced, and drops the row of a full kind seen least recently. The card tells how many rows each kind dropped.
   - Search by placeholder to find the value behind `[[SECRET_<ID>]]`.
   - Turn off the rule of a false detection from its row.
   - Secrets that went to the model API unchanged in a signed field are marked, with an alert to rotate them, and stay in the list until you forget them.

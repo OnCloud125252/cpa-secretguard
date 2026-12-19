@@ -1,17 +1,12 @@
 import { alert, badge, breakablePath, cardHeader, createPinSlot, element, replaceContent } from './dom.js';
 import { formatAgo, formatNumber, formatTime, formatWindow } from './format.js';
-import { exposure, filterItems, maskedValue, missReason, pinnedTooOld, searchQuery, seenIn, STATES, stateOf, suggestedRule, withState } from './recent-model.js';
+import { droppedText, exposure, filterItems, maskedValue, missReason, pinnedBeforeList, sameWindow, searchQuery, seenIn, STATES, stateOf, suggestedRule, withState } from './recent-model.js';
 import { withTooltip } from './tooltip.js';
 
 const COLUMNS = 6;
 
 function plural(count, one, many) {
   return `${formatNumber(count)} ${count === 1 ? one : many}`;
-}
-
-// idleText names how long the list keeps a secret, as "1 hour".
-function idleText(seconds) {
-  return seconds % 3600 === 0 ? plural(seconds / 3600, 'hour', 'hours') : plural(Math.round(seconds / 60), 'minute', 'minutes');
 }
 
 function countText(count, exposed, notReplaced) {
@@ -29,6 +24,10 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurn
   let state = 'all';
   let pinned = null;
   let list = null;
+  // listWindow is the pinned time that the list was asked for, or null.
+  let listWindow = null;
+  // loadAgain asks for the list again when a pin changes during a load.
+  let loadAgain = false;
   let shown = false;
   let loading = false;
   let error = '';
@@ -76,11 +75,13 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurn
   const hideButton = element('button', { class: 'button button--small', type: 'button', onclick: hide }, 'Hide');
   const tableBody = element('tbody');
   const notice = element('div');
+  const droppedNote = element('p', { class: 'card__intro recent__dropped', hidden: true });
   const listView = element(
     'div',
     null,
     element('div', { class: 'toolbar' }, searchInput, stateFilter, pinSlot.element, toolbarText, element('span', { class: 'toolbar__end recent__actions' }, forgetAllButton, hideButton)),
     notice,
+    droppedNote,
     element(
       'div',
       { class: 'table-wrap' },
@@ -107,12 +108,19 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurn
   );
 
   async function load() {
-    if (loading) return;
+    if (loading) {
+      loadAgain = true;
+      return;
+    }
     loading = true;
+    const asked = pinned;
     try {
-      const next = await client.recent();
+      const next = await client.recent(asked);
       // A Hide during the request wins: the answer is dropped.
-      if (shown) list = next;
+      if (shown) {
+        list = next;
+        listWindow = asked;
+      }
       error = '';
     } catch (failure) {
       error = failure.message;
@@ -120,12 +128,24 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurn
       loading = false;
     }
     render();
+    if (loadAgain || !sameWindow(listWindow, pinned)) {
+      loadAgain = false;
+      if (shown) load();
+    }
+  }
+
+  // takeList shows a list that a change returned. It has no marks of a
+  // pinned time, so a pin asks for the list again.
+  function takeList(next) {
+    if (!shown) return;
+    list = next;
+    listWindow = null;
+    if (pinned) load();
   }
 
   async function forget(target) {
     try {
-      const next = await client.forgetRecent(target);
-      if (shown) list = next;
+      takeList(await client.forgetRecent(target));
       error = '';
     } catch (failure) {
       error = failure.message;
@@ -137,8 +157,7 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurn
 
   async function dismiss(id) {
     try {
-      const next = await client.dismissRecent(id);
-      if (shown) list = next;
+      takeList(await client.dismissRecent(id));
       error = '';
     } catch (failure) {
       error = failure.message;
@@ -162,6 +181,7 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurn
     renderedRows = '';
     shown = false;
     list = null;
+    listWindow = null;
     query = null;
     searchInput.value = '';
   }
@@ -186,9 +206,9 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurn
   );
   replaceContent(
     intro,
-    'The secrets that the plugin replaced in the last hour, and the values that its watch rules found but no rule replaced, with only the first and last characters of each. ',
+    'The secrets that the plugin replaced since the list started, and the values that its watch rules found but no rule replaced, with only the first and last characters of each. ',
     'Each client key gets its own placeholders, so one value can have more than one row. ',
-    'The list is in the memory of the plugin only.',
+    'The list is in the memory of the plugin only, and starts empty after each restart.',
   );
 
   // setView changes the body only when the view changes, so a refresh keeps
@@ -228,7 +248,17 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurn
       return;
     }
     const items = list.items ?? [];
+    if (!sameWindow(listWindow, pinned)) {
+      // The marks of the pinned time come with the next answer.
+      toolbarText.textContent = '';
+      setEmpty('Loading…');
+      return;
+    }
     const visible = withState(filterItems(seenIn(items, pinned), query), state);
+    const dropped = droppedText(list.dropped, list.limits);
+    droppedNote.textContent = dropped;
+    droppedNote.hidden = !dropped;
+    const sinceSeconds = list.since ? Math.floor(new Date(list.since).getTime() / 1000) : 0;
     pinSlot.set(pinned);
     stateButtons.forEach((button, index) => {
       const option = STATES[index];
@@ -241,17 +271,16 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurn
     toolbarText.textContent = (query || pinned || state !== 'all') && items.length > 0 ? `${formatNumber(visible.length)} of ${formatNumber(items.length)} shown` : '';
     forgetAllButton.disabled = items.length === 0;
     if (items.length === 0) {
-      setEmpty('No secret in the last hour.');
+      setEmpty(list.since ? `No secret since the list started, at ${formatTime(list.since)}.` : 'No secret yet.');
       return;
     }
-    const idleSeconds = list.idle_seconds ?? 3600;
-    if (pinnedTooOld(pinned, Math.floor(new Date(status.now).getTime() / 1000), idleSeconds)) {
-      setEmpty(`The list keeps only the last ${idleText(idleSeconds)}, so it has no data for this time. The Rules table below shows the rules of this time.`);
+    if (pinnedBeforeList(pinned, sinceSeconds)) {
+      toolbarText.textContent = '';
+      setEmpty(`The list started at ${formatTime(list.since)}, after this time, so it has no data for it. The Rules table below shows the rules of this time.`);
       return;
     }
-    // A range that starts before the list keeps data shows the part it has.
-    const partly = pinned && pinned.from < Math.floor(new Date(status.now).getTime() / 60000) * 60 - idleSeconds;
-    if (partly) toolbarText.textContent = `${toolbarText.textContent}. The list has only the last ${idleText(idleSeconds)} of this time.`;
+    // A range that starts before the list shows the part that the list has.
+    if (pinned && pinned.from < sinceSeconds) toolbarText.textContent = `${toolbarText.textContent}. The list has only the part after ${formatTime(list.since)}.`;
     if (visible.length === 0 && state !== 'all' && !query && !pinned) {
       setEmpty(`No row is ${STATES.find((option) => option.key === state).label.toLowerCase()}.`);
       return;
@@ -261,10 +290,9 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurn
       return;
     }
     if (visible.length === 0) {
-      const idle = idleText(idleSeconds);
       setEmpty(
         query?.kind === 'placeholder'
-          ? `No secret in the list has this placeholder. The list keeps a secret for ${idle} after the last request that held it, and starts empty after each restart.`
+          ? 'No secret in the list has this placeholder. The list starts empty after each restart, and drops the rows seen least recently when it is full.'
           : 'No secret in the list has a rule with this ID.',
       );
       return;
@@ -404,7 +432,9 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurn
     // null.
     setPinned(nextPinned) {
       pinned = nextPinned;
-      if (shown && list) renderTable();
+      if (!shown) return;
+      if (list) renderTable();
+      if (!sameWindow(listWindow, pinned)) load();
     },
     // showExposed moves to the card and shows only the secrets that went
     // upstream unchanged, for the alert about them. A search or a pinned time

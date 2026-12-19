@@ -71,10 +71,11 @@ export function createClient(keys) {
         body: JSON.stringify({ settings, value }),
       });
     },
-    // recent returns { enabled, capacity, idle_seconds, items }. The items hold
+    // recent returns { enabled, since, limits, dropped, items }. The items hold
     // the first and last characters of secrets: load them only when a person
-    // asks to see them.
-    recent: () => json(PATHS.recent),
+    // asks to see them. With a window { from, to } in Unix seconds, each item
+    // tells in in_window whether a request held it then.
+    recent: (window) => json(window ? `${PATHS.recent}?from=${window.from}&to=${window.to}` : PATHS.recent),
     // forgetRecent takes { id } or { all: true } and returns the new list.
     async forgetRecent(target) {
       return json(PATHS.forget, {

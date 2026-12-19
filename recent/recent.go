@@ -1,7 +1,7 @@
-// Package recent keeps a short list of the secrets that the plugin replaced,
-// for the status page. It is off unless the settings turn it on. It keeps the
-// first and last characters of each value, never the whole value, and only in
-// memory.
+// Package recent keeps a list of the secrets that the plugin replaced, for the
+// status page. It is off unless the settings turn it on. It keeps the first
+// and last characters of each value, never the whole value, and only in
+// memory, for as long as the list is on in this run.
 package recent
 
 import (
@@ -12,13 +12,23 @@ import (
 	"unicode/utf8"
 )
 
+// Counts holds a number for each kind of row: a secret that went upstream
+// unchanged, a replaced secret, and a value that no rule replaced.
+type Counts struct {
+	Exposed     int `json:"exposed"`
+	Replaced    int `json:"replaced"`
+	NotReplaced int `json:"not_replaced"`
+}
+
+// Limits are the largest number of rows of each kind. When a kind is full,
+// its row seen least recently goes. Each kind drops only its own rows, so
+// values that no rule replaced, which are often not secret, never push out a
+// secret, and secrets never crowd out those values. A secret that went
+// upstream unchanged has the most room, so the person who must rotate it sees
+// it.
+var Limits = Counts{Exposed: 100, Replaced: 300, NotReplaced: 100}
+
 const (
-	// Capacity is the largest number of secrets in the list.
-	Capacity = 100
-	// IdleTime is how long a secret stays in the list after the last request
-	// that held it. A secret that went upstream unchanged stays until someone
-	// forgets it, so the person who must rotate it sees it.
-	IdleTime = time.Hour
 	// maxShown is the largest number of characters shown at each end.
 	maxShown = 4
 	// shownShare: each end shows at most 1 of this many characters, so the
@@ -43,9 +53,9 @@ type Finding struct {
 // Item is one secret in the list. ID is the long placeholder, which names the
 // value of one caller. Placeholder is the one that went upstream last.
 // ExposedIn lists every opaque field, such as thinking, that held the value
-// and went upstream unchanged. SeenMinutes holds the start, in Unix seconds,
-// of each minute in the last IdleTime in which a request held the value, so
-// the page can match a minute of its charts.
+// and went upstream unchanged. InWindow tells that a request held the value
+// in the time that Items was asked for, so the page can match a time of its
+// charts.
 type Item struct {
 	ID          string     `json:"id"`
 	Placeholder string     `json:"placeholder"`
@@ -59,19 +69,22 @@ type Item struct {
 	Exposed     bool       `json:"exposed"`
 	ExposedAt   *time.Time `json:"exposed_at"`
 	ExposedIn   []string   `json:"exposed_in"`
-	SeenMinutes []int64    `json:"seen_minutes"`
+	InWindow    bool       `json:"in_window"`
+	seen        *seen
 	// NotReplaced and Context come from the last request that held the
 	// value, see Finding.
 	NotReplaced string `json:"not_replaced"`
 	Context     string `json:"context"`
 }
 
-// Summary counts the list without its items.
+// Summary counts the list without its items. Dropped counts the rows of each
+// kind that a full kind dropped since the list started.
 type Summary struct {
-	Enabled     bool `json:"enabled"`
-	Count       int  `json:"count"`
-	Exposed     int  `json:"exposed"`
-	NotReplaced int  `json:"not_replaced"`
+	Enabled     bool   `json:"enabled"`
+	Count       int    `json:"count"`
+	Exposed     int    `json:"exposed"`
+	NotReplaced int    `json:"not_replaced"`
+	Dropped     Counts `json:"dropped"`
 }
 
 // maxDismissed bounds the values that a person marked as not secret. Past it,
@@ -83,7 +96,10 @@ type Store struct {
 	mu      sync.Mutex
 	now     func() time.Time
 	enabled bool
+	// since is when the list started: the time it was turned on.
+	since   time.Time
 	items   map[string]*Item
+	dropped Counts
 	// dismissed holds the IDs of values that a person marked as not secret,
 	// oldest first. Their next findings that are not replaced are skipped.
 	dismissed []string
@@ -99,11 +115,23 @@ func New(now func() time.Time) *Store {
 func (s *Store) SetEnabled(enabled bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if enabled && !s.enabled {
+		s.since = s.now()
+	}
 	s.enabled = enabled
 	if !enabled {
 		clear(s.items)
 		s.dismissed = nil
+		s.dropped = Counts{}
+		s.since = time.Time{}
 	}
+}
+
+// Since returns when the list started, or the zero time while it is off.
+func (s *Store) Since() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.since
 }
 
 // Record adds the secrets of one request. It does nothing while the list is
@@ -118,18 +146,14 @@ func (s *Store) Record(findings []Finding) {
 		return
 	}
 	now := s.now()
-	s.expire(now)
 	for _, found := range findings {
 		if found.NotReplaced != "" && slices.Contains(s.dismissed, found.ID) {
 			continue
 		}
 		item := s.items[found.ID]
 		if item == nil {
-			if len(s.items) >= Capacity {
-				s.evict()
-			}
 			head, tail, length := Mask(found.Value)
-			item = &Item{ID: found.ID, Rule: found.Rule, Head: head, Tail: tail, Length: length, FirstSeen: now, ExposedIn: []string{}, SeenMinutes: []int64{}}
+			item = &Item{ID: found.ID, Rule: found.Rule, Head: head, Tail: tail, Length: length, FirstSeen: now, ExposedIn: []string{}, seen: newSeen()}
 			s.items[found.ID] = item
 		}
 		if found.Placeholder != "" {
@@ -142,9 +166,7 @@ func (s *Store) Record(findings []Finding) {
 		}
 		item.Requests++
 		item.LastSeen = now
-		if minute := minuteStart(now); len(item.SeenMinutes) == 0 || item.SeenMinutes[len(item.SeenMinutes)-1] != minute {
-			item.SeenMinutes = append(item.SeenMinutes, minute)
-		}
+		item.seen.mark(now)
 		if len(found.ExposedIn) > 0 && !item.Exposed {
 			exposedAt := now
 			item.Exposed, item.ExposedAt = true, &exposedAt
@@ -156,19 +178,27 @@ func (s *Store) Record(findings []Finding) {
 		}
 		slices.Sort(item.ExposedIn)
 	}
+	s.limit()
+}
+
+// Window is a time of the charts: from, and before to, in Unix seconds.
+type Window struct {
+	From, To int64
 }
 
 // Items returns a copy of the list: secrets that went upstream unchanged
-// first, then the most recent.
-func (s *Store) Items() []Item {
+// first, then the most recent. With a window, InWindow tells which items a
+// request held in it.
+func (s *Store) Items(window *Window) []Item {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.expire(s.now())
+	now := s.now()
 	items := make([]Item, 0, len(s.items))
 	for _, item := range s.items {
 		copied := *item
 		copied.ExposedIn = slices.Clone(item.ExposedIn)
-		copied.SeenMinutes = slices.Clone(item.SeenMinutes)
+		copied.seen = nil
+		copied.InWindow = window != nil && item.seen.in(window.From, window.To, now)
 		items = append(items, copied)
 	}
 	slices.SortFunc(items, func(left, right Item) int {
@@ -190,8 +220,7 @@ func (s *Store) Items() []Item {
 func (s *Store) Summary() Summary {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.expire(s.now())
-	summary := Summary{Enabled: s.enabled, Count: len(s.items)}
+	summary := Summary{Enabled: s.enabled, Count: len(s.items), Dropped: s.dropped}
 	for _, item := range s.items {
 		if item.Exposed {
 			summary.Exposed++
@@ -247,55 +276,64 @@ func (s *Store) ForgetAll() {
 	clear(s.items)
 }
 
-// expire drops items that no request held for IdleTime, except the exposed
-// ones, and the minutes older than IdleTime. The caller holds mu.
-func (s *Store) expire(now time.Time) {
-	oldest := minuteStart(now.Add(-IdleTime))
-	for id, item := range s.items {
-		if !item.Exposed && now.Sub(item.LastSeen) > IdleTime {
-			delete(s.items, id)
-			continue
-		}
-		kept := 0
-		for kept < len(item.SeenMinutes) && item.SeenMinutes[kept] < oldest {
-			kept++
-		}
-		item.SeenMinutes = item.SeenMinutes[kept:]
-	}
-}
+// kind is the kind of a row, which sets its limit.
+type kind int
 
-// minuteStart returns the start of the minute of at, in Unix seconds, as the
-// minute history of the metrics package counts it.
-func minuteStart(at time.Time) int64 {
-	return at.Unix() / 60 * 60
-}
+const (
+	kindExposed kind = iota
+	kindReplaced
+	kindNotReplaced
+)
 
-// evict drops the item seen least recently, of the kind that matters least:
-// a value that was not replaced, which is often not a secret, then a replaced
-// secret, then a secret that went upstream unchanged. The caller holds mu.
-func (s *Store) evict() {
-	var oldest *Item
-	for _, item := range s.items {
-		switch {
-		case oldest == nil,
-			keepRank(item) < keepRank(oldest),
-			keepRank(item) == keepRank(oldest) && item.LastSeen.Before(oldest.LastSeen):
-			oldest = item
-		}
-	}
-	if oldest != nil {
-		delete(s.items, oldest.ID)
-	}
-}
+var kinds = []kind{kindExposed, kindReplaced, kindNotReplaced}
 
-func keepRank(item *Item) int {
+// kindOf returns the kind of an item. A secret that went upstream unchanged
+// keeps that kind, whatever its last request found.
+func kindOf(item *Item) kind {
 	switch {
 	case item.Exposed:
-		return 2
+		return kindExposed
 	case item.NotReplaced != "":
-		return 0
+		return kindNotReplaced
 	default:
-		return 1
+		return kindReplaced
+	}
+}
+
+// of returns the number of a kind in counts.
+func (counts *Counts) of(of kind) *int {
+	switch of {
+	case kindExposed:
+		return &counts.Exposed
+	case kindNotReplaced:
+		return &counts.NotReplaced
+	default:
+		return &counts.Replaced
+	}
+}
+
+// limit drops the rows seen least recently of each kind above its limit, and
+// counts them. The caller holds mu.
+func (s *Store) limit() {
+	var counts Counts
+	for _, item := range s.items {
+		*counts.of(kindOf(item))++
+	}
+	for _, each := range kinds {
+		for *counts.of(each) > *Limits.of(each) {
+			var oldest *Item
+			for _, item := range s.items {
+				if kindOf(item) != each {
+					continue
+				}
+				if oldest == nil || item.LastSeen.Before(oldest.LastSeen) || item.LastSeen.Equal(oldest.LastSeen) && item.ID < oldest.ID {
+					oldest = item
+				}
+			}
+			delete(s.items, oldest.ID)
+			*counts.of(each)--
+			*s.dropped.of(each)++
+		}
 	}
 }
 

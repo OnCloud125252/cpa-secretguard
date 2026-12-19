@@ -1,5 +1,7 @@
 // The list of recent secrets without DOM code, so it can be tested in Node.
 
+import { formatNumber } from './format.js';
+
 const PLACEHOLDER_PREFIX = '[[SECRET_';
 const ID_CHARACTERS = /^[A-Z2-7]+$/;
 
@@ -27,16 +29,36 @@ export function filterItems(items, query) {
   return items.filter((item) => item.rule.toLowerCase().includes(query.text));
 }
 
-// seenIn keeps the items that a request held in the pinned time: from, and
-// before to, in Unix seconds.
+// seenIn keeps the items that a request held in the pinned time. The plugin
+// marks them in_window when the list is asked for that time. Older than 48
+// hours, it knows whole hours only, as the charts do.
 export function seenIn(items, pinned) {
   if (!pinned) return items;
-  return items.filter((item) => (item.seen_minutes ?? []).some((minute) => minute >= pinned.from && minute < pinned.to));
+  return items.filter((item) => item.in_window);
 }
 
-// pinnedTooOld tells whether the pinned time is older than the list keeps.
-export function pinnedTooOld(pinned, nowSeconds, idleSeconds) {
-  return Boolean(pinned) && pinned.to <= Math.floor(nowSeconds / 60) * 60 - idleSeconds;
+// sameWindow tells whether a list asked for window holds the marks of pinned.
+export function sameWindow(window, pinned) {
+  return (window ?? null) === null ? !pinned : Boolean(pinned) && window.from === pinned.from && window.to === pinned.to;
+}
+
+// pinnedBeforeList tells whether the pinned time ends before the list
+// started, in Unix seconds: the list has nothing of that time.
+export function pinnedBeforeList(pinned, sinceSeconds) {
+  return Boolean(pinned) && pinned.to <= Math.floor(sinceSeconds / 60) * 60;
+}
+
+// droppedText names the rows that full kinds dropped, or returns ''.
+export function droppedText(dropped, limits) {
+  const parts = [
+    [dropped?.exposed, limits?.exposed, 'sent unchanged'],
+    [dropped?.replaced, limits?.replaced, 'replaced'],
+    [dropped?.not_replaced, limits?.not_replaced, 'not replaced'],
+  ]
+    .filter(([count]) => count > 0)
+    .map(([count, limit, label]) => `${formatNumber(count)} ${label} (it keeps ${formatNumber(limit)})`);
+  if (parts.length === 0) return '';
+  return `The list was full, so it dropped the rows seen least recently: ${parts.join(', ')}.`;
 }
 
 // maskedValue describes the characters that the plugin kept of a value.
