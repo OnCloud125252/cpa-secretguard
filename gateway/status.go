@@ -1,12 +1,14 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"runtime/debug"
 	"slices"
 	"time"
 
 	"secretguard/detect"
+	"secretguard/notify"
 	"secretguard/recent"
 	"secretguard/runs"
 
@@ -30,6 +32,9 @@ type Status struct {
 	// RecentSecrets counts the list of recent secrets. The list itself has
 	// its own route, so the page loads it only when a person asks.
 	RecentSecrets recent.Summary `json:"recent_secrets"`
+	// Webhooks is the state of each webhook, with only the scheme and host of
+	// its URL.
+	Webhooks []notify.Delivery `json:"webhooks"`
 }
 
 // ConfigStatus describes the last configuration that CLIProxyAPI sent.
@@ -120,6 +125,7 @@ func (g *Gateway) Status(historySeconds int) Status {
 		Stops:         g.stops(),
 		// The counts only: the list has its own route.
 		RecentSecrets: g.recent.Summary(),
+		Webhooks:      g.notifier.Status(),
 	}
 	if setupError != nil {
 		status.Config.Error = setupError.Error()
@@ -231,4 +237,39 @@ func (g *Gateway) Dismiss(raw []byte) (RecentStatus, bool) {
 		return RecentStatus{}, false
 	}
 	return g.Recent(nil), true
+}
+
+// WebhookTestResult is the answer of POST
+// /v0/management/secretguard/webhooks/test. Error tells why the webhook did
+// not take the test message.
+type WebhookTestResult struct {
+	OK     bool         `json:"ok"`
+	Errors []FieldError `json:"errors"`
+	Error  string       `json:"error"`
+}
+
+// webhookTestTimeout bounds a test: one attempt, without a retry.
+const webhookTestTimeout = 15 * time.Second
+
+// TestWebhook sends a test message to a webhook that may not be saved yet.
+func (g *Gateway) TestWebhook(raw []byte) WebhookTestResult {
+	var webhook notify.Webhook
+	if err := json.Unmarshal(raw, &webhook); err != nil {
+		return WebhookTestResult{Errors: []FieldError{{Message: "The request is not valid JSON."}}}
+	}
+	// The test message goes to every webhook, whatever its events.
+	webhook.Events = nil
+	if problems := webhook.Check(); len(problems) > 0 {
+		result := WebhookTestResult{}
+		for _, problem := range problems {
+			result.Errors = append(result.Errors, FieldError{Field: problem.Field, Message: problem.Message})
+		}
+		return result
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), webhookTestTimeout)
+	defer cancel()
+	if message := g.notifier.Test(ctx, webhook); message != "" {
+		return WebhookTestResult{Errors: []FieldError{}, Error: message}
+	}
+	return WebhookTestResult{OK: true, Errors: []FieldError{}}
 }

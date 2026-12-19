@@ -45,6 +45,8 @@ export function createOverview({ client, onOpenSettings, onToggleRule, onTurnOff
   const requestsBody = element('div');
   const cacheBody = element('div');
   const pluginBody = element('div');
+  const webhooksBody = element('div');
+  const webhooksSection = detailSection('Webhooks', webhooksBody);
   const stops = createStopsCard();
   const rules = createRulesCard({ onToggle: onToggleRule, onOpenSettings, onClearPin: clearPin, onRangeChange });
   const recent = createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurnOnRule, onAddRule, onClearPin: clearPin });
@@ -67,6 +69,7 @@ export function createOverview({ client, onOpenSettings, onToggleRule, onTurnOff
         detailSection('Requests', requestsBody),
         detailSection('Scan cache', cacheBody),
         detailSection('Plugin', pluginBody),
+        webhooksSection,
       ),
     ),
     stops.element,
@@ -102,6 +105,9 @@ export function createOverview({ client, onOpenSettings, onToggleRule, onTurnOff
     replaceContent(requestsBody, requestRows(status));
     replaceContent(cacheBody, cacheContent(status));
     replaceContent(pluginBody, pluginRows(status));
+    const webhooks = status.webhooks ?? [];
+    webhooksSection.hidden = webhooks.length === 0;
+    replaceContent(webhooksBody, webhooks.length ? webhookRows(webhooks) : null);
     stops.update(status, shutdownTimeout);
     rules.update(status);
     recent.update(status);
@@ -288,6 +294,37 @@ function pluginRows(status) {
     { label: 'Placeholder key', value: keySource },
     { label: 'Key file', value: key?.path ? breakablePath(key.path) : '-', stacked: true },
   ]);
+}
+
+const FORMAT_NAMES = { json: 'JSON', discord: 'Discord', slack: 'Slack' };
+
+// webhookRows shows each webhook by its host, with its deliveries, and the
+// last error when no message went out after it.
+function webhookRows(webhooks) {
+  return rows(
+    webhooks.flatMap((webhook) => {
+      const counts = [`${formatNumber(webhook.sent)} sent`];
+      if (webhook.failed) counts.push(`${formatNumber(webhook.failed)} failed`);
+      if (webhook.dropped) counts.push(`${formatNumber(webhook.dropped)} dropped`);
+      if (webhook.queued) counts.push(`${formatNumber(webhook.queued)} waiting`);
+      const entries = [
+        {
+          label: element('code', null, webhook.url),
+          value: counts.join(', '),
+          title: `${FORMAT_NAMES[webhook.format] ?? webhook.format}, ${webhook.events.length ? webhook.events.join(', ') : 'all events'}. Dropped: messages that did not fit the queue of 100 while the webhook was slow or down.`,
+        },
+      ];
+      const failing = webhook.last_error && (!webhook.last_sent_at || elapsed(webhook.last_sent_at, webhook.last_error_at) > 0);
+      if (failing) {
+        entries.push({
+          label: ['Last error, ', formatTime(webhook.last_error_at)],
+          value: element('span', { class: 'row__error' }, webhook.last_error),
+          stacked: true,
+        });
+      }
+      return entries;
+    }),
+  );
 }
 
 function createStopsCard() {

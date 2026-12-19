@@ -7,6 +7,13 @@ The newest release is at the top.
 
 ### Added
 
+- The `webhooks` setting sends the events of the plugin to Discord, Slack, or your own endpoint as JSON.
+  The events are `protection_lost`, `protection_restored`, `secrets_sent_unchanged`, `values_not_replaced`, `requests_blocked`, `plugin_stopped`, `memory_high`, and `memory_normal`.
+  - The plugin sends a change of state once, and collects the events that come in numbers for one minute in one message.
+  - A message holds rule IDs, placeholders, and counts, never a secret.
+  - Each webhook has its own queue, and the plugin tries a message again 3 times. A webhook never holds up a request.
+  - The Settings tab has a Webhooks card with a test message, and the Details card shows the deliveries of each webhook. The status page shows only the host of each URL.
+
 - The `show_recent_secrets` setting, off by default.
   When it is on, the status page lists the secrets since the list started with their first and last characters, the rule, the placeholder, and the number of requests.
   A row stays until you forget it or CLIProxyAPI restarts. The list keeps at most 100 secrets sent unchanged, 300 replaced secrets, and 100 values that were not replaced, and drops the row of a full kind seen least recently. The card tells how many rows each kind dropped.

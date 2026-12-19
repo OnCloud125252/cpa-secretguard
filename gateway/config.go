@@ -9,6 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"secretguard/detect"
+	"secretguard/notify"
 	"secretguard/redact"
 )
 
@@ -36,6 +37,8 @@ type Config struct {
 	ShowRecentSecrets bool `yaml:"show_recent_secrets"`
 	// Rules are the rules of each section.
 	Rules RulesConfig `yaml:"rules"`
+	// Webhooks get the events of the plugin, such as a broken configuration.
+	Webhooks []notify.Webhook `yaml:"webhooks"`
 }
 
 // RulesConfig holds the rules by what they do with a value. Replace rules
@@ -125,6 +128,9 @@ func parseConfig(raw []byte) (Config, error) {
 // build makes the redactor of a configuration. It changes nothing outside the
 // returned setup, so it can also check a configuration that is not saved yet.
 func build(config Config) (setup, error) {
+	if err := checkWebhooks(config.Webhooks); err != nil {
+		return setup{}, err
+	}
 	key, err := loadKey(config.KeyFile)
 	if err != nil {
 		return setup{}, err
@@ -154,6 +160,27 @@ func build(config Config) (setup, error) {
 		effective: settings,
 		rules:     engine.Rules,
 	}, nil
+}
+
+func checkWebhooks(webhooks []notify.Webhook) error {
+	problems := notify.CheckAll(webhooks)
+	if len(problems) == 0 {
+		return nil
+	}
+	return fmt.Errorf("webhooks.%s: %s", problems[0].Field, problems[0].Message)
+}
+
+// usableWebhooks returns the webhooks of raw settings when they are valid,
+// also when other settings are broken: the webhooks then tell that the plugin
+// blocks every request. ok is false when raw holds no valid webhook list.
+func usableWebhooks(raw []byte) (webhooks []notify.Webhook, ok bool) {
+	var settings struct {
+		Webhooks []notify.Webhook `yaml:"webhooks"`
+	}
+	if err := yaml.Unmarshal(raw, &settings); err != nil || checkWebhooks(settings.Webhooks) != nil {
+		return nil, false
+	}
+	return settings.Webhooks, true
 }
 
 // newEngine compiles the rules of the settings. It also compiles the watch

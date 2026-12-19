@@ -18,6 +18,7 @@ import {
 } from './settings-model.js';
 import { createRuleSection, revealNode, SECTION_INFO } from './settings-rules.js';
 import { createTester } from './settings-tester.js';
+import { createWebhookSection } from './settings-webhooks.js';
 
 const FORM_ID = 'settings-form';
 // After a save, the page waits this long for the plugin to read the new
@@ -26,7 +27,11 @@ const APPLY_TIMEOUT_MS = 30_000;
 // The plugin checks the form and runs the test this long after the last
 // change, so it does not get a request per key press.
 const CHECK_DELAY_MS = 450;
-const SECTION_TITLES = { general: 'General', ...Object.fromEntries(RULE_SECTIONS.map((section) => [section, SECTION_INFO[section].title])) };
+const SECTION_TITLES = {
+  general: 'General',
+  ...Object.fromEntries(RULE_SECTIONS.map((section) => [section, SECTION_INFO[section].title])),
+  webhooks: 'Webhooks',
+};
 
 function plural(count, word) {
   return `${formatNumber(count)} ${word}${count === 1 ? '' : 's'}`;
@@ -69,6 +74,7 @@ export function createSettings({ client, onSaved, onDraftChange }) {
   const sectionBadges = new Map();
   const bundledCache = new Map();
   const general = {};
+  let webhookSection = null;
 
   const notices = element('div', { class: 'stack' });
   const formHost = element('div');
@@ -105,6 +111,7 @@ export function createSettings({ client, onSaved, onDraftChange }) {
       numbers,
       show_recent_secrets: fields.get('show_recent_secrets').getAttribute('aria-checked') === 'true',
       rules,
+      webhooks: webhookSection.read(),
     };
   }
 
@@ -114,6 +121,8 @@ export function createSettings({ client, onSaved, onDraftChange }) {
     if (extra) return ruleSections.get(extra[1])?.extra()[Number(extra[2])]?.field(extra[3]);
     const ruleset = /^rules\.(\w+)\.rulesets\.(\d+)\.(name|toml|disabled)(?:\.\d+)?$/.exec(key);
     if (ruleset) return ruleSections.get(ruleset[1])?.rulesets()[Number(ruleset[2])]?.field(ruleset[3]);
+    const webhook = /^webhooks\.(\d+)\.(url|format|events)(?:\.\d+)?$/.exec(key);
+    if (webhook) return webhookSection?.webhooks()[Number(webhook[1])]?.field(webhook[2]);
     return fields.get(key);
   }
 
@@ -459,6 +468,7 @@ export function createSettings({ client, onSaved, onDraftChange }) {
     for (const section of RULE_SECTIONS) {
       ruleSections.set(section, createRuleSection(section, values.rules[section], { client, onChange: onRulesChange, bundledRules, usedNames }));
     }
+    webhookSection = createWebhookSection(values.webhooks, { client, onChange: onRulesChange });
     const form = element(
       'form',
       {
@@ -474,6 +484,7 @@ export function createSettings({ client, onSaved, onDraftChange }) {
       },
       sectionCard('general', generalBody(values)),
       RULE_SECTIONS.map((section) => sectionCard(section, ruleSections.get(section).element)),
+      sectionCard('webhooks', webhookSection.element),
     );
     replaceContent(formHost, form);
     initialValues = readValues();

@@ -55,7 +55,7 @@ export function openItem(row, open) {
 }
 
 // itemRow makes a row with a summary that opens and closes its body.
-function itemRow({ summary, body, open, onRemove }) {
+export function itemRow({ summary, body, open, onRemove }) {
   editorCount += 1;
   const bodyId = `item-${editorCount}`;
   const toggle = element(

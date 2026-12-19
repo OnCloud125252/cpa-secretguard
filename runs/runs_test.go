@@ -45,6 +45,9 @@ func TestCleanStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(next.Reaped()) != 0 {
+		t.Fatal("a clean stop is not reaped")
+	}
 	if len(stops) != 1 || !stops[0].Clean || stops[0].RequestsCut != 3 || stops[0].RequestsCutWithSecrets != 1 || stops[0].StoppedAt.Sub(stops[0].StartedAt) != time.Hour {
 		t.Fatalf("stops = %+v", stops)
 	}
@@ -69,6 +72,9 @@ func TestUncleanStopUsesTheLastCheckpoint(t *testing.T) {
 	stops, _ := next.Stops()
 	if len(stops) != 1 || stops[0].Clean || stops[0].RequestsCut != 5 || stops[0].RequestsCutWithSecrets != 2 || !stops[0].StoppedAt.Equal(checkpoint) {
 		t.Fatalf("stops = %+v", stops)
+	}
+	if reaped := next.Reaped(); len(reaped) != 1 || reaped[0] != stops[0] {
+		t.Fatalf("reaped = %+v, want the unclean stop", reaped)
 	}
 }
 

@@ -4,7 +4,7 @@
 
 CLIProxyAPI plugin that replaces secrets in model API requests with stable placeholders and restores them in responses
 
-[Installation](#installation) · [Usage](#usage) · [Status page](#status-page) · [Recent secrets](#recent-secrets) · [Configuration](#configuration) · [Blocked requests](#blocked-requests) · [Limitations](#limitations)
+[Installation](#installation) · [Usage](#usage) · [Status page](#status-page) · [Recent secrets](#recent-secrets) · [Webhooks](#webhooks) · [Configuration](#configuration) · [Blocked requests](#blocked-requests) · [Limitations](#limitations)
 
 </div>
 
@@ -21,7 +21,8 @@ Your client gets the real values back in answers and tool calls, so the commands
 - **Short-lived secrets.** The plugin keeps the secrets of a request in memory only until that request completes. Its scan cache keeps offsets, not values. The optional list of [recent secrets](#recent-secrets) keeps only the first and last characters of each value.
 - **Status page.** A page in the CLIProxyAPI management center shows what the plugin replaced, blocked, and restored, with trends for the last 30 days. It also shows what happened to open requests when CLIProxyAPI stopped, and it edits and tests the settings. See [Status page](#status-page).
 - **Recent secrets.** When you turn it on, the status page lists the secrets of the run with their first and last characters, so you can check a detection, find the value behind a placeholder, and see which secrets went to the model API unchanged. See [Recent secrets](#recent-secrets).
-- **End-to-end tested on 6 platforms.** On Linux, macOS, and Windows, each on amd64 and arm64, 100 checks run the release build of the plugin in the CLIProxyAPI v8.1.27 release with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, 256 requests at once, a missing key file, the key that the plugin makes itself, the status page, the list of recent secrets and its watch rules, an own ruleset saved through the Management API, a settings change, a kill of CLIProxyAPI, and the trends that go on across restarts.
+- **Webhooks.** The plugin sends a message to Discord, Slack, or your own endpoint when it starts to block every request, when a secret goes to the model API unchanged, when it stops, and at other changes of state. Events that come in numbers go out once a minute in one message. See [Webhooks](#webhooks).
+- **End-to-end tested on 6 platforms.** On Linux, macOS, and Windows, each on amd64 and arm64, 112 checks run the release build of the plugin in the CLIProxyAPI v8.1.27 release with a mock model API. They cover OpenAI Chat Completions, the Responses API, and Claude Messages, with and without streaming, 256 requests at once, a missing key file, the key that the plugin makes itself, the status page, the list of recent secrets and its watch rules, an own ruleset saved through the Management API, a settings change, the webhook events, a kill of CLIProxyAPI, and the trends that go on across restarts.
 - **Ready for the plugin store.** Each release has the zip files and checksums that the CLIProxyAPI plugin store installs, for all 6 platforms, with build provenance.
 
 ## Installation
@@ -354,6 +355,109 @@ To undo, set `show_recent_secrets` to false or remove the key.
 The plugin clears the list within seconds.
 This does not undo a screen share or a screenshot that showed the list.
 
+## Webhooks
+
+The plugin can tell you when its state changes, so you do not have to watch the status page.
+Add a webhook under `webhooks`, or on the **Webhooks** card of the Settings tab:
+
+```yaml
+secretguard:
+  webhooks:
+    - url: https://discord.com/api/webhooks/<id>/<token>
+      format: discord
+    - url: https://hooks.slack.com/services/<path>
+      format: slack
+      events: [protection_lost, protection_restored, secrets_sent_unchanged]
+```
+
+Each webhook has these fields:
+
+| Field | Description |
+|---|---|
+| `url` | The URL of the webhook, with `https://` or `http://`. |
+| `format` | `json` (default), `discord`, or `slack`. |
+| `events` | The events to send. Without the key, the webhook gets every event, also the events of a later version. |
+
+The plugin sends these events:
+
+| Event | Severity | When |
+|---|---|---|
+| `protection_lost` | critical | The settings broke, so the plugin blocks every request. The message holds the error. |
+| `protection_restored` | info | The settings work again. The message holds the number of requests that the plugin blocked in the meantime. |
+| `secrets_sent_unchanged` | critical | A signed field, such as thinking text, held a secret, so the secret went to the model API unchanged. Rotate it. |
+| `values_not_replaced` | warning | A [watch rule](#find-what-the-rules-miss) found a value that no rule replaced. The plugin watches only while `show_recent_secrets` is true. |
+| `requests_blocked` | warning | The plugin blocked requests with bad JSON, a body that is too large, or an internal error. |
+| `plugin_stopped` | warning | CLIProxyAPI stopped the plugin, or the last run ended without a shutdown, such as after a kill. |
+| `memory_high` | warning | The memory of the plugin is at 90% or more of `memory_limit_mib`. |
+| `memory_normal` | info | The memory of the plugin is below 75% of `memory_limit_mib` again. |
+
+The plugin sends a change of state once.
+It does not send `protection_lost` again while the settings stay broken, and the requests that it blocks then are not in `requests_blocked`.
+It collects `secrets_sent_unchanged`, `values_not_replaced`, and `requests_blocked` for one minute, and sends one message for each.
+It sends each secret and each value once per run of the plugin, also when every turn of a session sends it again.
+It remembers the last 10,000 secrets and values for this.
+A message lists at most 10 secrets or values, and counts the rest.
+
+A stop without a shutdown, such as a kill, goes out when the plugin starts again.
+At a shutdown, the plugin sends the stop and the events of the last minute, and waits at most 5 seconds for the webhooks.
+
+### What a message holds
+
+A message holds rule IDs, placeholders, field names such as `thinking`, key names such as `DB_PASSWORD`, counts, and times.
+It never holds a secret or a part of one, also when `show_recent_secrets` is true.
+To find the value behind a placeholder of a message, search for it in the list of [recent secrets](#recent-secrets).
+
+The `json` format sends one object per event:
+
+```json
+{
+  "type": "secrets_sent_unchanged",
+  "severity": "critical",
+  "time": "<RFC 3339 time>",
+  "title": "1 secret sent to the model API unchanged",
+  "text": "<the effect, in one line>",
+  "action": "<what to do, or empty when there is nothing to do>",
+  "plugin": "secretguard",
+  "version": "<plugin version>",
+  "host": "<host name of CLIProxyAPI>",
+  "details": {
+    "from": "<time of the first event>",
+    "to": "<time of the message>",
+    "count": 1,
+    "secrets": [{ "rule": "gitleaks/github-pat", "placeholder": "[[SECRET_<ID>]]", "fields": ["thinking"] }]
+  }
+}
+```
+
+Each message has the same parts: a title with the fact and its number, one line about the effect, a **To do** line when you must act, and the facts.
+The `discord` format sends an embed with mentions turned off.
+The `slack` format sends blocks with a header, the facts, and the time.
+Both chat formats show times in the time zone of each reader.
+
+### Delivery
+
+Each webhook has its own queue of 100 messages and sends them one at a time, apart from the requests.
+A slow or broken webhook never holds up a request or another webhook.
+The plugin tries a message again after 2, 10, and 30 seconds when it cannot reach the webhook, when the webhook does not answer within 10 seconds, or when it answers 429 or 5xx.
+It follows the `Retry-After` header of the webhook, up to one minute.
+It does not try again after another error, such as 404 for a deleted webhook, and it does not follow redirects.
+When a queue is full, the plugin drops the new messages and counts them.
+
+The Details card of the Overview tab shows each webhook with the messages that it sent, failed, and dropped, and the last error.
+**Send a test message** on the Settings tab sends a test to the URL in the form, before you save it.
+
+### The URL is a secret
+
+The URL of a Discord or Slack webhook holds its token: anyone with the URL can post to the channel.
+
+- The status page shows only the scheme and the host of each URL, such as `https://discord.com/…`.
+- `config.yaml` keeps the whole URL. Anyone who can read `config.yaml` or the plugin settings through the Management API can read the URL.
+- If a URL leaks, delete the webhook in Discord or Slack, make a new one, and save its URL in the settings. The old URL stops working at once.
+
+A webhook with a wrong URL or format is an error of the settings, and the plugin blocks every request until you fix it, as for any other setting.
+The Settings tab checks the webhooks before it saves.
+While the settings have an error, the plugin keeps the last webhooks that worked, so they can tell you about the error.
+
 ## Configuration
 
 Put these keys under `plugins.configs.secretguard` in the CLIProxyAPI `config.yaml`, or edit them on the [status page](#status-page).
@@ -369,6 +473,7 @@ All keys are optional.
 | `request_ttl_seconds` | 3600 | The plugin forgets a request with no completion after this idle time. |
 | `show_recent_secrets` | false | Keep a list of recent secrets, with only their first and last characters, in memory for the status page. See [Recent secrets](#recent-secrets). |
 | `rules` | see [Rules](#rules) | The rules that replace, allow, and watch values. |
+| `webhooks` | none | The webhooks that get the events of the plugin. See [Webhooks](#webhooks). |
 
 A configuration error does not stop CLIProxyAPI.
 The plugin blocks every request until you fix the error, and each error response says what is wrong.
@@ -490,6 +595,7 @@ This is the message when `key_file` names a file that is not there:
 - **Memory use.** A scan holds about 3 copies of the request body. Set `max_body_bytes` below one third of the memory that is free for CLIProxyAPI.
 - **Status page in Home mode.** When `home.enabled` is true, CLIProxyAPI does not serve plugin pages or the Management API, so the status page is not available.
 - **The page itself is public.** CLIProxyAPI serves plugin pages without authentication. The page holds no data: everything it shows comes from the Management API, which needs the management key.
+- **Webhook state starts again at each start.** After a restart, the plugin does not know which secrets and values it sent before, so it sends them once more. When a run with broken settings stops and the next run starts with working settings, no `protection_restored` goes out: the `plugin_stopped` message and the status page tell you about the start.
 - **Recent secrets show only what the plugin found.** A secret that no rule and no watch rule matches is not in the list. Use **Test a text** on the Settings tab to check a value that is missing.
 
 ## Contributing

@@ -188,7 +188,7 @@ def main():
     plugin_zip = os.path.abspath(sys.argv[1])
     work = tempfile.mkdtemp(prefix="secretguard-e2e-")
     try:
-        for name in ("data", "received", "secrets", "auths"):
+        for name in ("data", "received", "webhooks", "secrets", "auths"):
             os.makedirs(os.path.join(work, name))
         goos, goarch = install(plugin_zip, os.path.join(work, "plugins"))
         binary = cliproxyapi(goos, goarch)
@@ -208,7 +208,8 @@ def main():
     with open(key_file, "w") as file:
         file.write(os.urandom(32).hex() + "\n")
 
-    mock = subprocess.Popen([sys.executable, os.path.join(HERE, "mock_upstream.py"), os.path.join(work, "received")])
+    mock = subprocess.Popen([sys.executable, os.path.join(HERE, "mock_upstream.py"), os.path.join(work, "received"),
+                             os.path.join(work, "webhooks")])
     host = Host(binary, work)
     ok = True
     try:

@@ -5,7 +5,9 @@ import {
   changedKeys,
   describeChanges,
   disabledRuleKeys,
+  EMPTY_WEBHOOK,
   formValues,
+  maskedUrl,
   mergeSettings,
   parseSettings,
   parseWholeNumber,
@@ -14,6 +16,7 @@ import {
   sameValues,
   sectionOf,
   splitRuleKey,
+  WEBHOOK_EVENTS,
   withRuleDisabled,
 } from '../js/settings-model.js';
 
@@ -305,5 +308,73 @@ describe('changedKeys', () => {
   it('lists changed, added and removed keys', () => {
     assert.deepEqual(changedKeys({ a: 1, b: [1], c: 3 }, { a: 1, b: [2], d: 4 }), ['b', 'c', 'd']);
     assert.deepEqual(changedKeys({ a: 1 }, { a: 1 }), []);
+  });
+});
+
+describe('webhooks', () => {
+  const hook = 'https://discord.com/api/webhooks/1/token';
+
+  it('reads the webhooks of the settings, with every event when none are named', () => {
+    const values = formValues({ webhooks: [{ url: hook, format: 'discord' }, { url: 'https://example.com/x', events: ['memory_high'] }] });
+    assert.deepEqual(values.webhooks, [
+      { url: hook, format: 'discord', events: WEBHOOK_EVENTS.map((event) => event.name) },
+      { url: 'https://example.com/x', format: 'json', events: ['memory_high'] },
+    ]);
+    assert.deepEqual(formValues({}).webhooks, []);
+  });
+
+  it('saves only what differs from the defaults', () => {
+    const values = formValues({});
+    values.webhooks = [
+      { ...EMPTY_WEBHOOK, url: ` ${hook} ` },
+      { url: 'https://example.com/x', format: 'slack', events: ['memory_normal', 'protection_lost'] },
+    ];
+    const { settings, errors } = parseSettings(values);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(settings.webhooks, [
+      { url: hook },
+      { url: 'https://example.com/x', format: 'slack', events: ['protection_lost', 'memory_normal'] },
+    ]);
+    assert.equal(parseSettings(formValues({})).settings.webhooks, undefined);
+  });
+
+  it('names the field of each error', () => {
+    const values = formValues({});
+    values.webhooks = [
+      { ...EMPTY_WEBHOOK, url: '' },
+      { ...EMPTY_WEBHOOK, url: 'ftp://example.com' },
+      { ...EMPTY_WEBHOOK, url: hook, events: [] },
+      { ...EMPTY_WEBHOOK, url: hook },
+    ];
+    assert.deepEqual(
+      parseSettings(values).errors.map((error) => error.field),
+      ['webhooks.0.url', 'webhooks.1.url', 'webhooks.2.events', 'webhooks.3.url'],
+    );
+    assert.equal(sectionOf('webhooks.2.events'), 'webhooks');
+  });
+
+  it('describes changes by the host of each webhook', () => {
+    const before = formValues({ webhooks: [{ url: hook }, { url: 'https://old.example.com/x' }] });
+    const after = structuredClone(before);
+    after.webhooks[0].format = 'discord';
+    after.webhooks[0].events = ['protection_lost'];
+    after.webhooks[1] = { ...EMPTY_WEBHOOK, url: 'https://new.example.com/y' };
+    assert.deepEqual(describeChanges(before, after), [
+      { section: 'webhooks', target: 'webhooks.0.format', text: 'https://discord.com/…: format discord' },
+      { section: 'webhooks', target: 'webhooks.0.events', text: 'https://discord.com/…: change the events' },
+      { section: 'webhooks', target: 'webhooks.1.url', text: 'Add webhook https://new.example.com/…' },
+      { section: 'webhooks', target: null, text: 'Remove webhook https://old.example.com/…' },
+    ]);
+  });
+
+  it('masks the path of a URL', () => {
+    assert.equal(maskedUrl(hook), 'https://discord.com/…');
+    assert.equal(maskedUrl('https://hooks.example.com'), 'https://hooks.example.com');
+    assert.equal(maskedUrl('http://relay:8080/?token=x'), 'http://relay:8080/…');
+    assert.equal(maskedUrl('nope'), '…');
+  });
+
+  it('keeps webhooks when merging, and removes the key without webhooks', () => {
+    assert.deepEqual(mergeSettings({ enabled: true, webhooks: [{ url: hook }] }, { webhooks: undefined }), { enabled: true });
   });
 });

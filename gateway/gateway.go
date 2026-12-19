@@ -21,6 +21,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 
 	"secretguard/detect"
+	"secretguard/notify"
 	"secretguard/recent"
 	"secretguard/redact"
 	"secretguard/runs"
@@ -62,6 +63,9 @@ type Gateway struct {
 	// recent is the list of recent secrets, off unless the settings turn it
 	// on.
 	recent *recent.Store
+	// notifier sends events to the webhooks, and alerts finds the events.
+	notifier *notify.Notifier
+	alerts   *alerts
 
 	lifecycle sync.Mutex
 	runs      *runs.Store
@@ -106,15 +110,32 @@ func New() *Gateway {
 	}
 	g.metrics = stats.New(func() time.Time { return g.now() })
 	g.recent = recent.New(func() time.Time { return g.now() })
+	g.notifier = notify.New(notify.Source{Host: hostname(), Version: Version}, func() time.Time { return g.now() })
+	g.alerts = newAlerts(g.notifier, func() time.Time { return g.now() })
 	g.startedAt = g.now()
 	return g
+}
+
+func hostname() string {
+	name, err := os.Hostname()
+	if err != nil {
+		return ""
+	}
+	return name
 }
 
 // Configure applies the plugin configuration. A broken configuration does not
 // fail registration: CLIProxyAPI would then run without the plugin and send
 // secrets upstream. Instead the gateway blocks requests and says why.
 func (g *Gateway) Configure(raw []byte) error {
-	if err := g.apply(raw); err != nil {
+	err := g.apply(raw)
+	// Settings with an error keep the last webhooks that work, so they can
+	// tell that the plugin blocks every request.
+	if webhooks, ok := usableWebhooks(raw); ok {
+		g.notifier.Configure(webhooks)
+	}
+	g.alerts.configured(err)
+	if err != nil {
 		return err
 	}
 	g.measureData()
@@ -166,7 +187,7 @@ func (g *Gateway) InterceptRequest(req pluginapi.RequestInterceptRequest) (respo
 	g.track(req.RequestID)
 	redactor, setupError := g.current()
 	if setupError != nil {
-		return g.Block(req.SourceFormat, fmt.Errorf("%w: secretguard is not configured: %v", redact.ErrInternal, setupError))
+		return g.block(req.SourceFormat, fmt.Errorf("%w: secretguard is not configured: %v", redact.ErrInternal, setupError), true)
 	}
 	body := bytes.TrimSpace(req.Body)
 	// Only JSON bodies carry prompts to a model API. Multipart uploads, such as
@@ -183,6 +204,7 @@ func (g *Gateway) InterceptRequest(req pluginapi.RequestInterceptRequest) (respo
 	}
 	g.metrics.Scanned(result.Rules, result.OpaqueExposures > 0)
 	g.recordRecent(result.Secrets)
+	g.alerts.scanned(result.Secrets)
 	g.metrics.Memory(g.memorySample())
 	defer releaseMemory(len(req.Body))
 	if len(result.Edits) == 0 {
@@ -406,8 +428,13 @@ func (g *Gateway) Start() {
 	}
 	if err != nil {
 		g.runsError = err
-	} else if trends, ok := decodeSavedRun(g.runs.Previous()); ok {
-		g.metrics.Import(trends)
+	} else {
+		if trends, ok := decodeSavedRun(g.runs.Previous()); ok {
+			g.metrics.Import(trends)
+		}
+		for _, stop := range g.runs.Reaped() {
+			g.alerts.stopped(stop)
+		}
 	}
 	g.stopLoop, g.loopDone = make(chan struct{}), make(chan struct{})
 	go g.loop(g.stopLoop, g.loopDone)
@@ -424,7 +451,10 @@ func (g *Gateway) loop(stop <-chan struct{}, done chan<- struct{}) {
 		case <-stop:
 			return
 		case at := <-samples.C:
-			g.metrics.Memory(g.memorySample())
+			sample := g.memorySample()
+			g.metrics.Memory(sample)
+			g.alerts.memory(sample.Total(), debug.SetMemoryLimit(-1))
+			g.alerts.flush(false)
 			if at.Sub(lastCheckpoint) >= checkpointInterval {
 				lastCheckpoint = at
 				g.checkpoint()
@@ -477,19 +507,28 @@ func (g *Gateway) checkpoint() {
 }
 
 // Stop ends the memory samples and records a clean stop with the requests
-// that it cuts: those still open, and those canceled just before.
+// that it cuts: those still open, and those canceled just before. Then it
+// sends the stop and the last batch of events to the webhooks, and waits for
+// them for at most shutdownFlush.
 func (g *Gateway) Stop() {
+	stop, ok := g.stopRun()
+	if !ok {
+		return
+	}
+	g.alerts.stopped(stop)
+	g.alerts.flush(true)
+	g.notifier.Close(shutdownFlush)
+}
+
+func (g *Gateway) stopRun() (runs.Stop, bool) {
 	g.lifecycle.Lock()
 	defer g.lifecycle.Unlock()
 	if g.stopLoop == nil {
-		return
+		return runs.Stop{}, false
 	}
 	close(g.stopLoop)
 	<-g.loopDone
 	g.stopLoop = nil
-	if g.runs == nil {
-		return
-	}
 	open, withSecrets := g.inFlight()
 	g.mu.Lock()
 	now := g.now()
@@ -502,6 +541,10 @@ func (g *Gateway) Stop() {
 		}
 	}
 	g.mu.Unlock()
+	stop := runs.Stop{StartedAt: g.startedAt, StoppedAt: now, Clean: true, RequestsCut: open, RequestsCutWithSecrets: withSecrets}
+	if g.runs == nil {
+		return stop, true
+	}
 	if err := g.saveTrendsTo(g.runs); err != nil {
 		fmt.Fprintf(os.Stderr, "secretguard: cannot save the trends: %v\n", err)
 	}
@@ -509,6 +552,7 @@ func (g *Gateway) Stop() {
 		fmt.Fprintf(os.Stderr, "secretguard: cannot record the stop: %v\n", err)
 	}
 	g.runs = nil
+	return stop, true
 }
 
 var memorySamples = []metrics.Sample{
@@ -627,8 +671,15 @@ func releaseMemory(size int) {
 // Block returns a response that ends the request with an error the client can
 // read, in the client's API format, and counts it.
 func (g *Gateway) Block(format string, err error) pluginapi.RequestInterceptResponse {
+	return g.block(format, err, false)
+}
+
+// block blocks a request. byBrokenSettings tells that the configuration is
+// broken: the webhooks got protection_lost for these requests already.
+func (g *Gateway) block(format string, err error, byBrokenSettings bool) pluginapi.RequestInterceptResponse {
 	failure := redact.NewFailure(format, err)
 	g.metrics.Blocked(failure.Code)
+	g.alerts.blocked(failure.Code, byBrokenSettings)
 	return pluginapi.RequestInterceptResponse{
 		Terminate:       true,
 		StatusCode:      failure.Status,

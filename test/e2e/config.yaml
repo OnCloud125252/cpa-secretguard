@@ -36,3 +36,5 @@ plugins:
       enabled: true
       priority: 100
       key_file: "$key_file"
+      webhooks:
+        - url: "http://127.0.0.1:19999/webhook/e2e-token"
