@@ -54,7 +54,9 @@ func TestMask(t *testing.T) {
 func TestOffKeepsNothing(t *testing.T) {
 	store, _ := newStore(t)
 	store.SetEnabled(false)
-	store.Record([]Finding{finding("AAAAAAAAAAAAAAAAAAAAAAAA", "secretvalue1234", false)})
+	if store.Record([]Finding{finding("AAAAAAAAAAAAAAAAAAAAAAAA", "secretvalue1234", false)}) {
+		t.Fatal("Record must tell that a list that is off took nothing")
+	}
 	if items := store.Items(nil); len(items) != 0 {
 		t.Fatalf("items = %d, want 0", len(items))
 	}
@@ -65,7 +67,9 @@ func TestOffKeepsNothing(t *testing.T) {
 
 func TestTurningOffForgetsEverything(t *testing.T) {
 	store, _ := newStore(t)
-	store.Record([]Finding{finding("AAAAAAAAAAAAAAAAAAAAAAAA", "secretvalue1234", true)})
+	if !store.Record([]Finding{finding("AAAAAAAAAAAAAAAAAAAAAAAA", "secretvalue1234", true)}) {
+		t.Fatal("Record must tell that the list took the findings")
+	}
 	store.SetEnabled(false)
 	store.SetEnabled(true)
 	if items := store.Items(nil); len(items) != 0 {

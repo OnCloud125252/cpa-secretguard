@@ -134,16 +134,16 @@ func (s *Store) Since() time.Time {
 	return s.since
 }
 
-// Record adds the secrets of one request. It does nothing while the list is
-// off.
-func (s *Store) Record(findings []Finding) {
+// Record adds the secrets of one request, and tells whether it did. It does
+// nothing while the list is off.
+func (s *Store) Record(findings []Finding) bool {
 	if len(findings) == 0 {
-		return
+		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.enabled {
-		return
+		return false
 	}
 	now := s.now()
 	for _, found := range findings {
@@ -179,6 +179,7 @@ func (s *Store) Record(findings []Finding) {
 		slices.Sort(item.ExposedIn)
 	}
 	s.limit()
+	return true
 }
 
 // Window is a time of the charts: from, and before to, in Unix seconds.

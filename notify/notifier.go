@@ -343,7 +343,14 @@ func retryAfter(header string, now time.Time) time.Duration {
 	header = strings.TrimSpace(header)
 	var wait time.Duration
 	if seconds, err := strconv.ParseFloat(header, 64); err == nil {
-		wait = time.Duration(seconds * float64(time.Second))
+		// The seconds are bounded first: a large value would overflow a
+		// Duration. NaN is not above 0, so it gives no wait.
+		switch {
+		case seconds >= maxRetryAfter.Seconds():
+			wait = maxRetryAfter
+		case seconds > 0:
+			wait = time.Duration(seconds * float64(time.Second))
+		}
 	} else if at, err := http.ParseTime(header); err == nil {
 		wait = at.Sub(now)
 	}

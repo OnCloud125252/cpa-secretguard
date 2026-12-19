@@ -15,7 +15,9 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 
 	"secretguard/internal/fake"
+	stats "secretguard/metrics"
 	"secretguard/notify"
+	"secretguard/redact"
 	"secretguard/runs"
 )
 
@@ -347,9 +349,12 @@ func TestRestoredCountsEveryRequestOfTheBrokenTime(t *testing.T) {
 			}
 		}()
 	}
-	time.Sleep(20 * time.Millisecond)
+	// The waits read the counts, not the clock, so a slow runner only makes
+	// the test take longer.
+	totals := func() stats.Totals { return plugin.gateway.metrics.Snapshot(0).Totals }
+	waitUntil(t, "requests that run", func() bool { return totals().RequestsScanned >= 100 })
 	reconfigure(t, plugin, "key_file: /nonexistent/key\n"+webhookLines(server.URL))
-	time.Sleep(50 * time.Millisecond)
+	waitUntil(t, "requests that the broken settings block", func() bool { return totals().Blocked["secretguard_internal"] >= 1000 })
 	close(stop)
 	workers.Wait()
 	reconfigure(t, plugin, goodSettings)
@@ -364,18 +369,39 @@ func TestRestoredCountsEveryRequestOfTheBrokenTime(t *testing.T) {
 	}
 }
 
+// waitUntil waits until done is true, for at most 10 seconds.
+func waitUntil(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !done(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}
+
 func TestExposedActionNeedsTheList(t *testing.T) {
 	now := time.Now()
-	window := batchWindow{From: now, To: now}
-	listed := exposedEvent(now, window, []exposedSecret{{Rule: "a", Placeholder: "[[SECRET_A]]", Fields: []string{"thinking"}, Listed: true}}, 1)
-	if !strings.Contains(listed.Action, "Search a placeholder in Recent secrets") {
+	exposed := func(index int) redact.Secret {
+		return redact.Secret{ID: fmt.Sprintf("id-%d", index), Rule: "gitleaks/github-pat", Placeholder: fmt.Sprintf("[[SECRET_%d]]", index), ExposedIn: []string{"thinking"}}
+	}
+	// The secret that the list missed comes after the listed items, so only
+	// the batch knows about it.
+	batch := func(missed bool) notify.Event {
+		server := newWebhookServer(t)
+		notifier := notify.New(notify.Source{}, time.Now)
+		notifier.Configure([]notify.Webhook{{URL: server.URL}})
+		watcher := newAlerts(notifier, time.Now)
+		for index := range listedItems + 2 {
+			watcher.scanned([]redact.Secret{exposed(index)}, !(missed && index == listedItems+1))
+		}
+		event := exposedEvent(now, batchWindow{}, watcher.exposed, watcher.exposedCount, !watcher.exposedUnlisted)
+		notifier.Close(time.Second)
+		return event
+	}
+	if listed := batch(false); !strings.Contains(listed.Action, "Search a placeholder in Recent secrets") {
 		t.Fatalf("listed action = %q", listed.Action)
 	}
-	unlisted := exposedEvent(now, window, []exposedSecret{
-		{Rule: "a", Placeholder: "[[SECRET_A]]", Fields: []string{"thinking"}, Listed: true},
-		{Rule: "b", Placeholder: "[[SECRET_B]]", Fields: []string{"thinking"}},
-	}, 2)
-	if strings.Contains(unlisted.Action, "Search a placeholder") || !strings.Contains(unlisted.Action, "turn on show_recent_secrets") {
+	if unlisted := batch(true); strings.Contains(unlisted.Action, "Search a placeholder") || !strings.Contains(unlisted.Action, "turn on show_recent_secrets") {
 		t.Fatalf("an action must not send a person to a list that does not have the secret: %q", unlisted.Action)
 	}
 	if normal := memoryEvent(now, false, 1, 4); normal.Text == "" {

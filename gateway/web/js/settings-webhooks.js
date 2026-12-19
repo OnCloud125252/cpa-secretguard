@@ -117,6 +117,7 @@ function createWebhookEditor(webhook, { client, onChange, open, onRemove }) {
         'data-format': option.value,
         'aria-pressed': String(option.value === format),
         onclick: () => {
+          if (format === option.value) return;
           format = option.value;
           syncFormat();
           forgetTest();

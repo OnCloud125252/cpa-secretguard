@@ -59,8 +59,11 @@ type alerts struct {
 	blockedCodes map[string]uint64
 	exposed      []exposedSecret
 	exposedCount int
-	missed       []missedValue
-	missedCount  int
+	// exposedUnlisted tells that the list of recent secrets misses a secret
+	// of the batch, also one past the listed items.
+	exposedUnlisted bool
+	missed          []missedValue
+	missedCount     int
 	// notified holds the IDs of secrets and values that were in an event.
 	notifiedExposed *lru.Cache[string, struct{}]
 	notifiedMissed  *lru.Cache[string, struct{}]
@@ -124,7 +127,7 @@ func (a *alerts) blocked(code string, byBrokenSettings bool) {
 
 // scanned takes the secrets of a request. It collects secrets that went
 // upstream unchanged and values that no rule replaced, once each. listed
-// tells that the list of recent secrets is on, so it has these secrets.
+// tells that the list of recent secrets recorded these secrets.
 func (a *alerts) scanned(secrets []redact.Secret, listed bool) {
 	if !slices.ContainsFunc(secrets, func(secret redact.Secret) bool { return len(secret.ExposedIn) > 0 || secret.Reason != "" }) {
 		return
@@ -138,6 +141,7 @@ func (a *alerts) scanned(secrets []redact.Secret, listed bool) {
 				continue
 			}
 			a.exposedCount++
+			a.exposedUnlisted = a.exposedUnlisted || !listed
 			if len(a.exposed) < listedItems {
 				a.exposed = append(a.exposed, exposedSecret{Rule: secret.Rule, Placeholder: secret.Placeholder, Fields: slices.Clone(secret.ExposedIn), Listed: listed})
 			}
@@ -201,7 +205,7 @@ func (a *alerts) flush(force bool) {
 	window := batchWindow{From: a.batchStart.UTC(), To: now.UTC()}
 	var events []notify.Event
 	if a.exposedCount > 0 {
-		events = append(events, exposedEvent(now, window, a.exposed, a.exposedCount))
+		events = append(events, exposedEvent(now, window, a.exposed, a.exposedCount, !a.exposedUnlisted))
 	}
 	if a.missedCount > 0 {
 		events = append(events, missedEvent(now, window, a.missed, a.missedCount))
@@ -211,7 +215,7 @@ func (a *alerts) flush(force bool) {
 	}
 	a.batchStart = time.Time{}
 	a.blockedCodes = map[string]uint64{}
-	a.exposed, a.exposedCount = nil, 0
+	a.exposed, a.exposedCount, a.exposedUnlisted = nil, 0, false
 	a.missed, a.missedCount = nil, 0
 	a.mu.Unlock()
 	for _, event := range events {
@@ -286,7 +290,10 @@ func protectionRestoredEvent(now, since time.Time, blocked uint64) *notify.Event
 	}
 }
 
-func exposedEvent(now time.Time, window batchWindow, secrets []exposedSecret, count int) notify.Event {
+// exposedEvent lists the first secrets of a batch. allListed tells that the
+// list of recent secrets has every secret of the batch, also those past the
+// listed items.
+func exposedEvent(now time.Time, window batchWindow, secrets []exposedSecret, count int, allListed bool) notify.Event {
 	fields := make([]notify.Field, 0, len(secrets)+1)
 	for _, secret := range secrets {
 		fields = append(fields, notify.Field{Name: secret.Placeholder, Value: secret.Rule + " in " + strings.Join(secret.Fields, ", "), Code: true})
@@ -297,7 +304,7 @@ func exposedEvent(now time.Time, window batchWindow, secrets []exposedSecret, co
 	// The list of recent secrets finds the secret of a placeholder, but only
 	// when it was on as the request came.
 	action := "Rotate each secret, then start a new session. Search a placeholder in Recent secrets to find its secret."
-	if slices.ContainsFunc(secrets, func(secret exposedSecret) bool { return !secret.Listed }) {
+	if !allListed {
 		action = "Rotate each secret of these rules, then start a new session. To see the secret of a placeholder next time, turn on show_recent_secrets."
 	}
 	return notify.Event{
