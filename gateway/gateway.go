@@ -128,14 +128,12 @@ func hostname() string {
 // fail registration: CLIProxyAPI would then run without the plugin and send
 // secrets upstream. Instead the gateway blocks requests and says why.
 func (g *Gateway) Configure(raw []byte) error {
-	err := g.apply(raw)
 	// Settings with an error keep the last webhooks that work, so they can
 	// tell that the plugin blocks every request.
 	if webhooks, ok := usableWebhooks(raw); ok {
 		g.notifier.Configure(webhooks)
 	}
-	g.alerts.configured(err)
-	if err != nil {
+	if err := g.apply(raw); err != nil {
 		return err
 	}
 	g.measureData()
@@ -153,6 +151,9 @@ func (g *Gateway) apply(raw []byte) error {
 	g.config.generation++
 	g.config.appliedAt = g.now()
 	g.config.key = keyInfo(config.KeyFile)
+	// The alerts see the change while mu is held, so each request that the
+	// new state blocks counts after the change, and not before it.
+	defer g.alerts.configured(err)
 	if err != nil {
 		g.setupError = err
 		g.config.effective = nil
@@ -204,7 +205,7 @@ func (g *Gateway) InterceptRequest(req pluginapi.RequestInterceptRequest) (respo
 	}
 	g.metrics.Scanned(result.Rules, result.OpaqueExposures > 0)
 	g.recordRecent(result.Secrets)
-	g.alerts.scanned(result.Secrets)
+	g.alerts.scanned(result.Secrets, g.recent.Enabled())
 	g.metrics.Memory(g.memorySample())
 	defer releaseMemory(len(req.Body))
 	if len(result.Edits) == 0 {

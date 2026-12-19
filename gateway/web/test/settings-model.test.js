@@ -17,6 +17,7 @@ import {
   sectionOf,
   splitRuleKey,
   WEBHOOK_EVENTS,
+  webhookUrlError,
   withRuleDisabled,
 } from '../js/settings-model.js';
 
@@ -372,6 +373,25 @@ describe('webhooks', () => {
     assert.equal(maskedUrl('https://hooks.example.com'), 'https://hooks.example.com');
     assert.equal(maskedUrl('http://relay:8080/?token=x'), 'http://relay:8080/…');
     assert.equal(maskedUrl('nope'), '…');
+    assert.equal(maskedUrl('localhost:8080'), '…');
+  });
+
+  it('checks a URL as the plugin does', () => {
+    assert.equal(webhookUrlError(hook), '');
+    assert.equal(webhookUrlError('http://relay:8080/hook'), '');
+    assert.equal(webhookUrlError(''), 'Enter the URL of the webhook.');
+    assert.equal(webhookUrlError('https://example.com/a b'), 'Remove the spaces from the URL.');
+    for (const text of ['ftp://example.com', 'localhost:8080', 'https://', 'https://[', 'example.com/hook']) {
+      assert.equal(webhookUrlError(text), 'Enter a URL that starts with https:// or http://.', text);
+    }
+  });
+
+  it('sees a webhook without a URL that did not change as no change', () => {
+    const before = formValues({ webhooks: [{ url: '' }] });
+    assert.deepEqual(describeChanges(before, structuredClone(before)), []);
+    const after = structuredClone(before);
+    after.webhooks[0].format = 'slack';
+    assert.deepEqual(describeChanges(before, after), [{ section: 'webhooks', target: 'webhooks.0.format', text: '(no URL): format slack' }]);
   });
 
   it('keeps webhooks when merging, and removes the key without webhooks', () => {

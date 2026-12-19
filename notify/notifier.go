@@ -309,7 +309,7 @@ func (n *Notifier) post(ctx context.Context, target string, body []byte) error {
 	return &deliveryError{
 		message: message,
 		retry:   response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= 500,
-		after:   retryAfter(response.Header.Get("Retry-After")),
+		after:   retryAfter(response.Header.Get("Retry-After"), n.now()),
 	}
 }
 
@@ -337,14 +337,17 @@ func redactURL(message, target string) string {
 	return strings.ReplaceAll(message, target, MaskedURL(target))
 }
 
-// retryAfter reads a Retry-After header in seconds. It ignores a date: chat
-// services send seconds.
-func retryAfter(header string) time.Duration {
-	seconds, err := strconv.ParseFloat(strings.TrimSpace(header), 64)
-	if err != nil || seconds <= 0 {
-		return 0
+// retryAfter reads a Retry-After header: seconds, or an HTTP date. It
+// returns 0 for a header that it cannot read, or a time that passed.
+func retryAfter(header string, now time.Time) time.Duration {
+	header = strings.TrimSpace(header)
+	var wait time.Duration
+	if seconds, err := strconv.ParseFloat(header, 64); err == nil {
+		wait = time.Duration(seconds * float64(time.Second))
+	} else if at, err := http.ParseTime(header); err == nil {
+		wait = at.Sub(now)
 	}
-	return min(time.Duration(seconds*float64(time.Second)), maxRetryAfter)
+	return min(max(wait, 0), maxRetryAfter)
 }
 
 // plainText makes an answer body fit one line of the status page.

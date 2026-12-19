@@ -119,6 +119,7 @@ function createWebhookEditor(webhook, { client, onChange, open, onRemove }) {
         onclick: () => {
           format = option.value;
           syncFormat();
+          forgetTest();
           onChange(false, formatGroup);
         },
       },
@@ -164,6 +165,14 @@ function createWebhookEditor(webhook, { client, onChange, open, onRemove }) {
 
   const testState = element('p', { class: 'webhook-editor__test-state', role: 'status' });
   const testButton = element('button', { class: 'button button--small', type: 'button', onclick: sendTest }, 'Send a test message');
+
+  // forgetTest drops the result of a test, and of a test that still runs,
+  // when the URL or the format changes: the result is about the old values.
+  function forgetTest() {
+    testSequence += 1;
+    testButton.disabled = false;
+    replaceContent(testState);
+  }
 
   async function sendTest() {
     const sequence = ++testSequence;
@@ -229,7 +238,10 @@ function createWebhookEditor(webhook, { client, onChange, open, onRemove }) {
   );
 
   const { row } = itemRow({ summary: [summaryName, summaryFormat, summaryEvents], body, open, onRemove });
-  url.addEventListener('input', renderSummary);
+  url.addEventListener('input', () => {
+    renderSummary();
+    forgetTest();
+  });
   syncFormat();
 
   return {

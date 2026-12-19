@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -320,5 +321,64 @@ func TestEventsSayWhatToDo(t *testing.T) {
 	unclean := stoppedEvent(now, runs.Stop{StartedAt: now.Add(-time.Hour), StoppedAt: now, RequestsCut: 2})
 	if unclean.Fields[0].Name != "Last seen" || !unclean.Fields[0].Time.Equal(now) || len(unclean.Fields) != 3 {
 		t.Fatalf("unclean stop fields = %+v", unclean.Fields)
+	}
+}
+
+func TestRestoredCountsEveryRequestOfTheBrokenTime(t *testing.T) {
+	server := newWebhookServer(t)
+	plugin := NewPlugin()
+	goodSettings := "key_file: " + writeKey(t, strings.Repeat("0f", 32)) + "\n" + webhookLines(server.URL)
+	register(t, plugin, goodSettings)
+	// Requests run while the settings break, so some of them see the change
+	// as it happens.
+	stop := make(chan struct{})
+	var workers sync.WaitGroup
+	for worker := range 8 {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for index := 0; ; index++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				plugin.gateway.InterceptRequest(pluginapi.RequestInterceptRequest{RequestID: fmt.Sprintf("%d-%d", worker, index), Body: []byte(`{"input":"x"}`)})
+			}
+		}()
+	}
+	time.Sleep(20 * time.Millisecond)
+	reconfigure(t, plugin, "key_file: /nonexistent/key\n"+webhookLines(server.URL))
+	time.Sleep(50 * time.Millisecond)
+	close(stop)
+	workers.Wait()
+	reconfigure(t, plugin, goodSettings)
+	restored := server.waitFor(t, notify.ProtectionRestored)
+	var details struct {
+		BlockedRequests uint64 `json:"blocked_requests"`
+	}
+	_ = json.Unmarshal(restored.Details, &details)
+	blocked := status(t, plugin).Counters.Blocked["secretguard_internal"]
+	if blocked == 0 || details.BlockedRequests != blocked {
+		t.Fatalf("protection_restored counts %d blocked requests, the plugin blocked %d", details.BlockedRequests, blocked)
+	}
+}
+
+func TestExposedActionNeedsTheList(t *testing.T) {
+	now := time.Now()
+	window := batchWindow{From: now, To: now}
+	listed := exposedEvent(now, window, []exposedSecret{{Rule: "a", Placeholder: "[[SECRET_A]]", Fields: []string{"thinking"}, Listed: true}}, 1)
+	if !strings.Contains(listed.Action, "Search a placeholder in Recent secrets") {
+		t.Fatalf("listed action = %q", listed.Action)
+	}
+	unlisted := exposedEvent(now, window, []exposedSecret{
+		{Rule: "a", Placeholder: "[[SECRET_A]]", Fields: []string{"thinking"}, Listed: true},
+		{Rule: "b", Placeholder: "[[SECRET_B]]", Fields: []string{"thinking"}},
+	}, 2)
+	if strings.Contains(unlisted.Action, "Search a placeholder") || !strings.Contains(unlisted.Action, "turn on show_recent_secrets") {
+		t.Fatalf("an action must not send a person to a list that does not have the secret: %q", unlisted.Action)
+	}
+	if normal := memoryEvent(now, false, 1, 4); normal.Text == "" {
+		t.Fatal("memory_normal needs its effect")
 	}
 }

@@ -385,7 +385,7 @@ The plugin sends these events:
 | `protection_lost` | critical | The settings broke, so the plugin blocks every request. The message holds the error. |
 | `protection_restored` | info | The settings work again. The message holds the number of requests that the plugin blocked in the meantime. |
 | `secrets_sent_unchanged` | critical | A signed field, such as thinking text, held a secret, so the secret went to the model API unchanged. Rotate it. |
-| `values_not_replaced` | warning | A [watch rule](#find-what-the-rules-miss) found a value that no rule replaced. The plugin watches only while `show_recent_secrets` is true. |
+| `values_not_replaced` | warning | A value went to the model API without a placeholder, because only a [watch rule](#find-what-the-rules-miss) found it, its replace rule is off, or it is shorter than `min_length`. The plugin looks for these values only while `show_recent_secrets` is true. |
 | `requests_blocked` | warning | The plugin blocked requests with bad JSON, a body that is too large, or an internal error. |
 | `plugin_stopped` | warning | CLIProxyAPI stopped the plugin, or the last run ended without a shutdown, such as after a kill. |
 | `memory_high` | warning | The memory of the plugin is at 90% or more of `memory_limit_mib`. |
@@ -406,6 +406,8 @@ At a shutdown, the plugin sends the stop and the events of the last minute, and 
 A message holds rule IDs, placeholders, field names such as `thinking`, key names such as `DB_PASSWORD`, counts, and times.
 It never holds a secret or a part of one, also when `show_recent_secrets` is true.
 To find the value behind a placeholder of a message, search for it in the list of [recent secrets](#recent-secrets).
+This works only when `show_recent_secrets` was true when the request came: the list does not keep secrets from before it was on.
+Each secret of `secrets_sent_unchanged` tells this in `in_recent_secrets`, and the **To do** line of the message changes with it.
 
 The `json` format sends one object per event:
 
@@ -424,12 +426,13 @@ The `json` format sends one object per event:
     "from": "<time of the first event>",
     "to": "<time of the message>",
     "count": 1,
-    "secrets": [{ "rule": "gitleaks/github-pat", "placeholder": "[[SECRET_<ID>]]", "fields": ["thinking"] }]
+    "secrets": [{ "rule": "gitleaks/github-pat", "placeholder": "[[SECRET_<ID>]]", "fields": ["thinking"], "in_recent_secrets": true }]
   }
 }
 ```
 
-Each message has the same parts: a title with the fact and its number, one line about the effect, a **To do** line when you must act, and the facts.
+Each message has the same parts: a title with the fact, one line about the effect, a **To do** line when you must act, and the facts.
+A title holds a number when the event has one, such as the number of secrets or the share of the memory limit.
 The `discord` format sends an embed with mentions turned off.
 The `slack` format sends blocks with a header, the facts, and the time.
 Both chat formats show times in the time zone of each reader.
@@ -437,9 +440,10 @@ Both chat formats show times in the time zone of each reader.
 ### Delivery
 
 Each webhook has its own queue of 100 messages and sends them one at a time, apart from the requests.
-A slow or broken webhook never holds up a request or another webhook.
+A webhook that is slow or fails, such as one that is down, never holds up a request or another webhook.
+Only a webhook with an invalid setting affects requests, see [The URL is a secret](#the-url-is-a-secret).
 The plugin tries a message again after 2, 10, and 30 seconds when it cannot reach the webhook, when the webhook does not answer within 10 seconds, or when it answers 429 or 5xx.
-It follows the `Retry-After` header of the webhook, up to one minute.
+It follows the `Retry-After` header of the webhook, in seconds or as a date, up to one minute.
 It does not try again after another error, such as 404 for a deleted webhook, and it does not follow redirects.
 When a queue is full, the plugin drops the new messages and counts them.
 
@@ -454,7 +458,8 @@ The URL of a Discord or Slack webhook holds its token: anyone with the URL can p
 - `config.yaml` keeps the whole URL. Anyone who can read `config.yaml` or the plugin settings through the Management API can read the URL.
 - If a URL leaks, delete the webhook in Discord or Slack, make a new one, and save its URL in the settings. The old URL stops working at once.
 
-A webhook with a wrong URL or format is an error of the settings, and the plugin blocks every request until you fix it, as for any other setting.
+A webhook with an invalid setting, such as a URL without `https://` or `http://` or an unknown format, is an error of the settings. The plugin then blocks every request until you fix it, as for any other setting.
+A webhook that fails to deliver a message never blocks a request.
 The Settings tab checks the webhooks before it saves.
 While the settings have an error, the plugin keeps the last webhooks that worked, so they can tell you about the error.
 

@@ -210,7 +210,7 @@
       });
     }
     (candidate.webhooks ?? []).forEach((webhook, index) => {
-      if (!/^https?:\/\/[^/?#\s]+/i.test(webhook.url ?? '')) fail(`webhooks.${index}.url`, 'Enter a URL that starts with https://.');
+      if (!demoUrl(webhook.url)) fail(`webhooks.${index}.url`, 'Enter a URL that starts with https:// or http://.');
     });
     return errors;
   }
@@ -577,14 +577,25 @@
     };
   }
 
+  // demoUrl parses a webhook URL as the plugin checks it, or returns null.
+  function demoUrl(text) {
+    if (typeof text !== 'string' || /\s/.test(text)) return null;
+    try {
+      const url = new URL(text);
+      return (url.protocol === 'https:' || url.protocol === 'http:') && url.host ? url : null;
+    } catch {
+      return null;
+    }
+  }
+
   // demoWebhooks shows the webhooks of the settings by their host, as the
   // plugin does. The second one fails, to show the last error.
   function demoWebhooks() {
     const minute = 60 * 1000;
     return (config.webhooks ?? []).map((webhook, index) => {
-      const url = new URL(webhook.url);
+      const url = demoUrl(webhook.url);
       return {
-        url: `${url.protocol}//${url.host}${url.pathname !== '/' || url.search ? '/…' : ''}`,
+        url: url ? `${url.protocol}//${url.host}${url.pathname !== '/' || url.search ? '/…' : ''}` : '…',
         format: webhook.format ?? 'json',
         events: webhook.events ?? [],
         sent: index === 0 ? 14 : 2,
@@ -676,8 +687,8 @@
     }
     if (path === '/v0/management/secretguard/webhooks/test' && method === 'POST') {
       const webhook = JSON.parse(options.body);
-      if (!/^https?:\/\/[^/?#\s]+/i.test(webhook.url ?? '')) {
-        return json({ ok: false, errors: [{ field: 'url', message: 'Enter a URL that starts with https://.' }], error: '' });
+      if (!demoUrl(webhook.url)) {
+        return json({ ok: false, errors: [{ field: 'url', message: 'Enter a URL that starts with https:// or http://.' }], error: '' });
       }
       await new Promise((resolve) => setTimeout(resolve, 600));
       return webhook.url.includes('example.com')
