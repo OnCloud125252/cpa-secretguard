@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"secretguard/detect"
+	"secretguard/notify"
 )
 
 // FieldError is a problem with one setting. Field is the setting name, an
@@ -79,6 +80,9 @@ func checkFields(config Config) []FieldError {
 	}
 
 	errs = append(errs, checkRules(config.Rules)...)
+	for _, problem := range notify.CheckAll(config.Webhooks) {
+		fail("webhooks."+problem.Field, "%s", problem.Message)
+	}
 	return errs
 }
 

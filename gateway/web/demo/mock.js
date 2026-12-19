@@ -119,6 +119,10 @@
       allow: { extra: [{ id: 'test-keys', regex: 'sk-test-[A-Za-z0-9]+' }] },
       watch: { extra: [{ id: 'build-ticket', regex: '\\bBT-([A-Za-z0-9]{12,})', secret_group: 1, keywords: ['bt-'] }] },
     },
+    webhooks: [
+      { url: 'https://discord.com/api/webhooks/demo/token', format: 'discord' },
+      { url: 'https://hooks.example.com/secretguard', events: ['protection_lost', 'secrets_sent_unchanged'] },
+    ],
   };
   let recentItems = [];
   let conflictShown = false;
@@ -205,6 +209,9 @@
         extraIds.add(rule.id);
       });
     }
+    (candidate.webhooks ?? []).forEach((webhook, index) => {
+      if (!/^https?:\/\/[^/?#\s]+/i.test(webhook.url ?? '')) fail(`webhooks.${index}.url`, 'Enter a URL that starts with https://.');
+    });
     return errors;
   }
 
@@ -566,7 +573,29 @@
         exposed: recentItems.filter((item) => item.exposed).length,
         not_replaced: recentItems.filter((item) => item.not_replaced).length,
       },
+      webhooks: demoWebhooks(),
     };
+  }
+
+  // demoWebhooks shows the webhooks of the settings by their host, as the
+  // plugin does. The second one fails, to show the last error.
+  function demoWebhooks() {
+    const minute = 60 * 1000;
+    return (config.webhooks ?? []).map((webhook, index) => {
+      const url = new URL(webhook.url);
+      return {
+        url: `${url.protocol}//${url.host}${url.pathname !== '/' || url.search ? '/…' : ''}`,
+        format: webhook.format ?? 'json',
+        events: webhook.events ?? [],
+        sent: index === 0 ? 14 : 2,
+        failed: index === 0 ? 0 : 3,
+        dropped: 0,
+        queued: 0,
+        last_sent_at: new Date(Date.now() - (index === 0 ? 4 : 90) * minute).toISOString(),
+        last_error: index === 0 ? '' : 'the webhook answered 404 Not Found: {"message": "Unknown Webhook"}',
+        last_error_at: index === 0 ? null : new Date(Date.now() - 2 * minute).toISOString(),
+      };
+    });
   }
 
   // The test endpoint, with a few patterns that stand for the bundled rules.
@@ -644,6 +673,16 @@
     if (path === '/v0/management/secretguard/validate' && method === 'POST') {
       const errors = validateConfig(JSON.parse(options.body));
       return json({ ok: errors.length === 0, errors });
+    }
+    if (path === '/v0/management/secretguard/webhooks/test' && method === 'POST') {
+      const webhook = JSON.parse(options.body);
+      if (!/^https?:\/\/[^/?#\s]+/i.test(webhook.url ?? '')) {
+        return json({ ok: false, errors: [{ field: 'url', message: 'Enter a URL that starts with https://.' }], error: '' });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      return webhook.url.includes('example.com')
+        ? json({ ok: false, errors: [], error: 'the webhook answered 404 Not Found: {"message": "Unknown Webhook"}' })
+        : json({ ok: true, errors: [], error: '' });
     }
     if (path === '/v0/management/secretguard/test' && method === 'POST') {
       const request = JSON.parse(options.body);

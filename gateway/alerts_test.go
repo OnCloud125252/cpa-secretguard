@@ -1,0 +1,324 @@
+package gateway
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
+
+	"secretguard/internal/fake"
+	"secretguard/notify"
+	"secretguard/runs"
+)
+
+// receivedEvent is an event as the generic JSON format sends it.
+type receivedEvent struct {
+	Type     string          `json:"type"`
+	Severity string          `json:"severity"`
+	Title    string          `json:"title"`
+	Details  json.RawMessage `json:"details"`
+	raw      string
+}
+
+// webhookServer records the events that it gets.
+type webhookServer struct {
+	*httptest.Server
+	mu     sync.Mutex
+	events []receivedEvent
+}
+
+func newWebhookServer(t *testing.T) *webhookServer {
+	server := &webhookServer{}
+	server.Server = httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		raw, _ := io.ReadAll(request.Body)
+		var event receivedEvent
+		if err := json.Unmarshal(raw, &event); err != nil {
+			t.Errorf("the webhook got a body that is not JSON: %s", raw)
+		}
+		event.raw = string(raw)
+		server.mu.Lock()
+		server.events = append(server.events, event)
+		server.mu.Unlock()
+		writer.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func (s *webhookServer) received() []receivedEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]receivedEvent(nil), s.events...)
+}
+
+func (s *webhookServer) types() []string {
+	var types []string
+	for _, event := range s.received() {
+		types = append(types, event.Type)
+	}
+	return types
+}
+
+// waitFor waits until the webhook got an event of a type, and returns it.
+func (s *webhookServer) waitFor(t *testing.T, eventType string) receivedEvent {
+	t.Helper()
+	for range 400 {
+		for _, event := range s.received() {
+			if event.Type == eventType {
+				return event
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("no %s event, got %v", eventType, s.types())
+	return receivedEvent{}
+}
+
+func webhookLines(urls ...string) string {
+	text := "webhooks:\n"
+	for _, target := range urls {
+		text += "  - url: " + target + "\n"
+	}
+	return text
+}
+
+func TestWebhooksTellWhenProtectionIsLostAndBack(t *testing.T) {
+	server := newWebhookServer(t)
+	plugin := NewPlugin()
+	register(t, plugin, "key_file: /nonexistent/key\n"+webhookLines(server.URL+"/hook"))
+	lost := server.waitFor(t, notify.ProtectionLost)
+	if lost.Severity != "critical" || !strings.Contains(string(lost.Details), "nonexistent") {
+		t.Fatalf("protection_lost = %+v", lost)
+	}
+	for _, id := range []string{"a", "b", "c"} {
+		intercept(t, plugin, pluginabi.MethodRequestInterceptBefore, pluginapi.RequestInterceptRequest{RequestID: id, Body: []byte(`{"input":"x"}`)})
+	}
+	reconfigure(t, plugin, "key_file: "+writeKey(t, strings.Repeat("0f", 32))+"\n"+webhookLines(server.URL+"/hook"))
+	restored := server.waitFor(t, notify.ProtectionRestored)
+	var details struct {
+		BlockedRequests uint64 `json:"blocked_requests"`
+	}
+	if err := json.Unmarshal(restored.Details, &details); err != nil || details.BlockedRequests != 3 {
+		t.Fatalf("protection_restored = %s", restored.raw)
+	}
+	// The blocked requests were in protection_lost, so no batch tells them
+	// again. The same good settings again change nothing.
+	reconfigure(t, plugin, "key_file: "+writeKey(t, strings.Repeat("0f", 32))+"\n"+webhookLines(server.URL+"/hook"))
+	plugin.gateway.alerts.flush(true)
+	plugin.gateway.notifier.Close(time.Second)
+	if types := server.types(); strings.Join(types, ",") != "protection_lost,protection_restored" {
+		t.Fatalf("events = %v", types)
+	}
+}
+
+func TestBrokenWebhooksKeepTheLastWorkingOnes(t *testing.T) {
+	server := newWebhookServer(t)
+	plugin := NewPlugin()
+	keyLine := "key_file: " + writeKey(t, strings.Repeat("0f", 32)) + "\n"
+	register(t, plugin, keyLine+webhookLines(server.URL))
+	reconfigure(t, plugin, keyLine+"webhooks:\n  - url: "+server.URL+"\n    format: teams\n")
+	lost := server.waitFor(t, notify.ProtectionLost)
+	if !strings.Contains(string(lost.Details), "webhooks.0.format") {
+		t.Fatalf("protection_lost = %s", lost.raw)
+	}
+	if !strings.Contains(status(t, plugin).Config.Error, "webhooks.0.format") {
+		t.Fatal("a broken webhook must be an error of the settings")
+	}
+	// YAML that cannot be read keeps the webhooks too.
+	reconfigure(t, plugin, keyLine+webhookLines(server.URL))
+	server.waitFor(t, notify.ProtectionRestored)
+	reconfigure(t, plugin, "key_file: [")
+	if len(status(t, plugin).Webhooks) != 1 {
+		t.Fatal("YAML that cannot be read must keep the webhooks")
+	}
+}
+
+func TestWebhooksGetBatches(t *testing.T) {
+	server := newWebhookServer(t)
+	plugin := NewPlugin()
+	gateway := plugin.gateway
+	// The memory loop reads the clock too.
+	var clock sync.Mutex
+	current := time.Now()
+	gateway.now = func() time.Time {
+		clock.Lock()
+		defer clock.Unlock()
+		return current
+	}
+	advance := func(by time.Duration) {
+		clock.Lock()
+		defer clock.Unlock()
+		current = current.Add(by)
+	}
+	register(t, plugin, "key_file: "+writeKey(t, strings.Repeat("0f", 32))+"\nshow_recent_secrets: true\n"+webhookLines(server.URL))
+
+	exposed, password := fake.GitHubToken(70), "Tr0ub4dor-3x"
+	body := `{"messages":[{"role":"user","content":` + quote("token "+exposed+" DB_PASSWORD="+password) + `},` +
+		`{"role":"assistant","content":[{"type":"thinking","thinking":` + quote("the token "+exposed) + `,"signature":"sig"}]}]}`
+	for _, id := range []string{"first", "second"} {
+		intercept(t, plugin, pluginabi.MethodRequestInterceptBefore, pluginapi.RequestInterceptRequest{RequestID: id, SourceFormat: "claude", Body: []byte(body)})
+	}
+	intercept(t, plugin, pluginabi.MethodRequestInterceptBefore, pluginapi.RequestInterceptRequest{RequestID: "bad", Body: []byte(`{"input":`)})
+
+	gateway.alerts.flush(false)
+	advance(batchInterval - time.Second)
+	gateway.alerts.flush(false)
+	if len(server.received()) != 0 {
+		t.Fatalf("a batch went out before its interval: %v", server.types())
+	}
+	advance(time.Second)
+	gateway.alerts.flush(false)
+
+	unchanged := server.waitFor(t, notify.SecretsSentUnchanged)
+	var secrets struct {
+		Count   int             `json:"count"`
+		Secrets []exposedSecret `json:"secrets"`
+	}
+	_ = json.Unmarshal(unchanged.Details, &secrets)
+	if secrets.Count != 1 || len(secrets.Secrets) != 1 || secrets.Secrets[0].Rule != "gitleaks/github-pat" ||
+		!strings.HasPrefix(secrets.Secrets[0].Placeholder, "[[SECRET_") || strings.Join(secrets.Secrets[0].Fields, ",") != "thinking" {
+		t.Fatalf("secrets_sent_unchanged = %s", unchanged.raw)
+	}
+	missed := server.waitFor(t, notify.ValuesNotReplaced)
+	var values struct {
+		Count  int           `json:"count"`
+		Values []missedValue `json:"values"`
+	}
+	_ = json.Unmarshal(missed.Details, &values)
+	if values.Count != 1 || values.Values[0].KeyName != "DB_PASSWORD" || values.Values[0].Reason != "watch" {
+		t.Fatalf("values_not_replaced = %s", missed.raw)
+	}
+	blocked := server.waitFor(t, notify.RequestsBlocked)
+	if !strings.Contains(string(blocked.Details), `"secretguard_malformed_json":1`) {
+		t.Fatalf("requests_blocked = %s", blocked.raw)
+	}
+	for _, event := range server.received() {
+		if strings.Contains(event.raw, exposed) || strings.Contains(event.raw, password) {
+			t.Fatalf("an event holds a secret: %s", event.Type)
+		}
+	}
+
+	// The same secrets later give no new event.
+	intercept(t, plugin, pluginabi.MethodRequestInterceptBefore, pluginapi.RequestInterceptRequest{RequestID: "third", SourceFormat: "claude", Body: []byte(body)})
+	gateway.alerts.flush(true)
+	gateway.notifier.Close(time.Second)
+	if count := len(server.received()); count != 3 {
+		t.Fatalf("got %d events, want 3: %v", count, server.types())
+	}
+}
+
+func TestShutdownSendsTheStop(t *testing.T) {
+	server := newWebhookServer(t)
+	plugin := NewPlugin()
+	register(t, plugin, "key_file: "+writeKey(t, strings.Repeat("0f", 32))+"\n"+webhookLines(server.URL))
+	intercept(t, plugin, pluginabi.MethodRequestInterceptBefore, pluginapi.RequestInterceptRequest{RequestID: "bad", Body: []byte(`{`)})
+	plugin.Shutdown()
+	// Shutdown waits for the webhooks, and sends the last batch first.
+	if types := strings.Join(server.types(), ","); types != "plugin_stopped,requests_blocked" {
+		t.Fatalf("events = %s", types)
+	}
+	stopped := server.received()[0]
+	if !strings.Contains(string(stopped.Details), `"clean":true`) || stopped.Title != "Stopped" {
+		t.Fatalf("plugin_stopped = %s", stopped.raw)
+	}
+}
+
+func TestMemoryAlertHasHysteresis(t *testing.T) {
+	server := newWebhookServer(t)
+	notifier := notify.New(notify.Source{}, time.Now)
+	notifier.Configure([]notify.Webhook{{URL: server.URL}})
+	watcher := newAlerts(notifier, time.Now)
+	const limit = 1000
+	for _, used := range []uint64{500, 899, 900, 950, 800, 750, 749, 600, 950} {
+		watcher.memory(used, limit)
+	}
+	watcher.memory(10, 1<<63-1)
+	notifier.Close(time.Second)
+	if types := strings.Join(server.types(), ","); types != "memory_high,memory_normal,memory_high" {
+		t.Fatalf("events = %s", types)
+	}
+}
+
+func TestWebhookTestRoute(t *testing.T) {
+	server := newWebhookServer(t)
+	plugin := configured(t)
+	result := decodeJSON[WebhookTestResult](t, manage(t, plugin, http.MethodPost, webhookTestPath, map[string]any{"url": server.URL, "format": "json", "events": []string{"memory_high"}}, nil))
+	if !result.OK || result.Error != "" || len(server.types()) != 1 || server.types()[0] != notify.Test {
+		t.Fatalf("test = %+v, events %v", result, server.types())
+	}
+	result = decodeJSON[WebhookTestResult](t, manage(t, plugin, http.MethodPost, webhookTestPath, map[string]any{"url": "ftp://x", "format": "teams"}, nil))
+	if result.OK || len(result.Errors) != 2 {
+		t.Fatalf("a bad webhook = %+v", result)
+	}
+	refusing := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.WriteHeader(http.StatusNotFound)
+	}))
+	defer refusing.Close()
+	result = decodeJSON[WebhookTestResult](t, manage(t, plugin, http.MethodPost, webhookTestPath, map[string]any{"url": refusing.URL + "/token"}, nil))
+	if result.OK || result.Error != "the webhook answered 404 Not Found" {
+		t.Fatalf("a refused test = %+v", result)
+	}
+}
+
+func TestStatusMasksWebhooks(t *testing.T) {
+	plugin := NewPlugin()
+	register(t, plugin, "key_file: "+writeKey(t, strings.Repeat("0f", 32))+"\nwebhooks:\n  - url: https://discord.com/api/webhooks/1/secret-token\n    format: discord\n    events: [protection_lost]\n")
+	response := manage(t, plugin, http.MethodGet, statusPath, nil, nil)
+	if strings.Contains(string(response.Body), "secret-token") {
+		t.Fatal("the status must not show the path of a webhook URL")
+	}
+	webhooks := decodeJSON[Status](t, response).Webhooks
+	if len(webhooks) != 1 || webhooks[0].URL != "https://discord.com/…" || webhooks[0].Format != "discord" || strings.Join(webhooks[0].Events, ",") != "protection_lost" {
+		t.Fatalf("webhooks = %+v", webhooks)
+	}
+	if configured := status(t, configured(t)).Webhooks; configured == nil || len(configured) != 0 {
+		t.Fatalf("without webhooks the status lists none: %+v", configured)
+	}
+}
+
+func TestDuration(t *testing.T) {
+	for span, want := range map[time.Duration]string{
+		0:                              "0 s",
+		12 * time.Second:               "12 s",
+		4*time.Minute + 12*time.Second: "4 min 12 s",
+		26 * time.Hour:                 "1 d 2 h",
+		26*time.Hour + 3*time.Minute:   "1 d 2 h",
+		2 * time.Hour:                  "2 h",
+		2*time.Hour + 30*time.Second:   "2 h",
+		-time.Second:                   "0 s",
+	} {
+		if got := duration(span); got != want {
+			t.Errorf("duration(%v) = %q, want %q", span, got, want)
+		}
+	}
+}
+
+func TestEventsSayWhatToDo(t *testing.T) {
+	now := time.Now()
+	window := batchWindow{From: now, To: now}
+	clientErrors := blockedEvent(now, window, map[string]uint64{"secretguard_malformed_json": 2})
+	internal := blockedEvent(now, window, map[string]uint64{"secretguard_internal": 1})
+	if clientErrors.Action != "" || internal.Action == "" {
+		t.Fatalf("only an internal error needs a person: %q, %q", clientErrors.Action, internal.Action)
+	}
+	if high, normal := memoryEvent(now, true, 241<<20, 256<<20), memoryEvent(now, false, 150<<20, 256<<20); high.Title != "Memory at 94% of the limit" || high.Action == "" || normal.Action != "" {
+		t.Fatalf("memory events: %+v, %+v", high, normal)
+	}
+	clean := stoppedEvent(now, runs.Stop{StartedAt: now.Add(-time.Hour), StoppedAt: now, Clean: true})
+	for _, field := range clean.Fields {
+		if field.Name == "Requests cut" {
+			t.Fatal("a stop that cut no request does not list the cut requests")
+		}
+	}
+	unclean := stoppedEvent(now, runs.Stop{StartedAt: now.Add(-time.Hour), StoppedAt: now, RequestsCut: 2})
+	if unclean.Fields[0].Name != "Last seen" || !unclean.Fields[0].Time.Equal(now) || len(unclean.Fields) != 3 {
+		t.Fatalf("unclean stop fields = %+v", unclean.Fields)
+	}
+}

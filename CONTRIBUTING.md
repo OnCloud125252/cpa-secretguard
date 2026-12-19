@@ -88,6 +88,7 @@ go run ./cmd/replay -sessions ~/.pi/agent/sessions -every 10
 | [`gateway/web`](gateway/web) | The status page, its unit tests, and its demo. |
 | [`metrics`](metrics) | The counts and the minute history for the status page, with the history of earlier runs. |
 | [`runs`](runs) | The stop history, and the data that each run passes to the next, such as the trends. Both last across restarts. |
+| [`notify`](notify) | The webhook events, their JSON, Discord, and Slack formats, and the queue of each webhook. |
 | [`recent`](recent) | The list of recent secrets for the status page, with the first and last characters of each value. |
 | [`redact`](redact) | JSON scanning, placeholders, request edits, restore, and error responses. |
 | [`detect`](detect) | The rulesets and extra rules of the 3 sections, compiled into one gitleaks detector per section, and the bundled rulesets in `detect/rulesets`. |

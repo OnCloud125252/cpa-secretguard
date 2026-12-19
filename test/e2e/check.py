@@ -23,6 +23,8 @@ STATUS = "/v0/management/secretguard/status"
 RECENT = "/v0/management/secretguard/recent"
 PLUGIN_CONFIG = "/v8/management/config/plugins/configs/secretguard"
 RECEIVED = os.path.join(os.environ["E2E_DIR"], "received")
+WEBHOOKS = os.path.join(os.environ["E2E_DIR"], "webhooks")
+WEBHOOK_URL = "http://127.0.0.1:19999/webhook/e2e-token"
 ALNUM = string.ascii_letters + string.digits
 
 rng = random.Random(7)
@@ -349,6 +351,72 @@ def test_recent_secrets():
     check("recent: turning it off clears the list", listed is not None and listed["enabled"] is False and listed["items"] == [])
 
 
+def webhook_events():
+    """Returns the raw bodies and the decoded events that the webhook got, oldest first."""
+    names = sorted(os.listdir(WEBHOOKS), key=lambda name: int(name.split("-")[1].split(".")[0]))
+    raws = [open(os.path.join(WEBHOOKS, name), "rb").read() for name in names]
+    return raws, [json.loads(raw) for raw in raws]
+
+
+def wait_for_event(match, seconds=20):
+    """Waits until the webhook got an event that match accepts, and returns it."""
+    for _ in range(seconds * 4):
+        for event in webhook_events()[1]:
+            if match(event):
+                return event
+        time.sleep(0.25)
+    return None
+
+
+def clear_webhooks():
+    for name in os.listdir(WEBHOOKS):
+        os.remove(os.path.join(WEBHOOKS, name))
+
+
+def test_webhooks():
+    current = status() or {}
+    webhooks = current.get("webhooks", [])
+    check("webhooks: the status lists the webhook by its host", len(webhooks) == 1 and webhooks[0]["url"] == "http://127.0.0.1:19999/…")
+    code, _, raw = management("GET", STATUS)
+    check("webhooks: the status holds no token", code == 200 and b"e2e-token" not in raw)
+
+    code, _, raw = management("POST", "/v0/management/secretguard/webhooks/test", {"url": WEBHOOK_URL, "format": "slack"})
+    check("webhooks: the test message is sent", code == 200 and json.loads(raw).get("ok") is True)
+    test = wait_for_event(lambda event: event.get("text") == "Test message")
+    check("webhooks: the webhook got the test message in the Slack format", test is not None and test["blocks"][0]["type"] == "header")
+    code, _, raw = management("POST", "/v0/management/secretguard/webhooks/test", {"url": WEBHOOK_URL.replace("e2e-token", "deleted-token")})
+    answer = json.loads(raw) if code == 200 else {}
+    check("webhooks: a refused test names the answer", answer.get("ok") is False and "404" in answer.get("error", "") and b"deleted-token" not in raw)
+
+    # A blocked request goes out in the batch of its minute, or at the
+    # shutdown. The broken-key check reads it.
+    post("/v1/chat/completions", b'{"model": "mock-model", "messages": [')
+
+
+def test_webhook_events_of_the_first_run():
+    stopped = wait_for_event(lambda event: event.get("type") == "plugin_stopped" and event["details"].get("clean") is True)
+    check("webhooks: the shutdown sent plugin_stopped", stopped is not None)
+    lost = wait_for_event(lambda event: event.get("type") == "protection_lost")
+    check("webhooks: the missing key sent protection_lost", lost is not None and "key_file" in lost["details"].get("error", "") and lost["severity"] == "critical")
+    unchanged = wait_for_event(lambda event: event.get("type") == "secrets_sent_unchanged")
+    secrets = (unchanged or {}).get("details", {}).get("secrets", [])
+    check("webhooks: the secret in a signed field sent secrets_sent_unchanged",
+          any(secret["rule"] == "gitleaks/github-pat" and secret["fields"] == ["thinking"] and secret["placeholder"].startswith("[[SECRET_") for secret in secrets))
+    missed = wait_for_event(lambda event: event.get("type") == "values_not_replaced")
+    values = (missed or {}).get("details", {}).get("values", [])
+    check("webhooks: the watch value sent values_not_replaced", any(value["key_name"] == "DB_PASSWORD" for value in values))
+    blocked = wait_for_event(lambda event: event.get("type") == "requests_blocked")
+    check("webhooks: the bad JSON sent requests_blocked", (blocked or {}).get("details", {}).get("by_code", {}).get("secretguard_malformed_json", 0) >= 1)
+    raws, _ = webhook_events()
+    check("webhooks: no event holds a secret", all(no_secret(raw) and b"dragon-dragon-77" not in raw for raw in raws))
+    clear_webhooks()
+
+
+def test_webhook_unclean_stop():
+    stopped = wait_for_event(lambda event: event.get("type") == "plugin_stopped" and event["details"].get("clean") is False)
+    check("webhooks: the next start sent the stop without a shutdown", stopped is not None and stopped["title"] == "Ended without a shutdown")
+
+
 def test_stops(clean):
     stops = (status() or {}).get("stops", {})
     items = stops.get("items", [])
@@ -422,8 +490,10 @@ if __name__ == "__main__":
         test_save_applies()
         test_rules()
         test_recent_secrets()
+        test_webhooks()
     elif mode == "broken-key":
         test_blocked("secretguard is not configured")
+        test_webhook_events_of_the_first_run()
         test_stops(clean=True)
         test_trends_kept()
     elif mode in ("own-key", "own-key-again"):
@@ -431,5 +501,6 @@ if __name__ == "__main__":
         test_stops(clean=True)
     elif mode == "after-kill":
         test_stops(clean=False)
+        test_webhook_unclean_stop()
         test_trends_kept()
     sys.exit(1 if failures else 0)

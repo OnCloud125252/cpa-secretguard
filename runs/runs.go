@@ -81,6 +81,8 @@ type Store struct {
 	// file. The first Save removes that file: this run's data holds it now.
 	previous     []byte
 	previousPath string
+	// reaped are the stops without a shutdown that Open recorded.
+	reaped []Stop
 }
 
 // Open starts the record of a run in dir. It records earlier runs that ended
@@ -128,12 +130,14 @@ func (s *Store) reap(current *state) {
 			alive = append(alive, run)
 			continue
 		}
-		current.Stops = append(current.Stops, Stop{
+		stop := Stop{
 			StartedAt:              run.StartedAt,
 			StoppedAt:              run.CheckpointAt,
 			RequestsCut:            run.InFlight,
 			RequestsCutWithSecrets: run.InFlightWithSecrets,
-		})
+		}
+		current.Stops = append(current.Stops, stop)
+		s.reaped = append(s.reaped, stop)
 		os.Remove(s.livenessPath(run.ID))
 	}
 	current.Running = alive
@@ -176,6 +180,12 @@ func (s *Store) adoptData(current *state) {
 	if raw, err := os.ReadFile(newest); err == nil {
 		s.previous, s.previousPath = raw, newest
 	}
+}
+
+// Reaped returns the runs that ended without a shutdown, as Open recorded
+// them.
+func (s *Store) Reaped() []Stop {
+	return slices.Clone(s.reaped)
 }
 
 // Previous returns the data that the run that ended last saved, or nil.

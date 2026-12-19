@@ -10,6 +10,7 @@ export const PATHS = {
   forget: '/v0/management/secretguard/recent/forget',
   dismiss: '/v0/management/secretguard/recent/dismiss',
   bundled: '/v0/management/secretguard/rulesets/bundled',
+  webhookTest: '/v0/management/secretguard/webhooks/test',
   pluginConfig: '/v8/management/config/plugins/configs/secretguard',
   pluginsConfig: '/v8/management/config/plugins',
   shutdownTimeout: '/v8/management/config/server/shutdown-timeout',
@@ -91,6 +92,15 @@ export function createClient(keys) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id }),
+      });
+    },
+    // testWebhook sends a test message to { url, format } and returns
+    // { ok, errors: [{ field, message }], error }.
+    async testWebhook(webhook) {
+      return json(PATHS.webhookTest, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(webhook),
       });
     },
     // bundledRuleset returns the TOML of a ruleset that comes with the plugin.

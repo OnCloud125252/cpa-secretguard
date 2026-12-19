@@ -853,7 +853,8 @@ code,
 #settings-general,
 #settings-replace,
 #settings-allow,
-#settings-watch {
+#settings-watch,
+#settings-webhooks {
   scroll-margin-top: 16px;
 }
 
@@ -1225,6 +1226,62 @@ code,
 
 .ruleset-editor__toml {
   min-height: 220px;
+}
+
+/* Webhook editor */
+
+.webhook-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* Beside .segmented and .picker__list, which come later in this file. */
+.webhook-editor .webhook-editor__format {
+  align-self: flex-start;
+  margin-left: 0;
+}
+
+.webhook-editor .webhook-editor__events {
+  max-height: none;
+}
+
+.webhook-editor__format[aria-invalid="true"],
+.webhook-editor__events[aria-invalid="true"] {
+  border-color: var(--error);
+}
+
+.webhook-editor__event {
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.webhook-editor__events .picker__description {
+  font-size: 12px;
+}
+
+.webhook-editor__event-help {
+  flex-basis: 100%;
+  color: var(--text-tertiary);
+  font-size: 12.5px;
+  font-weight: 400;
+}
+
+.webhook-editor__test {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.webhook-editor__test-state {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.webhook-editor__test-state:empty {
+  display: none;
 }
 
 /* Add ruleset menu */
@@ -2014,6 +2071,12 @@ code,
 
 .details .meter {
   margin-top: 10px;
+}
+
+.row__error {
+  color: var(--error-text);
+  font-weight: 400;
+  overflow-wrap: anywhere;
 }
 
 /* A time pinned on the charts */

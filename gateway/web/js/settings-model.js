@@ -41,7 +41,7 @@ export const NUMBER_SETTINGS = [
 
 // The keys that this page owns. Other keys of the plugin object, such as
 // enabled and priority, belong to CLIProxyAPI and stay as they are.
-export const OWN_KEYS = ['key_file', ...NUMBER_SETTINGS.map((setting) => setting.name), 'show_recent_secrets', 'rules'];
+export const OWN_KEYS = ['key_file', ...NUMBER_SETTINGS.map((setting) => setting.name), 'show_recent_secrets', 'rules', 'webhooks'];
 
 // RULE_SECTIONS are the kinds of rules, by what they do with a value.
 export const RULE_SECTIONS = ['replace', 'allow', 'watch'];
@@ -63,6 +63,45 @@ export const EMPTY_RULESET = { name: '', toml: '', disabled: '' };
 
 // EMPTY_RULE is the raw text of a new extra rule in the form.
 export const EMPTY_RULE = { id: '', regex: '', keywords: '', secret_group: '', entropy: '' };
+
+// WEBHOOK_EVENTS are the events that a webhook can get, in the order of
+// EventTypes in the notify package.
+export const WEBHOOK_EVENTS = [
+  { name: 'protection_lost', label: 'Blocks every request', help: 'The settings broke, so the plugin blocks every request.' },
+  { name: 'protection_restored', label: 'Protects again', help: 'The settings work again.' },
+  { name: 'secrets_sent_unchanged', label: 'Secrets sent unchanged', help: 'A signed field, such as thinking text, held a secret. Once per secret.' },
+  { name: 'values_not_replaced', label: 'Values not replaced', help: 'A watch rule found a value. Once per value, and only while Show recent secrets is on.' },
+  { name: 'requests_blocked', label: 'Requests blocked', help: 'Bad JSON, a large body, or an internal error. One message per minute.' },
+  { name: 'plugin_stopped', label: 'Plugin stopped', help: 'A shutdown, or a run that ended without one, such as a kill.' },
+  { name: 'memory_high', label: 'Memory near the limit', help: '90% or more of the memory limit.' },
+  { name: 'memory_normal', label: 'Memory normal', help: 'Below 75% of the memory limit again.' },
+];
+
+// WEBHOOK_FORMATS are the payload formats. json is the default.
+export const WEBHOOK_FORMATS = [
+  { value: 'json', label: 'JSON' },
+  { value: 'discord', label: 'Discord' },
+  { value: 'slack', label: 'Slack' },
+];
+
+const ALL_EVENTS = WEBHOOK_EVENTS.map((event) => event.name);
+
+// EMPTY_WEBHOOK is the raw value of a new webhook in the form: every event.
+export const EMPTY_WEBHOOK = { url: '', format: 'json', events: ALL_EVENTS };
+
+const WEBHOOK_URL = /^https?:\/\/[^/?#\s]+/i;
+
+// maskedUrl shows only the scheme and host of a webhook URL, as the status
+// does: the path holds the token.
+export function maskedUrl(text) {
+  try {
+    const url = new URL(text);
+    const rest = (url.pathname && url.pathname !== '/') || url.search ? '/…' : '';
+    return `${url.protocol}//${url.host}${rest}`;
+  } catch {
+    return '…';
+  }
+}
 
 const WHOLE_NUMBER = /^(?:\d+|\d{1,3}(?:,\d{3})+)$/;
 const DECIMAL = /^\d+(?:\.\d+)?$/;
@@ -128,7 +167,33 @@ export function formValues(config) {
       })),
     };
   }
-  return { key_file: text(config.key_file), numbers, show_recent_secrets: config.show_recent_secrets === true, rules };
+  const webhooks = (Array.isArray(config.webhooks) ? config.webhooks : []).map((webhook) => ({
+    url: text(webhook?.url),
+    format: text(webhook?.format) || 'json',
+    events: Array.isArray(webhook?.events) && webhook.events.length ? webhook.events.map(text) : ALL_EVENTS,
+  }));
+  return { key_file: text(config.key_file), numbers, show_recent_secrets: config.show_recent_secrets === true, rules, webhooks };
+}
+
+// parseWebhooks reads the webhooks. A webhook with every event saves no
+// events list, so it gets the events of a later version too. Errors name
+// webhooks.<index>.<field>.
+function parseWebhooks(rawWebhooks, fail) {
+  const urls = new Set();
+  const webhooks = rawWebhooks.map((raw, index) => {
+    const field = (name) => `webhooks.${index}.${name}`;
+    const webhook = { url: raw.url.trim() };
+    if (!webhook.url) fail(field('url'), 'Enter the URL of the webhook.');
+    else if (!WEBHOOK_URL.test(webhook.url)) fail(field('url'), 'Enter a URL that starts with https://.');
+    else if (urls.has(webhook.url)) fail(field('url'), 'Another webhook has this URL.');
+    urls.add(webhook.url);
+    if (raw.format !== 'json') webhook.format = raw.format;
+    const events = ALL_EVENTS.filter((name) => raw.events.includes(name));
+    if (!events.length) fail(field('events'), 'Pick one event or more.');
+    else if (events.length < ALL_EVENTS.length) webhook.events = events;
+    return webhook;
+  });
+  return webhooks.length ? webhooks : undefined;
 }
 
 // parseExtraRule reads one extra rule. field names an error field.
@@ -206,6 +271,7 @@ export function parseSettings(values) {
   // Off is the default, so off removes the key.
   settings.show_recent_secrets = values.show_recent_secrets ? true : undefined;
   settings.rules = parseRules(values.rules, fail);
+  settings.webhooks = parseWebhooks(values.webhooks, fail);
 
   return { settings, errors };
 }
@@ -299,6 +365,7 @@ const GENERAL_SETTINGS = new Set(['key_file', 'show_recent_secrets', ...NUMBER_S
 export function sectionOf(field) {
   const rule = /^rules\.(\w+)\./.exec(field ?? '');
   if (rule && RULE_SECTIONS.includes(rule[1])) return rule[1];
+  if (/^webhooks\./.test(field ?? '')) return 'webhooks';
   return GENERAL_SETTINGS.has(String(field ?? '').split('.')[0]) ? 'general' : null;
 }
 
@@ -378,6 +445,27 @@ export function describeChanges(before, after) {
     for (const id of oldRules.keys()) {
       if (!newIds.has(id)) add(section, null, `Remove extra rule ${id}`);
     }
+  }
+
+  const oldWebhooks = new Map(before.webhooks.map((webhook) => [webhook.url.trim(), webhook]));
+  const newUrls = new Set();
+  after.webhooks.forEach((webhook, index) => {
+    const url = webhook.url.trim();
+    const target = (field) => `webhooks.${index}.${field}`;
+    const name = url ? maskedUrl(url) : '(no URL)';
+    newUrls.add(url);
+    const old = oldWebhooks.get(url);
+    if (!old || !url) {
+      add('webhooks', target('url'), `Add webhook ${name}`);
+      return;
+    }
+    if (old.format !== webhook.format) add('webhooks', target('format'), `${name}: format ${webhook.format}`);
+    if (JSON.stringify(ALL_EVENTS.filter((event) => old.events.includes(event))) !== JSON.stringify(ALL_EVENTS.filter((event) => webhook.events.includes(event)))) {
+      add('webhooks', target('events'), `${name}: change the events`);
+    }
+  });
+  for (const url of oldWebhooks.keys()) {
+    if (!newUrls.has(url)) add('webhooks', null, `Remove webhook ${maskedUrl(url)}`);
   }
   return changes;
 }

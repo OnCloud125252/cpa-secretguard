@@ -38,6 +38,8 @@ const (
 	recentPath   = managementPrefix + "/recent"
 	forgetPath   = managementPrefix + "/recent/forget"
 	dismissPath  = managementPrefix + "/recent/dismiss"
+	// webhookTestPath sends a test message to a webhook of the form.
+	webhookTestPath = managementPrefix + "/webhooks/test"
 	// bundledPath answers the TOML of a bundled ruleset, ?name=<name>, so the
 	// settings page can show it and start an edited copy.
 	bundledPath = managementPrefix + "/rulesets/bundled"
@@ -116,6 +118,7 @@ func managementRoutes() managementRegistration {
 			{Method: http.MethodPost, Path: forgetPath},
 			{Method: http.MethodPost, Path: dismissPath},
 			{Method: http.MethodGet, Path: bundledPath},
+			{Method: http.MethodPost, Path: webhookTestPath},
 		},
 	}
 	for route := range assets {
@@ -164,6 +167,8 @@ func (g *Gateway) handleManagement(request pluginapi.ManagementRequest) pluginap
 			Headers:    http.Header{"Content-Type": {"text/plain; charset=utf-8"}, "Cache-Control": {"no-store"}},
 			Body:       []byte(text),
 		}
+	case http.MethodPost + " " + webhookTestPath:
+		return jsonResponse(http.StatusOK, g.TestWebhook(request.Body))
 	case http.MethodPost + " " + dismissPath:
 		list, ok := g.Dismiss(request.Body)
 		if !ok {
