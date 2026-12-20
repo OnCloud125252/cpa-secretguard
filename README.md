@@ -14,7 +14,7 @@ Your client gets the real values back in answers and tool calls, so the commands
 
 ## Highlights
 
-- **Wide detection.** The plugin uses the 222 default [gitleaks](https://github.com/gitleaks/gitleaks) rules. It adds 4 rules for `sk-` keys, JWTs in URLs, URL passwords, and PEM private keys, also cut ones. You can add your own gitleaks configurations and rules, and rules for values to allow or only watch. See [Rules](#rules).
+- **Wide detection.** The plugin uses the 222 default [gitleaks](https://github.com/gitleaks/gitleaks) rules. It adds 8 rules for `sk-` keys, JWTs in URLs, URL passwords, PEM private keys (also cut ones), Google OAuth client secrets, hex secret keys, passwords, and generated values that the gitleaks rules drop. Each rule also scans text without its escapes, so a secret in escaped JSON or after a shell line continuation is found. You can add your own gitleaks configurations and rules, and rules for values to allow or only watch. See [Rules](#rules).
 - **Stable placeholders.** A placeholder is an HMAC-SHA256 of the caller and the value. The same value from the same caller gets the same placeholder in every request and after a restart, so the prompt cache of the model API keeps working. Other callers get other placeholders, so they cannot learn which values you sent.
 - **Restored answers.** The plugin puts the real values back in JSON responses and in streamed chunks, also when a placeholder is split across 2 chunks. Tool call arguments stay valid JSON.
 - **Fail closed.** When the plugin cannot check a JSON request, it stops the request and does not send it. The client gets an error in its own API format. See [Blocked requests](#blocked-requests).
@@ -519,7 +519,7 @@ To change one, the **Edit a copy** button on the Settings tab fills in its TOML,
 | Name | Rules |
 |---|---|
 | `gitleaks` | The default configuration of the gitleaks version that the plugin is built with: 222 rules for the keys of many services. |
-| `secretguard` | `sk-prefixed-key`, `jwt-any-boundary`, `url-credentials`, and `private-key`. They find `sk-` keys, JWTs in URLs, passwords in connection URLs, and PEM private keys, also cut ones. |
+| `secretguard` | `sk-prefixed-key`, `jwt-any-boundary`, `url-credentials`, `private-key`, `google-oauth-client-secret`, `secret-hex64`, `password-assignment`, and `generic-assignment`. They find `sk-` keys, JWTs in URLs, passwords in connection URLs, PEM private keys (also cut ones), Google OAuth client secrets, 64 hex digits after a name with `secret` in it (such as Cloudflare R2 secret keys), passwords with a digit or a symbol after a password key name, and generated values after a key name that the gitleaks `generic-api-key` rule drops. |
 | `secretguard-watch` | `assignment` finds a value after a key name that sounds like a secret. `high-entropy` finds long random strings. |
 
 An extra rule has these fields:
@@ -531,6 +531,16 @@ An extra rule has these fields:
 | `secret_group` | Number of the capture group that holds the secret. 0 is the full match. |
 | `keywords` | Words that must occur in the text before the expression runs. A rule without keywords runs on every string. |
 | `entropy` | The rule drops values with a Shannon entropy at or below this value, from 0 to 8. |
+
+Each rule also scans the text without some escapes and percent-encoding:
+
+- Backslashes, in a run of any length, before `"`, `'`, `/`, `n`, `r`, or `t`, as in escaped JSON such as `{\"client_secret\":\"<value>\"}`.
+- Backslashes before a line break or at the end of the text, as in a shell line continuation.
+- `\u0000` to `\u007f` codes, such as `\u0026`.
+- `%20` to `%7F` in a URL, such as `%3D`.
+
+Other escapes, such as `\x41`, and percent-encoded bytes above `%7F` stay as they are.
+A value found in the decoded text is replaced only when the text holds it unchanged.
 
 The status page names each rule by its key: `<ruleset>/<rule ID>`, such as `gitleaks/github-pat`, or `extra/<rule ID>` for an extra rule.
 
@@ -593,7 +603,7 @@ This is the message when `key_file` names a file that is not there:
 ## Limitations
 
 - **No protection when the plugin is not loaded.** If `plugins.enabled` is false, the file is in the wrong directory, or CLIProxyAPI is older than v8.1.27, CLIProxyAPI sends requests without the plugin. Check the `plugin registered` log line after each change, also after a CLIProxyAPI update.
-- **Pattern-based detection.** A secret that no rule matches goes to the model API unchanged. Add [replace rules](#rules) for your own formats. The [watch rules](#find-what-the-rules-miss) show some of the values that the rules miss, but not all.
+- **Pattern-based detection.** A secret that no rule matches goes to the model API unchanged. Most rules need a key name before the value, so a password in prose, a password of letters only, or 64 hex digits without a name go through. Add [replace rules](#rules) for your own formats. The [watch rules](#find-what-the-rules-miss) show some of the values that the rules miss, but not all.
 - **Signed fields stay unchanged.** Thinking text, signatures, and encrypted reasoning go to the model API as they are, because the provider checks their signatures. A secret in these fields usually comes from history that was sent before you installed the plugin. Start a new session to remove it.
 - **Base64 data is not scanned.** Images and other base64 data go to the model API as they are.
 - **Reasoning text keeps placeholders.** The plugin does not restore reasoning text in answers. Your client sees placeholders there, and the real values never go back into signed fields.

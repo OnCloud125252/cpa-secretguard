@@ -70,6 +70,15 @@ The newest release is at the top.
   A few peaks far above the rest are cut at the top and marked with ▲ and their total.
 - Plugin stops are at the bottom of the Overview tab.
 
+### Fixed
+
+- Secrets that went to the model API unchanged in real sessions are now replaced:
+  - Each rule also scans text without its escapes and percent-encoding. A secret in a JSON file that a tool call writes, before a shell line continuation `\`, after a `\u0026` code, or in a percent-encoded URL is found.
+  - `secretguard/google-oauth-client-secret` finds Google OAuth client secrets (`GOCSPX-`) without a key name.
+  - `secretguard/secret-hex64` finds 64 hex digits after a name with `secret` in it, such as Cloudflare R2 secret keys in `ATT_RO_SECRET=` or in a table.
+  - `secretguard/password-assignment` finds passwords with a digit or a symbol after a password key name. Before, most passwords were only listed as **Not replaced**.
+  - `secretguard/generic-assignment` finds generated values after a key name that the gitleaks `generic-api-key` rule drops: values that hold one of its about 1,400 stopwords, such as `own-` or `use-`, and query parameters that end with `&`.
+
 ## [0.5.0] - 2026-12-16
 
 ### Added

@@ -32,6 +32,9 @@ GITHUB = "gh" + "p_" + "".join(rng.choice(ALNUM) for _ in range(36))
 AWS = "AK" + "IA" + "".join(rng.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") for _ in range(16))
 SECRETS = [GITHUB, AWS]
 PROMPT = f"deploy with token {GITHUB} and key id {AWS}"
+# A password that only a watch rule finds: the secret rules want a digit or a
+# symbol in a password.
+WATCH_PASSWORD = "dragondragonseven"
 
 failures = []
 
@@ -334,8 +337,7 @@ def test_recent_secrets():
 
     # A value that only a watch rule finds goes upstream unchanged and shows as
     # not replaced, with its key name.
-    # A weak password: too few kinds of characters for the secret rules.
-    password = "dragon-dragon-77"
+    password = WATCH_PASSWORD
     clear_received()
     post("/v1/chat/completions", {"model": "mock-model", "messages": [{"role": "user", "content": "DB_PASSWORD=" + password}]})
     check("watch: the value goes upstream unchanged", any(password.encode() in raw for raw in received()))
@@ -408,7 +410,7 @@ def test_webhook_events_of_the_first_run():
     blocked = wait_for_event(lambda event: event.get("type") == "requests_blocked")
     check("webhooks: the bad JSON sent requests_blocked", (blocked or {}).get("details", {}).get("by_code", {}).get("secretguard_malformed_json", 0) >= 1)
     raws, _ = webhook_events()
-    check("webhooks: no event holds a secret", all(no_secret(raw) and b"dragon-dragon-77" not in raw for raw in raws))
+    check("webhooks: no event holds a secret", all(no_secret(raw) and WATCH_PASSWORD.encode() not in raw for raw in raws))
     clear_webhooks()
 
 

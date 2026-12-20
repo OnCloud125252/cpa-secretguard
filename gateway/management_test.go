@@ -456,7 +456,7 @@ func TestWatchRulesInRecentSecrets(t *testing.T) {
 	keyLine := "key_file: " + writeKey(t, strings.Repeat("0f", 32)+"\n") + "\n"
 	plugin := NewPlugin()
 	register(t, plugin, keyLine+"show_recent_secrets: true\nrules:\n  watch:\n    extra:\n      - id: zz-token\n        regex: '\\bzz_([a-z0-9]{10,})'\n        secret_group: 1\n")
-	password, custom := "Tr0ub4dor-3x", "zz_abcdef123456"
+	password, custom := "CorrectHorseStaple", "zz_abcdef123456"
 	body := `{"messages":[{"role":"user","content":` + quote("DB_PASSWORD="+password+" and "+custom) + `}]}`
 	reply := intercept(t, plugin, pluginabi.MethodRequestInterceptBefore, pluginapi.RequestInterceptRequest{RequestID: "watch", SourceFormat: "openai", Body: []byte(body)})
 	if len(reply.BodyEdits) != 0 {
@@ -494,7 +494,7 @@ func TestWatchRulesInRecentSecrets(t *testing.T) {
 }
 
 func TestTestEndpointShowsWatchValues(t *testing.T) {
-	result := decodeJSON[TestResult](t, manage(t, configured(t), http.MethodPost, testPath, map[string]any{"settings": map[string]any{"key_file": writeKey(t, strings.Repeat("0f", 32))}, "value": "DB_PASSWORD=Tr0ub4dor-3x"}, nil))
+	result := decodeJSON[TestResult](t, manage(t, configured(t), http.MethodPost, testPath, map[string]any{"settings": map[string]any{"key_file": writeKey(t, strings.Repeat("0f", 32))}, "value": "DB_PASSWORD=CorrectHorseStaple"}, nil))
 	if len(result.Findings) != 1 || result.Findings[0].Reason != "watch" || result.Findings[0].Replaced || result.Findings[0].Rule != "secretguard-watch/assignment" {
 		t.Fatalf("findings = %+v", result.Findings)
 	}

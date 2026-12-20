@@ -32,6 +32,17 @@ func AWSKeyID(seed uint64) string {
 	return "AK" + "IA" + random(seed, upperBase32, 16)
 }
 
+// GoogleOAuthClientSecret returns a Google OAuth client secret.
+func GoogleOAuthClientSecret(seed uint64) string {
+	return "GOCS" + "PX-" + random(seed, alphanumeric+"-_", 28)
+}
+
+// Hex returns a string of small hex digits, the form of an R2 secret access
+// key with length 64.
+func Hex(seed uint64, length int) string {
+	return random(seed, "0123456789abcdef", length)
+}
+
 // Random returns an alphanumeric string.
 func Random(seed uint64, length int) string {
 	return random(seed, alphanumeric, length)
