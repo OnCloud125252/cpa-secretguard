@@ -323,7 +323,9 @@ func TestDismissSkipsTheValue(t *testing.T) {
 	if !store.Dismiss(value.ID) {
 		t.Fatal("dismiss failed")
 	}
-	store.Record([]Finding{value})
+	if store.Record([]Finding{value}) {
+		t.Fatal("Record must tell that it added nothing when it skipped every value")
+	}
 	if summary := store.Summary(); summary.Count != 1 || summary.NotReplaced != 0 {
 		t.Fatalf("a dismissed value came back: %+v", summary)
 	}

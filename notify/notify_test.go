@@ -462,6 +462,8 @@ func TestURLChecks(t *testing.T) {
 		"https://example.com/%zz":                          "Enter a URL that starts with https:// or http://.",
 		"https://example.com/#%zz":                         "Enter a URL that starts with https:// or http://.",
 		"https://ex%zzample.com/":                          "Enter a URL that starts with https:// or http://.",
+		"https://example.com/#?%zz":                        "Enter a URL that starts with https:// or http://.",
+		"https://example.com/?a=%zz#ok":                    "",
 		"ftp://example.com":                                "Enter a URL that starts with https:// or http://.",
 		"localhost:8080":                                   "Enter a URL that starts with https:// or http://.",
 		"   ":                                              "Enter the URL of the webhook.",

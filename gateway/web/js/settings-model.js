@@ -104,7 +104,8 @@ export function webhookUrlError(text) {
   if (!text.trim()) return 'Enter the URL of the webhook.';
   if (/\s/.test(text)) return 'Remove the spaces from the URL.';
   if (new TextEncoder().encode(text).length > MAX_WEBHOOK_URL) return `The URL is longer than ${MAX_WEBHOOK_URL} characters.`;
-  const withoutQuery = text.replace(/\?[^#]*/, '');
+  // The query is a ? before the first #. A ? in the fragment is part of it.
+  const withoutQuery = text.replace(/^([^?#]*)\?[^#]*/, '$1');
   // Go needs the //: without it, a URL such as http:example.com has no host.
   if (/^https?:\/\//i.test(text) && !BAD_ESCAPE.test(withoutQuery)) {
     try {

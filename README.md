@@ -408,7 +408,8 @@ It never holds a secret or a part of one, also when `show_recent_secrets` is tru
 To find the value behind a placeholder of a message, search for it in the list of [recent secrets](#recent-secrets).
 This works only when `show_recent_secrets` was true when the request came: the list does not keep secrets from before it was on.
 In the `json` format, each secret of `secrets_sent_unchanged` tells this in `in_recent_secrets`.
-In every format, the **To do** line of the message sends you to the list only when the list has every secret of the message.
+In every format, the **To do** line of the message sends you to the list only when the list was on for every secret of the message.
+The list keeps at most 100 secrets that went unchanged, so it can drop an old one later.
 
 The `json` format sends one object per event:
 

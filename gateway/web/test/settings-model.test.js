@@ -383,6 +383,7 @@ describe('webhooks', () => {
     assert.equal(webhookUrlError('https://example.com/a b'), 'Remove the spaces from the URL.');
     assert.equal(webhookUrlError('HTTPS://example.com/x'), '');
     assert.equal(webhookUrlError('https://example.com/?a=%zz'), '');
+    assert.equal(webhookUrlError('https://example.com/?a=%zz#ok'), '');
     assert.equal(webhookUrlError('https://example.com/%2F'), '');
     assert.equal(webhookUrlError(`https://example.com/${'a'.repeat(2028)}`), '');
     assert.equal(webhookUrlError(`https://example.com/${'a'.repeat(2029)}`), 'The URL is longer than 2048 characters.');
@@ -398,6 +399,7 @@ describe('webhooks', () => {
       'https://example.com/%zz',
       'https://example.com/#%zz',
       'https://ex%zzample.com/',
+      'https://example.com/#?%zz',
     ]) {
       assert.equal(webhookUrlError(text), 'Enter a URL that starts with https:// or http://.', text);
     }
