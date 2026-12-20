@@ -3,7 +3,22 @@
 All releases of cpa-secretguard are in this file.
 The newest release is at the top.
 
-## [Unreleased]
+## [1.0.0] - 2026-12-21
+
+### Before you upgrade
+
+**Back up your configuration first.**
+Version 1.0.0 blocks every request if `plugins.configs.secretguard` still contains `allow`, `disabled_rules`, or `extra_rules` at the top level.
+If you use any of these keys, prepare a copy of your configuration for 1.0.0:
+
+- `allow`: Convert each pattern to a rule with a unique `id` and a `regex` under `rules.allow.extra`.
+- `disabled_rules`: Put each rule ID in the `disabled` list of its ruleset under `rules.replace.rulesets`.
+  List both `gitleaks` and `secretguard` to keep both sets active.
+- `extra_rules`: Move the list to `rules.replace.extra`.
+
+Check the [rules example](https://github.com/OnCloud125252/cpa-secretguard/blob/v1.0.0/README.md#rules) and test the new configuration before you switch production traffic.
+To roll back, reinstall v0.5.0 and restore your backup.
+Reinstalling the plugin alone does not restore your settings.
 
 ### Added
 
@@ -48,8 +63,6 @@ The newest release is at the top.
   Each section has `rulesets`, gitleaks configurations in TOML with their own list of rules to turn off, and `extra` rules.
   The plugin comes with 3 rulesets: `gitleaks`, `secretguard` for its own rules, and `secretguard-watch`.
   You can use an edited copy of each, or add your own configurations, such as the one of your company.
-  The keys `allow`, `disabled_rules`, and `extra_rules` are gone. A configuration with one of them is an error: move them under `rules`.
-  See [Rules](README.md#rules).
 - Rule IDs on the status page have the name of their ruleset, such as `gitleaks/github-pat`.
 - An allow rule finds values in the text, as other rules do, and allows a value when its match covers the whole value. Before, an `allow` pattern had to match the whole value.
   Allowed values are not in the list of recent secrets.
@@ -159,7 +172,7 @@ The newest release is at the top.
 - When the plugin cannot check a JSON request, it blocks the request with an error in the API format of the client.
 - The settings `key_file`, `max_body_bytes`, `min_length`, `allow`, `disabled_rules`, `extra_rules`, `scan_cache_entries`, `memory_limit_mib`, and `request_ttl_seconds`.
 
-[Unreleased]: https://github.com/OnCloud125252/cpa-secretguard/compare/v0.5.0...HEAD
+[1.0.0]: https://github.com/OnCloud125252/cpa-secretguard/compare/v0.5.0...v1.0.0
 [0.5.0]: https://github.com/OnCloud125252/cpa-secretguard/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/OnCloud125252/cpa-secretguard/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/OnCloud125252/cpa-secretguard/compare/v0.2.0...v0.3.0
