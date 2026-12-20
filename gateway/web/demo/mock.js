@@ -585,7 +585,7 @@
     if (typeof text !== 'string' || !text.trim()) return 'Enter the URL of the webhook.';
     if (/\s/.test(text)) return 'Remove the spaces from the URL.';
     if (new TextEncoder().encode(text).length > 2048) return 'The URL is longer than 2048 characters.';
-    if (/^https?:\/\//i.test(text) && !/%(?![0-9a-f]{2})/i.test(text.replace(/\?[^#]*/, ''))) {
+    if (/^https?:\/\//i.test(text) && !/%(?![0-9a-f]{2})/i.test(text.replace(/^([^?#]*)\?[^#]*/, '$1'))) {
       try {
         if (new URL(text).host) return '';
       } catch {

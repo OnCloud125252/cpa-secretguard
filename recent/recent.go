@@ -134,8 +134,9 @@ func (s *Store) Since() time.Time {
 	return s.since
 }
 
-// Record adds the secrets of one request, and tells whether it did. It does
-// nothing while the list is off.
+// Record adds the secrets of one request, and tells whether it added one or
+// more. It does nothing while the list is off, and skips the values that a
+// person marked as not secret.
 func (s *Store) Record(findings []Finding) bool {
 	if len(findings) == 0 {
 		return false
@@ -146,10 +147,12 @@ func (s *Store) Record(findings []Finding) bool {
 		return false
 	}
 	now := s.now()
+	took := false
 	for _, found := range findings {
 		if found.NotReplaced != "" && slices.Contains(s.dismissed, found.ID) {
 			continue
 		}
+		took = true
 		item := s.items[found.ID]
 		if item == nil {
 			head, tail, length := Mask(found.Value)
@@ -179,7 +182,7 @@ func (s *Store) Record(findings []Finding) bool {
 		slices.Sort(item.ExposedIn)
 	}
 	s.limit()
-	return true
+	return took
 }
 
 // Window is a time of the charts: from, and before to, in Unix seconds.

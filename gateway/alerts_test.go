@@ -335,6 +335,14 @@ func TestRestoredCountsEveryRequestOfTheBrokenTime(t *testing.T) {
 	// as it happens.
 	stop := make(chan struct{})
 	var workers sync.WaitGroup
+	// A failed wait ends the test at once: the cleanup stops the workers
+	// then too.
+	var stopOnce sync.Once
+	stopWorkers := func() {
+		stopOnce.Do(func() { close(stop) })
+		workers.Wait()
+	}
+	t.Cleanup(stopWorkers)
 	for worker := range 8 {
 		workers.Add(1)
 		go func() {
@@ -355,8 +363,7 @@ func TestRestoredCountsEveryRequestOfTheBrokenTime(t *testing.T) {
 	waitUntil(t, "requests that run", func() bool { return totals().RequestsScanned >= 100 })
 	reconfigure(t, plugin, "key_file: /nonexistent/key\n"+webhookLines(server.URL))
 	waitUntil(t, "requests that the broken settings block", func() bool { return totals().Blocked["secretguard_internal"] >= 1000 })
-	close(stop)
-	workers.Wait()
+	stopWorkers()
 	reconfigure(t, plugin, goodSettings)
 	restored := server.waitFor(t, notify.ProtectionRestored)
 	var details struct {
