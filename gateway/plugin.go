@@ -21,6 +21,9 @@ const Repository = "https://github.com/OnCloud125252/cpa-secretguard"
 // Name is the plugin ID and the configuration key under plugins.configs.
 const Name = "secretguard"
 
+// DisplayName is the product name shown by management clients.
+const DisplayName = "SecretGuard"
+
 // Plugin answers the CLIProxyAPI plugin RPC calls.
 type Plugin struct {
 	gateway *Gateway
@@ -168,7 +171,7 @@ func (p *Plugin) registration() registration {
 	return registration{
 		SchemaVersion: pluginabi.SchemaVersion,
 		Metadata: pluginapi.Metadata{
-			Name:    Name,
+			Name:    DisplayName,
 			Version: Version,
 			Author:  "OnCloud",
 			// CLIProxyAPI rejects a registration without a repository.

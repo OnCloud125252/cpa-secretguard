@@ -1,6 +1,7 @@
 import { historyFor, rebucket } from './buckets.js';
 import { createPinSlot, element } from './dom.js';
 import { formatBytes, formatCompact, formatNumber, formatWindow } from './format.js';
+import { activeLocale, t } from './locale.js';
 import { fitZoom, panZoom, wheelFactor, zoomAround, zoomStep } from './zoom.js';
 
 // Trend charts on uPlot. The page does not load the uPlot stylesheet: app.css
@@ -9,21 +10,24 @@ import { fitZoom, panZoom, wheelFactor, zoomAround, zoomStep } from './zoom.js';
 const { uPlot } = globalThis;
 
 const RANGES = [
-  { key: '1h', label: '1 h', description: 'the last hour', seconds: 3600, step: 60 },
-  { key: '6h', label: '6 h', description: 'the last 6 hours', seconds: 6 * 3600, step: 60 },
-  { key: '24h', label: '24 h', description: 'the last 24 hours', seconds: 24 * 3600, step: 300 },
-  { key: '48h', label: '48 h', description: 'the last 48 hours', seconds: 48 * 3600, step: 600 },
+  { key: '1h', label: t('1 h', '1 小時', '1 小时'), description: t('the last hour', '最近 1 小時', '最近 1 小时'), seconds: 3600, step: 60 },
+  { key: '6h', label: t('6 h', '6 小時', '6 小时'), description: t('the last 6 hours', '最近 6 小時', '最近 6 小时'), seconds: 6 * 3600, step: 60 },
+  { key: '24h', label: t('24 h', '24 小時', '24 小时'), description: t('the last 24 hours', '最近 24 小時', '最近 24 小时'), seconds: 24 * 3600, step: 300 },
+  { key: '48h', label: t('48 h', '48 小時', '48 小时'), description: t('the last 48 hours', '最近 48 小時', '最近 48 小时'), seconds: 48 * 3600, step: 600 },
   // Above 48 hours, the hour history.
-  { key: '7d', label: '7 d', description: 'the last 7 days', seconds: 7 * 86400, step: 3600 },
-  { key: '30d', label: '30 d', description: 'the last 30 days', seconds: 30 * 86400, step: 3 * 3600 },
+  { key: '7d', label: t('7 d', '7 天', '7 天'), description: t('the last 7 days', '最近 7 天', '最近 7 天'), seconds: 7 * 86400, step: 3600 },
+  { key: '30d', label: t('30 d', '30 天', '30 天'), description: t('the last 30 days', '最近 30 天', '最近 30 天'), seconds: 30 * 86400, step: 3 * 3600 },
 ];
 const CHART_HEIGHT = 200;
 
 // stepName names the seconds per point, as "minute", "10 minutes" or "3 hours".
 function stepName(seconds) {
-  if (seconds === 60) return 'minute';
-  if (seconds === 3600) return 'hour';
-  return seconds % 3600 === 0 ? `${seconds / 3600} hours` : `${seconds / 60} minutes`;
+  if (seconds % 3600 === 0) {
+    const hours = seconds / 3600;
+    return t(hours === 1 ? 'hour' : `${hours} hours`, `${hours} 小時`, `${hours} 小时`);
+  }
+  const minutes = seconds / 60;
+  return t(minutes === 1 ? 'minute' : `${minutes} minutes`, `${minutes} 分鐘`, `${minutes} 分钟`);
 }
 // The strips under the requests plot, from the top down: the minutes in which
 // a secret went to the model API unchanged, and the minutes with blocked
@@ -54,9 +58,9 @@ if (typeof window !== 'undefined') {
   });
 }
 
-const clockFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
-const dayFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
-const pointFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const clockFormat = new Intl.DateTimeFormat(activeLocale, { hour: 'numeric', minute: '2-digit' });
+const dayFormat = new Intl.DateTimeFormat(activeLocale, { month: 'short', day: 'numeric' });
+const pointFormat = new Intl.DateTimeFormat(activeLocale, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
 function chartColors() {
   const styles = getComputedStyle(document.documentElement);
@@ -176,7 +180,9 @@ class TrendChart {
           class: 'trend__toggle',
           type: 'button',
           'aria-pressed': 'true',
-          title: [item.title, 'Click to show only this. ⌘ or Ctrl + click to add or remove it.'].filter(Boolean).join('\n\n'),
+          title: [item.title, t('Click to show only this. ⌘ or Ctrl + click to add or remove it.', '點一下只顯示此項。按住 ⌘ 或 Ctrl 並點一下可加入或移除此項。', '点一下只显示此项。按住 ⌘ 或 Ctrl 并点一下可加入或移除此项。')]
+            .filter(Boolean)
+            .join('\n\n'),
           onclick: (event) => this.toggleItem(key, event.metaKey || event.ctrlKey),
         },
         element('span', { class: `trend__swatch trend__swatch--${item.swatch}`, 'data-series': item.color }),
@@ -194,11 +200,14 @@ class TrendChart {
       {
         class: 'trend__item trend__stops',
         hidden: true,
-        title:
+        title: t(
           'A solid line is a shutdown. A dashed line is an end without a shutdown, such as a kill: the plugin stopped after that time. The shaded time had no run of the plugin. Point at a line for its details.',
+          '實線表示正常關閉。虛線表示未正常關閉，例如被強制終止，外掛在該時間之後停止。陰影區間表示外掛未執行。將指標移到線上可查看詳細資訊。',
+          '实线表示正常关闭。虚线表示未正常关闭，例如被强制终止，插件在该时间之后停止。阴影区间表示插件未运行。将指标移到线上可查看详细信息。',
+        ),
       },
       element('span', { class: 'trend__swatch trend__swatch--stop', 'data-series': 'stopClean' }),
-      element('span', { class: 'trend__label' }, 'Plugin stops'),
+      element('span', { class: 'trend__label' }, t('Plugin stops', '外掛停止', '插件停止')),
       this.stopsCount,
     );
     // marks holds the plugin stops and the time without a run, from setMarks.
@@ -449,7 +458,7 @@ class TrendChart {
       if (end <= start) continue;
       context.fillStyle = withAlpha(this.colors.limit, 0.12);
       context.fillRect(start, top, end - start, height);
-      const label = 'Not running';
+      const label = t('Not running', '未執行', '未运行');
       context.font = `${11 * ratio}px ${this.colors.font}`;
       context.textAlign = 'center';
       context.textBaseline = 'top';
@@ -490,7 +499,7 @@ class TrendChart {
     const step = times.length > 1 ? times[1] - times[0] : 60;
     const stops = this.marks.stops.filter((stop) => stop.time >= time && stop.time < time + step);
     if (stops.length > 0) return stops.map(describeStop).join(' · ');
-    if (this.marks.stopped.some(([from, to]) => from <= time && to >= time + step)) return 'Plugin not running';
+    if (this.marks.stopped.some(([from, to]) => from <= time && to >= time + step)) return t('Plugin not running', '外掛未執行', '插件未运行');
     return '';
   }
 
@@ -502,7 +511,14 @@ class TrendChart {
     this.xRange = xRange;
     this.extra = extra;
     const stops = this.marks.stops.length;
-    const stopsText = stops === 0 ? '' : ` ${formatNumber(stops)} plugin ${stops === 1 ? 'stop' : 'stops'}: ${this.marks.stops.map(describeStop).join('; ')}.`;
+    let stopsText = '';
+    if (stops > 0) {
+      stopsText = t(
+        ` ${formatNumber(stops)} plugin ${stops === 1 ? 'stop' : 'stops'}: ${this.marks.stops.map(describeStop).join('; ')}.`,
+        `外掛停止 ${formatNumber(stops)} 次：${this.marks.stops.map(describeStop).join('；')}。`,
+        `插件停止 ${formatNumber(stops)} 次：${this.marks.stops.map(describeStop).join('；')}。`,
+      );
+    }
     this.plotHost.setAttribute('aria-label', this.describe(data, extra) + stopsText);
     this.plotHost.classList.toggle('trend__plot--zoomed', zoomed);
     if (!this.plot) return;
@@ -536,9 +552,9 @@ class TrendChart {
       item.value.textContent = item.format(column?.[index] ?? null);
     }
     const time = pointFormat.format(new Date(this.data[0][index] * 1000));
-    let label = `Latest: ${time}`;
+    let label = t(`Latest: ${time}`, `最新：${time}`, `最新：${time}`);
     if (hovering) label = [time, this.markAt(this.data[0][index])].filter(Boolean).join(' · ');
-    else if (this.zoomed) label = `Zoomed, last point: ${time}`;
+    else if (this.zoomed) label = t(`Zoomed, last point: ${time}`, `已縮放，最後一點：${time}`, `已缩放，最后一点：${time}`);
     this.time.textContent = label;
   }
 }
@@ -546,10 +562,12 @@ class TrendChart {
 // describeStop names a stop with its time and the requests it cut.
 function describeStop(stop) {
   const when = pointFormat.format(new Date(stop.time * 1000));
-  const kind = stop.clean ? `Plugin shut down at ${when}` : `Plugin ended without shutdown after ${when}`;
-  const cut = `${formatNumber(stop.cut)} ${stop.cut === 1 ? 'request' : 'requests'} cut`;
-  const secrets = stop.cutWithSecrets > 0 ? ` (${formatNumber(stop.cutWithSecrets)} with secrets)` : '';
-  return `${kind}, ${cut}${secrets}`;
+  const kind = stop.clean
+    ? t(`Plugin shut down at ${when}`, `外掛於 ${when} 關閉`, `插件于 ${when} 关闭`)
+    : t(`Plugin ended without shutdown after ${when}`, `外掛在 ${when} 之後未正常關閉`, `插件在 ${when} 之后未正常关闭`);
+  const cut = t(`${formatNumber(stop.cut)} ${stop.cut === 1 ? 'request' : 'requests'} cut`, `中斷 ${formatNumber(stop.cut)} 個請求`, `中断 ${formatNumber(stop.cut)} 个请求`);
+  const secrets = stop.cutWithSecrets > 0 ? t(` (${formatNumber(stop.cutWithSecrets)} with secrets)`, `（${formatNumber(stop.cutWithSecrets)} 個含機密）`, `（${formatNumber(stop.cutWithSecrets)} 个含机密）`) : '';
+  return t(`${kind}, ${cut}${secrets}`, `${kind}，${cut}${secrets}`, `${kind}，${cut}${secrets}`);
 }
 
 function peak(times, values) {
@@ -609,29 +627,41 @@ function createRequestsChart(trends) {
     height: CHART_HEIGHT + STRIP_SPACE * REQUEST_STRIPS.length,
     drawExtra: drawRequestStrips,
     legend: [
-      { label: 'Scanned', color: 'scanned', swatch: 'line', column: 1, format: count },
-      { label: 'With secrets', color: 'secrets', swatch: 'line', column: 2, format: count },
+      { label: t('Scanned', '已掃描', '已扫描'), color: 'scanned', swatch: 'line', column: 1, format: count },
+      { label: t('With secrets', '含機密', '含机密'), color: 'secrets', swatch: 'line', column: 2, format: count },
       {
-        label: 'Sent unchanged',
+        label: t('Sent unchanged', '原樣送出', '原样送出'),
         color: 'exposed',
         swatch: 'strip',
         extra: 'exposed',
         format: count,
-        title: 'Requests in which a signed field, such as thinking text, held a secret. The plugin cannot change signed fields, so the secret went to the model API. A darker mark on the strip means more of these requests.',
+        title: t(
+          'Requests in which a signed field, such as thinking text, held a secret. The plugin cannot change signed fields, so the secret went to the model API. A darker mark on the strip means more of these requests.',
+          '簽章欄位（例如思考文字）含有機密的請求。外掛無法變更簽章欄位，因此機密已送到模型 API。標記條上的顔色越深，表示此類請求越多。',
+          '签章字段（例如思考文字）含有机密的请求。插件无法变更签章字段，因此机密已送到模型 API。标记条上的颜色越深，表示此类请求越多。',
+        ),
       },
       {
-        label: 'Blocked',
+        label: t('Blocked', '已封鎖', '已封锁'),
         color: 'blocked',
         swatch: 'strip',
         extra: 'blocked',
         format: count,
-        title: 'Requests that the plugin stopped and did not send: bad JSON, a body that is too large, broken settings, or an internal error. A darker mark on the strip means more of these requests.',
+        title: t(
+          'Requests that the plugin stopped and did not send: bad JSON, a body that is too large, broken settings, or an internal error. A darker mark on the strip means more of these requests.',
+          '外掛放行前就擋下的請求：JSON 格式錯誤、內容過大、設定損壞或內部錯誤。標記條上的顔色越深，表示此類請求越多。',
+          '插件放行前就挡下的请求：JSON 格式错误、内容过大、设置损坏或内部错误。标记条上的颜色越深，表示此类请求越多。',
+        ),
       },
     ],
     describe([times, scanned, withSecrets], { exposed = [], blocked = [] } = {}) {
-      if (!times.length) return 'Requests chart: no data yet.';
+      if (!times.length) return t('Requests chart: no data yet.', '請求圖表：尚無資料。', '请求图表：尚无数据。');
       const highest = peak(times, scanned);
-      return `Requests ${trends.rangeDescription()}: ${formatNumber(sum(scanned))} scanned, ${formatNumber(sum(withSecrets))} with secrets, ${formatNumber(sum(exposed))} sent a secret unchanged, ${formatNumber(sum(blocked))} blocked. Most scanned: ${formatNumber(highest.value)} at ${highest.time}.`;
+      return t(
+        `Requests ${trends.rangeDescription()}: ${formatNumber(sum(scanned))} scanned, ${formatNumber(sum(withSecrets))} with secrets, ${formatNumber(sum(exposed))} sent a secret unchanged, ${formatNumber(sum(blocked))} blocked. Most scanned: ${formatNumber(highest.value)} at ${highest.time}.`,
+        `請求（${trends.rangeDescription()}）：已掃描 ${formatNumber(sum(scanned))} 個，含機密 ${formatNumber(sum(withSecrets))} 個，原樣送出機密 ${formatNumber(sum(exposed))} 個，已封鎖 ${formatNumber(sum(blocked))} 個。掃描量最高：${highest.time} 的 ${formatNumber(highest.value)} 個。`,
+        `请求（${trends.rangeDescription()}）：已扫描 ${formatNumber(sum(scanned))} 个，含机密 ${formatNumber(sum(withSecrets))} 个，原样送出机密 ${formatNumber(sum(exposed))} 个，已封锁 ${formatNumber(sum(blocked))} 个。扫描量最高：${highest.time} 的 ${formatNumber(highest.value)} 个。`,
+      );
     },
     build(colors, width, isShown) {
       const options = baseOptions(colors, width);
@@ -665,33 +695,45 @@ function createRequestsChart(trends) {
 const MEMORY_PARTS = [
   {
     key: 'data',
-    label: 'Plugin data',
+    label: t('Plugin data', '外掛資料', '插件数据'),
     color: 'memoryData',
-    title: 'The compiled rules, the list of recent secrets and other data of the plugin. The plugin measures it when it applies its settings.',
+    title: t(
+      'The compiled rules, the list of recent secrets and other data of the plugin. The plugin measures it when it applies its settings.',
+      '編譯後的規則、最近的機密清單及外掛的其他資料。外掛在套用設定時測量此值。',
+      '编译后的规则、最近的机密清单及插件的其他数据。插件在套用设置时测量此值。',
+    ),
   },
   {
     key: 'cache',
-    label: 'Scan cache',
+    label: t('Scan cache', '掃描快取', '扫描缓存'),
     color: 'memoryCache',
-    title: 'The scan cache, about 176 bytes per entry. Set its size with scan_cache_entries.',
+    title: t('The scan cache, about 176 bytes per entry. Set its size with scan_cache_entries.', '掃描快取，每筆約 176 位元組。使用 scan_cache_entries 設定大小。', '扫描缓存，每笔约 176 字节。使用 scan_cache_entries 设置大小。'),
   },
   {
     key: 'requests',
-    label: 'Requests',
+    label: t('Requests', '請求', '请求'),
     color: 'memoryRequests',
-    title: 'Work on requests: request bodies and their copies during a scan, until the garbage collector frees them, and the secrets of open requests. A scan holds about 3 copies of the body.',
+    title: t(
+      'Work on requests: request bodies and their copies during a scan, until the garbage collector frees them, and the secrets of open requests. A scan holds about 3 copies of the body.',
+      '處理請求所用的記憶體：掃描時的請求內容及其複本（直到垃圾回收釋放），以及未完成請求的機密。一次掃描約保留 3 份內容複本。',
+      '处理请求所用的内存：扫描时的请求内容及其复本（直到垃圾回收释放），以及未完成请求的机密。一次扫描约保留 3 份内容复本。',
+    ),
   },
   {
     key: 'free',
-    label: 'Free heap',
+    label: t('Free heap', '可用堆積', '可用堆积'),
     color: 'memoryFree',
-    title: 'Heap that the Go runtime keeps for the next requests. It gives it back to the system after some minutes, or at once after a large request.',
+    title: t(
+      'Heap that the Go runtime keeps for the next requests. It gives it back to the system after some minutes, or at once after a large request.',
+      'Go 執行階段為之後的請求保留的堆積。它會在幾分鐘後歸還給系統，大型請求後則會立即歸還。',
+      'Go 运行阶段为之后的请求保留的堆积。它会在几分钟后归还给系统，大型请求后则会立即归还。',
+    ),
   },
   {
     key: 'runtime',
-    label: 'Runtime',
+    label: t('Runtime', '執行階段', '运行阶段'),
     color: 'memoryRuntime',
-    title: 'Goroutine stacks, and the data of the garbage collector and the Go runtime.',
+    title: t('Goroutine stacks, and the data of the garbage collector and the Go runtime.', 'Goroutine 堆疊，以及垃圾回收器和 Go 執行階段的資料。', 'Goroutine 堆叠，以及垃圾回收器和 Go 运行阶段的数据。'),
   },
 ];
 const MEMORY_TOTAL_SERIES = MEMORY_PARTS.length;
@@ -795,7 +837,7 @@ function drawLimitLabel(plot, chart) {
   context.font = `${11 * ratio}px ${chart.colors.font}`;
   context.textAlign = 'right';
   context.textBaseline = 'bottom';
-  const text = `Limit ${formatBytes(limit * MIB)}`;
+  const text = t(`Limit ${formatBytes(limit * MIB)}`, `上限 ${formatBytes(limit * MIB)}`, `上限 ${formatBytes(limit * MIB)}`);
   const x = left + width - 4 * ratio;
   // A band in the card color, so the label stays readable over the areas.
   const textWidth = context.measureText(text).width;
@@ -834,23 +876,32 @@ function createMemoryChart(trends) {
     },
     legend: [
       {
-        label: 'Total',
+        label: t('Total', '總計', '总计'),
         color: 'total',
         swatch: 'line',
         extra: 'total',
         format: mib,
-        title: 'The memory that the Go memory limit counts. The dashed line is memory_limit_mib, and shows when the total comes near it. Above the limit, the plugin collects garbage more often. When a few peaks are much higher than the rest, the chart cuts them at the top and marks each with ▲ and its total.',
+        title: t(
+          'The memory that the Go memory limit counts. The dashed line is memory_limit_mib, and shows when the total comes near it. Above the limit, the plugin collects garbage more often. When a few peaks are much higher than the rest, the chart cuts them at the top and marks each with ▲ and its total.',
+          'Go 記憶體上限所計算的記憶體。虛線是 memory_limit_mib，總計接近時才會顯示。超過上限時，外掛會更頻繁地回收垃圾。若少數峰值遠高於其他值，圖表會在頂端截斷它們，並以 ▲ 和總計標示。',
+          'Go 内存上限所计算的内存。虚线是 memory_limit_mib，总计接近时才会显示。超过上限时，插件会更频繁地回收垃圾。若少数峰值远高于其他值，图表会在顶端截断它们，并以 ▲ 和总计标示。',
+        ),
       },
       ...MEMORY_PARTS.map((part) => ({ label: part.label, color: part.color, swatch: 'area', extra: part.key, format: mib, title: part.title })),
     ],
     describe(data, extra) {
       const times = data[0];
-      if (!times.length) return 'Memory chart: no data yet.';
+      if (!times.length) return t('Memory chart: no data yet.', '記憶體圖表：尚無資料。', '内存图表：尚无数据。');
       const totals = data[MEMORY_TOTAL_SERIES];
       const highest = peak(times, totals);
       const index = totals.indexOf(highest.value);
-      const parts = MEMORY_PARTS.map((part) => `${part.label.toLowerCase()} ${mib(extra[part.key][index])}`).join(', ');
-      return `Go memory ${trends.rangeDescription()}: highest ${mib(highest.value)} at ${highest.time} (${parts}), memory limit ${mib(data[MEMORY_TOTAL_SERIES + 1][0])}.`;
+      const parts = MEMORY_PARTS.map((part) => t(`${part.label.toLowerCase()} ${mib(extra[part.key][index])}`, `${part.label} ${mib(extra[part.key][index])}`, `${part.label} ${mib(extra[part.key][index])}`)).join(t(', ', '、', '、'));
+      const limit = mib(data[MEMORY_TOTAL_SERIES + 1][0]);
+      return t(
+        `Go memory ${trends.rangeDescription()}: highest ${mib(highest.value)} at ${highest.time} (${parts}), memory limit ${limit}.`,
+        `Go 記憶體（${trends.rangeDescription()}）：最高 ${mib(highest.value)}，於 ${highest.time}（${parts}），記憶體上限 ${limit}。`,
+        `Go 内存（${trends.rangeDescription()}）：最高 ${mib(highest.value)}，于 ${highest.time}（${parts}），内存上限 ${limit}。`,
+      );
     },
     build(colors, width, isShown) {
       const options = baseOptions(colors, width);
@@ -924,7 +975,11 @@ export function createTrends({ onPick, onRangeChange }) {
   const trends = {
     // rangeDescription names the shown time, as "in the last hour" or
     // "from 2:07 PM to 2:25 PM".
-    rangeDescription: () => (zoom ? `from ${formatWindow({ from: zoom.min, to: zoom.max }).replace('–', ' to ')}` : `in ${range.description}`),
+    rangeDescription: () => {
+      if (!zoom) return t(`in ${range.description}`, range.description, range.description);
+      const window = formatWindow({ from: zoom.min, to: zoom.max });
+      return t(`from ${window.replace('–', ' to ')}`, window.replace('–', ' 至 '), window.replace('–', ' 至 '));
+    },
     pick: (time) => onPick(pinned?.from === time && pinned.to === time + step ? null : { from: time, to: time + step, step }),
     select: (first, last) => onPick({ from: first, to: last + step, step }),
     zoom: (anchor, factor) => full && setZoom(zoomAround(zoom, full, anchor, factor, finest)),
@@ -934,7 +989,15 @@ export function createTrends({ onPick, onRangeChange }) {
   const requests = createRequestsChart(trends);
   const memory = createMemoryChart(trends);
   const charts = [requests, memory];
-  const empty = element('p', { class: 'trend-empty' }, 'The charts start after the first full minute of the plugin. The 7 d and 30 d ranges start after the first full hour.');
+  const empty = element(
+    'p',
+    { class: 'trend-empty' },
+    t(
+      'The charts start after the first full minute of the plugin. The 7 d and 30 d ranges start after the first full hour.',
+      '圖表會在外掛執行滿 1 分鐘後開始顯示。7 天和 30 天範圍會在滿 1 小時後開始顯示。',
+      '图表会在插件运行满 1 分钟后开始显示。7 天和 30 天范围会在满 1 小时后开始显示。',
+    ),
+  );
 
   const rangeButtons = RANGES.map((option) =>
     element(
@@ -961,17 +1024,17 @@ export function createTrends({ onPick, onRangeChange }) {
   const pinSlot = createPinSlot(formatWindow, () => onPick(null));
   const pinText = element('span', { class: 'trends__pin-text' });
   const pinArea = element('div', { class: 'trends__pin' }, pinSlot.element, pinText);
-  const resetZoomButton = element('button', { class: 'button button--small', type: 'button', hidden: true, onclick: () => trends.resetZoom() }, 'Reset zoom');
+  const resetZoomButton = element('button', { class: 'button button--small', type: 'button', hidden: true, onclick: () => trends.resetZoom() }, t('Reset zoom', '重設縮放', '重设缩放'));
   const cardElement = element(
     'section',
     { class: 'card' },
     element(
       'header',
       { class: 'card__header' },
-      element('h2', { class: 'card__title' }, 'Trends'),
+      element('h2', { class: 'card__title' }, t('Trends', '趨勢', '趋势')),
       pinArea,
       resetZoomButton,
-      element('div', { class: 'segmented', role: 'group', 'aria-label': 'Time range' }, rangeButtons),
+      element('div', { class: 'segmented', role: 'group', 'aria-label': t('Time range', '時間範圍', '时间范围') }, rangeButtons),
     ),
     element('div', { class: 'card__body trends' }, empty, requests.element),
   );
@@ -1003,9 +1066,9 @@ export function createTrends({ onPick, onRangeChange }) {
     renderPin();
     const bucket = stepName(step);
     const limitMiB = status.memory.memory_limit_bytes / MIB;
-    requests.setTitle(`Requests per ${bucket}`);
+    requests.setTitle(t(`Requests per ${bucket}`, `每 ${bucket}請求數`, `每 ${bucket}请求数`));
     // The memory chart is in another card: its title names the time range.
-    memory.setTitle(`Go memory ${trends.rangeDescription()}, highest per ${bucket}`);
+    memory.setTitle(t(`Go memory ${trends.rangeDescription()}, highest per ${bucket}`, `Go 記憶體（${trends.rangeDescription()}，每 ${bucket}最高值）`, `Go 内存（${trends.rangeDescription()}，每 ${bucket}最高值）`));
     const marks = {
       stopped: columns.stopped,
       stops: (status.stops?.items ?? [])
@@ -1038,9 +1101,9 @@ export function createTrends({ onPick, onRangeChange }) {
 
   function renderPin() {
     pinSlot.set(pinned);
-    let hint = 'Click or drag to pin a time. Pinch or Ctrl + scroll to zoom.';
-    if (pinned) hint = 'The rules and recent secrets below show this time only. Esc clears it.';
-    else if (zoom) hint = 'Swipe or Shift + scroll to move. Double-click to reset.';
+    let hint = t('Click or drag to pin a time. Pinch or Ctrl + scroll to zoom.', '點一下或拖曳可釘選時間。捏合或按住 Ctrl 並捲動可縮放。', '点一下或拖曳可钉选时间。捏合或按住 Ctrl 并卷动可缩放。');
+    if (pinned) hint = t('The rules and recent secrets below show this time only. Esc clears it.', '下方的規則和最近的機密只顯示此時間。按 Esc 可清除。', '下方的规则和最近的机密只显示此时间。按 Esc 可清除。');
+    else if (zoom) hint = t('Swipe or Shift + scroll to move. Double-click to reset.', '滑動或按住 Shift 並捲動可移動。連點兩下可重設。', '滑动或按住 Shift 并卷动可移动。连点两下可重设。');
     pinText.textContent = hint;
   }
   renderPin();

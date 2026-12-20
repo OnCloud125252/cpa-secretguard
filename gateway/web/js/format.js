@@ -1,6 +1,8 @@
-const numberFormat = new Intl.NumberFormat();
-const compactFormat = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
-const timeFormat = new Intl.DateTimeFormat(undefined, {
+import { activeLocale, t } from './locale.js';
+
+const numberFormat = new Intl.NumberFormat(activeLocale);
+const compactFormat = new Intl.NumberFormat(activeLocale, { notation: 'compact', maximumFractionDigits: 1 });
+const timeFormat = new Intl.DateTimeFormat(activeLocale, {
   month: 'short',
   day: 'numeric',
   hour: 'numeric',
@@ -38,10 +40,10 @@ export function formatDuration(milliseconds) {
   const days = Math.floor(seconds / 86400);
   const hours = Math.floor((seconds % 86400) / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
-  if (days > 0) return `${days} d ${hours} h`;
-  if (hours > 0) return `${hours} h ${minutes} min`;
-  if (minutes > 0) return `${minutes} min`;
-  return `${seconds} s`;
+  if (days > 0) return t(`${days} d ${hours} h`, `${days} 天 ${hours} 小時`, `${days} 天 ${hours} 小时`);
+  if (hours > 0) return t(`${hours} h ${minutes} min`, `${hours} 小時 ${minutes} 分鐘`, `${hours} 小时 ${minutes} 分钟`);
+  if (minutes > 0) return t(`${minutes} min`, `${minutes} 分鐘`, `${minutes} 分钟`);
+  return t(`${seconds} s`, `${seconds} 秒`, `${seconds} 秒`);
 }
 
 export function formatTime(iso) {
@@ -56,15 +58,15 @@ export function formatAgo(iso, nowIso) {
   const milliseconds = elapsed(iso, nowIso);
   if (Number.isNaN(milliseconds)) return '-';
   const minutes = Math.floor(Math.max(0, milliseconds) / 60000);
-  if (minutes < 1) return 'just now';
-  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 1) return t('just now', '剛剛', '刚刚');
+  if (minutes < 60) return t(`${minutes} min ago`, `${minutes} 分鐘前`, `${minutes} 分钟前`);
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} h ago`;
+  if (hours < 24) return t(`${hours} h ago`, `${hours} 小時前`, `${hours} 小时前`);
   return formatTime(iso);
 }
 
-const windowStartFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-const windowEndFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+const windowStartFormat = new Intl.DateTimeFormat(activeLocale, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const windowEndFormat = new Intl.DateTimeFormat(activeLocale, { hour: 'numeric', minute: '2-digit' });
 
 // formatWindow names a pinned chart time: one minute by its start, a longer
 // time by its start and end. The end shows its day when the day changes.

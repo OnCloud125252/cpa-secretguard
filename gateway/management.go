@@ -124,8 +124,8 @@ func managementRoutes() managementRegistration {
 	for route := range assets {
 		resource := resourceRoute{Path: route}
 		if route == dashboardPath {
-			resource.Menu = "secretguard"
-			resource.Description = "Status, trends and settings of secretguard."
+			resource.Menu = DisplayName
+			resource.Description = "Status, trends, and settings for SecretGuard."
 		}
 		registration.Resources = append(registration.Resources, resource)
 	}

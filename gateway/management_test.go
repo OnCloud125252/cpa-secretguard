@@ -85,6 +85,9 @@ func TestRegistrationHasThePageAndNoGenericForm(t *testing.T) {
 	for _, resource := range routes.Resources {
 		if resource.Menu != "" {
 			menus++
+			if resource.Menu != DisplayName {
+				t.Errorf("dashboard menu = %q, want %q", resource.Menu, DisplayName)
+			}
 			if resource.Path != dashboardPath {
 				t.Errorf("menu on %s", resource.Path)
 			}

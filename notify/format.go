@@ -73,7 +73,7 @@ func genericPayload(event Event, source Source) ([]byte, error) {
 
 // footer names the sender in the chat formats.
 func footer(source Source) string {
-	text := "secretguard " + source.Version
+	text := "SecretGuard " + source.Version
 	if source.Host != "" {
 		text += " on " + source.Host
 	}
@@ -134,7 +134,7 @@ type discordField struct {
 }
 
 func discordPayload(event Event, source Source) ([]byte, error) {
-	message := discordMessage{Username: "secretguard"}
+	message := discordMessage{Username: "SecretGuard"}
 	message.AllowedMentions.Parse = []string{}
 	description := cut(discordEscape(event.Text), discordDescription/2)
 	if event.Action != "" {

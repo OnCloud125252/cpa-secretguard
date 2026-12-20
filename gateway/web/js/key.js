@@ -1,4 +1,6 @@
 import { element } from './dom.js';
+import { createLanguagePicker } from './language-picker.js';
+import { PRODUCT_NAME, t } from './locale.js';
 
 const STORAGE_NAME = 'secretguard.managementKey';
 
@@ -21,20 +23,25 @@ export function createKeyStore() {
   const form = element(
     'form',
     { class: 'key-dialog__body', method: 'dialog' },
-    element('h1', { class: 'key-dialog__title', id: 'key-dialog-title' }, 'secretguard'),
+    element('h1', { class: 'key-dialog__title', id: 'key-dialog-title' }, PRODUCT_NAME),
+    createLanguagePicker(),
     element(
       'p',
       { class: 'key-dialog__text' },
-      'Enter the management key of CLIProxyAPI. The key stays in this browser tab, and the page sends it only to this CLIProxyAPI.',
+      t(
+        'Enter the management key of CLIProxyAPI. The key stays in this browser tab, and the page sends it only to this CLIProxyAPI.',
+        '請輸入 CLIProxyAPI 的管理金鑰。金鑰只保留在這個分頁，且只會傳給目前的 CLIProxyAPI。',
+        '请输入 CLIProxyAPI 的管理密钥。密钥仅保存在此标签页，且只会发送给当前的 CLIProxyAPI。',
+      ),
     ),
     element(
       'div',
       { class: 'field' },
-      element('label', { class: 'field__label', for: 'management-key' }, 'Management key'),
+      element('label', { class: 'field__label', for: 'management-key' }, t('Management key', '管理金鑰', '管理密钥')),
       input,
       message,
     ),
-    element('button', { class: 'button button--primary', type: 'submit' }, 'Connect'),
+    element('button', { class: 'button button--primary', type: 'submit' }, t('Connect', '連線', '连接')),
   );
   const dialog = element('dialog', { class: 'key-dialog card', 'aria-labelledby': 'key-dialog-title' }, form);
   // The page cannot work without a key, so Escape does not close the dialog.

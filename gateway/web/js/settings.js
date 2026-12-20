@@ -1,5 +1,6 @@
 import { alert, badge, card, element, replaceContent } from './dom.js';
 import { formatNumber, formatTime } from './format.js';
+import { t } from './locale.js';
 import {
   changedKeys,
   describeChanges,
@@ -28,13 +29,16 @@ const APPLY_TIMEOUT_MS = 30_000;
 // change, so it does not get a request per key press.
 const CHECK_DELAY_MS = 450;
 const SECTION_TITLES = {
-  general: 'General',
+  general: t('General', '一般', '一般'),
   ...Object.fromEntries(RULE_SECTIONS.map((section) => [section, SECTION_INFO[section].title])),
-  webhooks: 'Webhooks',
+  webhooks: t('Webhooks', 'Webhook', 'Webhook'),
 };
 
-function plural(count, word) {
-  return `${formatNumber(count)} ${word}${count === 1 ? '' : 's'}`;
+// plural counts in English words, or with a Chinese measure word and noun,
+// such as 個欄位, which has no plural form.
+function plural(count, word, traditionalWord, simplifiedWord) {
+  const number = formatNumber(count);
+  return t(`${number} ${word}${count === 1 ? '' : 's'}`, `${number} ${traditionalWord}`, `${number} ${simplifiedWord}`);
 }
 
 // createSettings returns the Settings tab. It edits the plugin object in
@@ -82,8 +86,16 @@ export function createSettings({ client, onSaved, onDraftChange }) {
   const footnote = element(
     'p',
     { class: 'settings-footnote' },
-    'Saved settings go to config.yaml of CLIProxyAPI, and the plugin reads them within seconds, without a restart. ',
-    'Turn the plugin on or off and set its priority on the Plugins page of the management center.',
+    t(
+      'Saved settings go to config.yaml of CLIProxyAPI, and the plugin reads them within seconds, without a restart. ',
+      '儲存的設定會寫入 CLIProxyAPI 的 config.yaml，外掛會在幾秒內讀取，不需要重新啟動。',
+      '保存的设置会写入 CLIProxyAPI 的 config.yaml，插件会在几秒内读取，不需要重新启动。',
+    ),
+    t(
+      'Turn the plugin on or off and set its priority on the Plugins page of the management center.',
+      '請在管理中心的「外掛」頁面開啟或關閉外掛，並設定它的優先順序。',
+      '请在管理中心的「插件」页面开启或关闭插件，并设置它的优先顺序。',
+    ),
   );
   const actionBar = element('div', { class: 'form-actions' });
   const panel = element(
@@ -94,7 +106,7 @@ export function createSettings({ client, onSaved, onDraftChange }) {
       'div',
       { class: 'settings-layout' },
       element('div', { class: 'stack settings-layout__main' }, formHost, footnote),
-      element('aside', { class: 'settings-layout__aside', 'aria-label': 'Test' }, tester.element),
+      element('aside', { class: 'settings-layout__aside', 'aria-label': t('Test', '測試', '测试') }, tester.element),
     ),
     actionBar,
   );
@@ -213,7 +225,10 @@ export function createSettings({ client, onSaved, onDraftChange }) {
     const parsed = parseSettings(readValues());
     if (parsed.errors.length) {
       checkSequence += 1;
-      if (text.trim()) tester.setProblem(`${plural(parsed.errors.length, 'field')} of the form must be fixed first.`);
+      if (text.trim()) {
+        const count = plural(parsed.errors.length, 'field', '個欄位', '个字段');
+        tester.setProblem(t(`${count} of the form must be fixed first.`, `請先修正表單中的 ${count}。`, `请先修正表单中的 ${count}。`));
+      }
       return;
     }
     const sequence = ++checkSequence;
@@ -225,7 +240,7 @@ export function createSettings({ client, onSaved, onDraftChange }) {
       renderErrors();
       if (!text.trim()) return;
       if (answer.ok) tester.setFindings(answer.findings);
-      else tester.setProblem('The plugin cannot use the settings in the form. See the marked fields.');
+      else tester.setProblem(t('The plugin cannot use the settings in the form. See the marked fields.', '外掛無法使用表單中的設定。請查看標示的欄位。', '插件无法使用表单中的设置。请查看标示的字段。'));
     } catch (error) {
       if (sequence === checkSequence && text.trim()) tester.setProblem(error.message);
     }
@@ -296,7 +311,11 @@ export function createSettings({ client, onSaved, onDraftChange }) {
     const changed = new Set(changes.map((change) => change.section));
     for (const [section, slot] of sectionBadges) {
       const errors = errorCounts.get(section) ?? 0;
-      replaceContent(slot, changed.has(section) ? badge('accent', 'Changed') : null, errors ? badge('error', plural(errors, 'error')) : null);
+      replaceContent(
+        slot,
+        changed.has(section) ? badge('accent', t('Changed', '已變更', '已变更')) : null,
+        errors ? badge('error', plural(errors, 'error', '個錯誤', '个错误')) : null,
+      );
     }
   }
 
@@ -306,9 +325,15 @@ export function createSettings({ client, onSaved, onDraftChange }) {
       items.push(
         alert(
           'error',
-          'The settings cannot be loaded',
-          loading ? 'Trying again…' : `${loadError} The page shows no form, so it cannot save over settings that it did not read.`,
-          loading ? null : element('button', { class: 'link-button', type: 'button', onclick: load }, 'Try again'),
+          t('The settings cannot be loaded', '無法載入設定', '无法加载设置'),
+          loading
+            ? t('Trying again…', '正在重試…', '正在重试…')
+            : t(
+                `${loadError} The page shows no form, so it cannot save over settings that it did not read.`,
+                `${loadError} 頁面不顯示表單，因此不會覆寫未讀取的設定。`,
+                `${loadError} 页面不显示表单，因此不会覆写未读取的设置。`,
+              ),
+          loading ? null : element('button', { class: 'link-button', type: 'button', onclick: load }, t('Try again', '重試', '重试')),
         ),
       );
     }
@@ -316,8 +341,12 @@ export function createSettings({ client, onSaved, onDraftChange }) {
       items.push(
         alert(
           'error',
-          'The plugin cannot use its settings',
-          `${lastStatus.config.error} It blocks every request until you fix this, and saving checks the fix first.`,
+          t('The plugin cannot use its settings', '外掛無法使用它的設定', '插件无法使用它的设置'),
+          t(
+            `${lastStatus.config.error} It blocks every request until you fix this, and saving checks the fix first.`,
+            `${lastStatus.config.error} 修正之前，外掛會阻擋所有請求。儲存時會先檢查修正。`,
+            `${lastStatus.config.error} 修正之前，插件会阻止所有请求。保存时会先检查修正。`,
+          ),
         ),
       );
     }
@@ -346,9 +375,9 @@ export function createSettings({ client, onSaved, onDraftChange }) {
       element('span'),
       element('span', { class: 'chip-button__chevron', 'aria-hidden': 'true' }),
     ),
-    errorChip: element('button', { class: 'chip-button chip-button--error', type: 'button', onclick: nextError, title: 'Move to the next field with an error' }),
-    discard: element('button', { class: 'button', type: 'button', onclick: discard }, 'Discard'),
-    save: element('button', { class: 'button button--primary', type: 'submit', form: FORM_ID, title: 'Save (⌘S or Ctrl+S)' }),
+    errorChip: element('button', { class: 'chip-button chip-button--error', type: 'button', onclick: nextError, title: t('Move to the next field with an error', '移到下一個有錯誤的欄位', '移到下一个有错误的字段') }),
+    discard: element('button', { class: 'button', type: 'button', onclick: discard }, t('Discard', '捨棄', '舍弃')),
+    save: element('button', { class: 'button button--primary', type: 'submit', form: FORM_ID, title: t('Save (⌘S or Ctrl+S)', '儲存（⌘S 或 Ctrl+S）', '保存（⌘S 或 Ctrl+S）') }),
   };
   let shownMessage;
   replaceContent(
@@ -364,7 +393,7 @@ export function createSettings({ client, onSaved, onDraftChange }) {
     for (const change of changes) bySection.set(change.section, [...(bySection.get(change.section) ?? []), change]);
     replaceContent(
       bar.review,
-      element('p', { class: 'review__title' }, 'Changes that are not saved'),
+      element('p', { class: 'review__title' }, t('Changes that are not saved', '未儲存的變更', '未保存的变更')),
       [...bySection].map(([section, items]) =>
         element(
           'div',
@@ -385,7 +414,8 @@ export function createSettings({ client, onSaved, onDraftChange }) {
   // messageContent says what happened last, or the state of the form.
   function messageContent() {
     if (message) {
-      const labels = { error: 'Not saved', success: 'Saved', pending: 'Saved', warning: 'Saved' };
+      const saved = t('Saved', '已儲存', '已保存');
+      const labels = { error: t('Not saved', '未儲存', '未保存'), success: saved, pending: saved, warning: saved };
       const kinds = { error: 'error', success: 'success', pending: '', warning: 'warning' };
       return element(
         'span',
@@ -396,9 +426,12 @@ export function createSettings({ client, onSaved, onDraftChange }) {
         (message.actions ?? []).map((action) => [' ', element('button', { class: 'link-button', type: 'button', onclick: action.run }, action.label)]),
       );
     }
-    if (dirty) return changes.length ? null : 'You have changes that are not saved.';
+    if (dirty) return changes.length ? null : t('You have changes that are not saved.', '你有未儲存的變更。', '你有未保存的变更。');
     const applied = lastStatus?.config?.applied_at;
-    return ['No changes.', applied ? ` The plugin read its settings at ${formatTime(applied)}.` : ''];
+    return [
+      t('No changes.', '沒有變更。', '没有变更。'),
+      applied ? t(` The plugin read its settings at ${formatTime(applied)}.`, `外掛在 ${formatTime(applied)} 讀取了設定。`, `插件在 ${formatTime(applied)} 读取了设置。`) : '',
+    ];
   }
 
   function renderActions() {
@@ -417,13 +450,14 @@ export function createSettings({ client, onSaved, onDraftChange }) {
     if (showReview && bar.review.hidden) renderReview();
     bar.review.hidden = !showReview;
     bar.reviewChip.hidden = !(dirty && changes.length);
-    bar.reviewChip.firstChild.textContent = plural(changes.length, 'change');
+    bar.reviewChip.firstChild.textContent = plural(changes.length, 'change', '項變更', '项更改');
     bar.reviewChip.setAttribute('aria-expanded', String(showReview));
     bar.errorChip.hidden = visibleErrorCount === 0;
-    bar.errorChip.textContent = `${plural(visibleErrorCount, 'error')}: show next`;
+    const errorCount = plural(visibleErrorCount, 'error', '個錯誤', '个错误');
+    bar.errorChip.textContent = t(`${errorCount}: show next`, `${errorCount}：顯示下一個`, `${errorCount}：显示下一个`);
     bar.discard.disabled = !dirty || saving;
     bar.save.disabled = !dirty || saving || Boolean(conflict);
-    bar.save.textContent = saving ? 'Saving…' : 'Save';
+    bar.save.textContent = saving ? t('Saving…', '正在儲存…', '正在保存…') : t('Save', '儲存', '保存');
   }
 
   // renderContext shows the notes that depend on the draft: a note shows
@@ -436,7 +470,7 @@ export function createSettings({ client, onSaved, onDraftChange }) {
     const set = NUMBER_SETTINGS.filter((setting) => parseWholeNumber(values.numbers[setting.name]).value !== undefined);
     general.limitsSummary.textContent = set.length
       ? set.map((setting) => `${setting.label} ${values.numbers[setting.name].trim()} ${setting.unit}`).join(' · ')
-      : 'All at their defaults';
+      : t('All at their defaults', '全部使用預設值', '全部使用默认值');
     ruleSections
       .get('watch')
       .setNotice(
@@ -445,9 +479,13 @@ export function createSettings({ client, onSaved, onDraftChange }) {
           : element(
               'p',
               { class: 'section-notice__text' },
-              badge('warning', 'Not running'),
-              ' Watch rules run only while Show recent secrets is on. ',
-              element('button', { class: 'link-button', type: 'button', onclick: () => showField(fields.get('show_recent_secrets')) }, 'Show the setting'),
+              badge('warning', t('Not running', '未執行', '未运行')),
+              t(' Watch rules run only while Show recent secrets is on. ', ' 只觀察規則只在「顯示最近的機密」開啟時執行。', ' 只观察规则只在「显示最近的机密」开启时运行。'),
+              element(
+                'button',
+                { class: 'link-button', type: 'button', onclick: () => showField(fields.get('show_recent_secrets')) },
+                t('Show the setting', '顯示這個設定', '显示这个设置'),
+              ),
             ),
       );
   }
@@ -508,7 +546,11 @@ export function createSettings({ client, onSaved, onDraftChange }) {
     general.keyNote = element(
       'p',
       { class: 'note', role: 'status' },
-      'A new key changes every placeholder, and the prompt cache of the model API misses once. If the plugin cannot read the file, it blocks every request.',
+      t(
+        'A new key changes every placeholder, and the prompt cache of the model API misses once. If the plugin cannot read the file, it blocks every request.',
+        '新的金鑰會改變每個佔位符，模型 API 的提示快取會失效一次。如果外掛無法讀取檔案，會阻擋所有請求。',
+        '新的密钥会改变每个占位符，模型 API 的提示缓存会失效一次。如果插件无法读取文件，会阻止所有请求。',
+      ),
     );
     general.limitsSummary = element('span', { class: 'disclosure__summary-text' });
     return element(
@@ -518,23 +560,23 @@ export function createSettings({ client, onSaved, onDraftChange }) {
       element(
         'div',
         { class: 'general__group' },
-        textField('key_file', 'Placeholder key file', values.key_file, {
-          placeholder: 'Empty: the key that the plugin makes in its data directory',
-          help: 'A file with 64 or more hex characters. The placeholders come from this key.',
+        textField('key_file', t('Placeholder key file', '佔位符金鑰檔案', '占位符密钥文件'), values.key_file, {
+          placeholder: t('Empty: the key that the plugin makes in its data directory', '留空：使用外掛在其資料目錄中產生的金鑰', '留空：使用插件在其数据目录中产生的密钥'),
+          help: t('A file with 64 or more hex characters. The placeholders come from this key.', '含有 64 個以上十六進位字元的檔案。佔位符由這個金鑰產生。', '含有 64 个以上十六进位字元的文件。占位符由这个密钥产生。'),
         }),
         general.keyNote,
       ),
       element(
         'details',
         { class: 'disclosure general__group' },
-        element('summary', { class: 'disclosure__summary' }, element('span', { class: 'disclosure__title' }, 'Limits'), general.limitsSummary),
+        element('summary', { class: 'disclosure__summary' }, element('span', { class: 'disclosure__title' }, t('Limits', '上限', '上限')), general.limitsSummary),
         element(
           'div',
           { class: 'fields disclosure__body' },
           NUMBER_SETTINGS.map((setting) =>
             textField(setting.name, setting.label, values.numbers[setting.name], {
               unit: setting.unit,
-              placeholder: `Default: ${formatNumber(setting.fallback)}`,
+              placeholder: t(`Default: ${formatNumber(setting.fallback)}`, `預設值：${formatNumber(setting.fallback)}`, `默认值：${formatNumber(setting.fallback)}`),
               help: setting.help,
               inputMode: 'numeric',
             }),
@@ -563,13 +605,13 @@ export function createSettings({ client, onSaved, onDraftChange }) {
         },
       },
       element('span', { class: 'switch__track', 'aria-hidden': 'true' }, element('span', { class: 'switch__thumb' })),
-      element('span', { class: 'switch__label' }, 'Show recent secrets'),
+      element('span', { class: 'switch__label' }, t('Show recent secrets', '顯示最近的機密', '显示最近的机密')),
     );
     fields.set('show_recent_secrets', control);
     general.risks = element(
       'details',
       { class: 'disclosure disclosure--plain' },
-      element('summary', { class: 'disclosure__summary' }, element('span', { class: 'disclosure__title' }, 'What the list keeps, and the risks')),
+      element('summary', { class: 'disclosure__summary' }, element('span', { class: 'disclosure__title' }, t('What the list keeps, and the risks', '清單保留的內容與風險', '清单保留的内容与风险'))),
       element(
         'div',
         { class: 'stack disclosure__body' },
@@ -579,15 +621,19 @@ export function createSettings({ client, onSaved, onDraftChange }) {
           element(
             'div',
             null,
-            element('p', { class: 'alert__title' }, 'The list is in memory only'),
+            element('p', { class: 'alert__title' }, t('The list is in memory only', '清單只存在記憶體中', '清单只存在内存中')),
             element(
               'p',
               null,
-              'The plugin keeps the list in its memory and never writes it to disk. ',
-              'The request log of CLIProxyAPI does not record answers of the management API. ',
-              'A row stays until you forget it, or until CLIProxyAPI restarts. ',
-              'The list is also cleared when you turn this off, and when the settings break. ',
-              'It keeps at most 100 secrets that went to the model API unchanged, 300 replaced secrets, and 100 values that were not replaced. A full kind drops its row seen least recently.',
+              t('The plugin keeps the list in its memory and never writes it to disk. ', '外掛只把清單保留在記憶體中，絕不寫入磁碟。', '插件只把清单保留在内存中，绝不写入磁碟。'),
+              t('The request log of CLIProxyAPI does not record answers of the management API. ', 'CLIProxyAPI 的請求日誌不會記錄管理 API 的回應。', 'CLIProxyAPI 的请求日志不会记录管理 API 的响应。'),
+              t('A row stays until you forget it, or until CLIProxyAPI restarts. ', '每一列會保留到你忘記它，或到 CLIProxyAPI 重新啟動為止。', '每一列会保留到你忘记它，或到 CLIProxyAPI 重新启动为止。'),
+              t('The list is also cleared when you turn this off, and when the settings break. ', '關閉這個設定或設定損壞時，清單也會清空。', '关闭这个设置或设置损坏时，清单也会清空。'),
+              t(
+                'It keeps at most 100 secrets that went to the model API unchanged, 300 replaced secrets, and 100 values that were not replaced. A full kind drops its row seen least recently.',
+                '清單最多保留 100 個未經取代就送往模型 API 的機密、300 個已取代的機密，以及 100 個未取代的值。某一類已滿時，會移除最久沒有出現的一列。',
+                '清单最多保留 100 个未经替换就送往模型 API 的机密、300 个已替换的机密，以及 100 个未替换的值。某一类已满时，会移除最久没有出现的一列。',
+              ),
             ),
           ),
         ),
@@ -597,14 +643,42 @@ export function createSettings({ client, onSaved, onDraftChange }) {
           element(
             'div',
             null,
-            element('p', { class: 'alert__title' }, 'It is still a security risk'),
+            element('p', { class: 'alert__title' }, t('It is still a security risk', '這仍有安全風險', '这仍有安全风险')),
             element(
               'ul',
               { class: 'alert__list' },
-              element('li', null, 'Anyone with the management key can read the list. A row stays for the whole run of CLIProxyAPI, which can be weeks.'),
-              element('li', null, 'A part of a secret makes it easier to guess. Each end shows at most 4 characters, and at most a quarter of the value in total.'),
-              element('li', null, 'On a CLIProxyAPI that other people use, you also see parts of their secrets.'),
-              element('li', null, 'The operating system can still write the memory of CLIProxyAPI to swap or to a crash dump.'),
+              element(
+                'li',
+                null,
+                t(
+                  'Anyone with the management key can read the list. A row stays for the whole run of CLIProxyAPI, which can be weeks.',
+                  '任何持有管理金鑰的人都能讀取清單。每一列會保留到 CLIProxyAPI 這次執行結束，可能長達數週。',
+                  '任何持有管理密钥的人都能读取清单。每一列会保留到 CLIProxyAPI 这次运行结束，可能长达数周。',
+                ),
+              ),
+              element(
+                'li',
+                null,
+                t(
+                  'A part of a secret makes it easier to guess. Each end shows at most 4 characters, and at most a quarter of the value in total.',
+                  '機密的片段會讓它更容易被猜出。每一端最多顯示 4 個字元，總共最多顯示值的四分之一。',
+                  '机密的片段会让它更容易被猜出。每一端最多显示 4 个字元，总共最多显示值的四分之一。',
+                ),
+              ),
+              element(
+                'li',
+                null,
+                t('On a CLIProxyAPI that other people use, you also see parts of their secrets.', '在其他人也使用的 CLIProxyAPI 上，你也會看到他們機密的片段。', '在其他人也使用的 CLIProxyAPI 上，你也会看到他们机密的片段。'),
+              ),
+              element(
+                'li',
+                null,
+                t(
+                  'The operating system can still write the memory of CLIProxyAPI to swap or to a crash dump.',
+                  '作業系統仍可能把 CLIProxyAPI 的記憶體寫入置換空間或當機傾印。',
+                  '作业系统仍可能把 CLIProxyAPI 的内存写入置换空间或当机倾印。',
+                ),
+              ),
             ),
           ),
         ),
@@ -620,7 +694,11 @@ export function createSettings({ client, onSaved, onDraftChange }) {
         element(
           'p',
           { class: 'field__help', id: `${id}-help` },
-          'The Overview tab lists the secrets since this was turned on, with only the first and last characters of each, and marks the ones that went to the model API unchanged. Watch rules run only while this is on.',
+          t(
+            'The Overview tab lists the secrets since this was turned on, with only the first and last characters of each, and marks the ones that went to the model API unchanged. Watch rules run only while this is on.',
+            '「總覽」分頁會列出開啟這個設定後的機密，每個只顯示開頭和結尾的字元，並標示未經取代就送往模型 API 的機密。只觀察規則只在這個設定開啟時執行。',
+            '「概览」标签页会列出开启这个设置后的机密，每个只显示开头和结尾的字元，并标示未经替换就送往模型 API 的机密。只观察规则只在这个设置开启时运行。',
+          ),
         ),
       ),
       general.risks,
@@ -657,7 +735,7 @@ export function createSettings({ client, onSaved, onDraftChange }) {
         'label',
         { class: 'field__label', for: id },
         label,
-        options.unit ? element('span', { class: 'visually-hidden' }, `, ${options.unit}`) : null,
+        options.unit ? element('span', { class: 'visually-hidden' }, t(`, ${options.unit}`, `，${options.unit}`, `，${options.unit}`)) : null,
         element('code', null, name),
       ),
       control,
@@ -671,7 +749,8 @@ export function createSettings({ client, onSaved, onDraftChange }) {
       const help = helpNodes.get(setting.name);
       if (!help) continue;
       const current = effective?.[setting.name];
-      help.node.textContent = current === undefined ? help.text : `${help.text} The plugin uses ${formatNumber(current)} now.`;
+      help.node.textContent =
+        current === undefined ? help.text : t(`${help.text} The plugin uses ${formatNumber(current)} now.`, `${help.text}外掛目前使用 ${formatNumber(current)}。`, `${help.text}插件目前使用 ${formatNumber(current)}。`);
     }
   }
 
@@ -755,7 +834,8 @@ export function createSettings({ client, onSaved, onDraftChange }) {
     if (errors.length) {
       localErrors = errors;
       const { inputs } = showSaveErrors();
-      message = { kind: 'error', text: `Fix ${plural(inputs.length, 'marked field')}.` };
+      const count = plural(inputs.length, 'marked field', '個標示的欄位', '个标记的字段');
+      message = { kind: 'error', text: t(`Fix ${count}.`, `請修正 ${count}。`, `请修正 ${count}。`) };
       renderActions();
       return;
     }
@@ -768,11 +848,12 @@ export function createSettings({ client, onSaved, onDraftChange }) {
       if (!check.ok) {
         serverErrors = check.errors;
         const result = showSaveErrors();
+        const count = plural(result.inputs.length, 'marked field', '個標示的欄位', '个标记的字段');
         message = {
           kind: 'error',
           text: result.general.length
-            ? `The plugin cannot use these settings: ${result.general.join(' ')}`
-            : `The plugin cannot use these settings. Fix ${plural(result.inputs.length, 'marked field')}.`,
+            ? t(`The plugin cannot use these settings: ${result.general.join(' ')}`, `外掛無法使用這些設定：${result.general.join(' ')}`, `插件无法使用这些设置：${result.general.join(' ')}`)
+            : t(`The plugin cannot use these settings. Fix ${count}.`, `外掛無法使用這些設定。請修正 ${count}。`, `插件无法使用这些设置。请修正 ${count}。`),
         };
         return;
       }
@@ -782,7 +863,7 @@ export function createSettings({ client, onSaved, onDraftChange }) {
       conflict = null;
       build(formValues(config.value));
       applyWait = { generation, deadline: Date.now() + APPLY_TIMEOUT_MS };
-      message = { kind: 'pending', text: 'Waiting for the plugin to read the new settings…' };
+      message = { kind: 'pending', text: t('Waiting for the plugin to read the new settings…', '正在等待外掛讀取新設定…', '正在等待插件读取新设置…') };
       onSaved();
     } catch (error) {
       if (error.status === 409 || error.status === 412) {
@@ -801,17 +882,28 @@ export function createSettings({ client, onSaved, onDraftChange }) {
     try {
       latest = await client.pluginConfig();
     } catch (error) {
-      message = { kind: 'error', text: `Someone changed config.yaml, and the page cannot read the new version: ${error.message}` };
+      message = {
+        kind: 'error',
+        text: t(
+          `Someone changed config.yaml, and the page cannot read the new version: ${error.message}`,
+          `有人變更了 config.yaml，頁面無法讀取新版本：${error.message}`,
+          `有人变更了 config.yaml，页面无法读取新版本：${error.message}`,
+        ),
+      };
       return;
     }
     const keys = changedKeys(config.value, latest.value);
     conflict = latest;
     message = {
       kind: 'error',
-      text: `Someone changed config.yaml after this page read it${keys.length ? `: ${keys.join(', ')}` : ''}. Your changes are still in the form.`,
+      text: t(
+        `Someone changed config.yaml after this page read it${keys.length ? `: ${keys.join(', ')}` : ''}. Your changes are still in the form.`,
+        `這個頁面讀取 config.yaml 後，有人變更了它${keys.length ? `：${keys.join(', ')}` : ''}。你的變更仍保留在表單中。`,
+        `这个页面读取 config.yaml 后，有人变更了它${keys.length ? `：${keys.join(', ')}` : ''}。你的变更仍保留在表单中。`,
+      ),
       actions: [
-        { label: 'Save mine over theirs', run: saveOverTheirs },
-        { label: 'Discard mine and load theirs', run: load },
+        { label: t('Save mine over theirs', '以我的變更覆寫對方的變更', '以我的变更覆写对方的变更'), run: saveOverTheirs },
+        { label: t('Discard mine and load theirs', '捨棄我的變更並載入對方的版本', '舍弃我的变更并加载对方的版本'), run: load },
       ],
     };
   }
@@ -837,14 +929,21 @@ export function createSettings({ client, onSaved, onDraftChange }) {
     if (current.generation > applyWait.generation) {
       applyWait = null;
       message = current.ok
-        ? { kind: 'success', text: `The plugin uses the new settings since ${formatTime(current.applied_at)}.` }
-        : { kind: 'error', text: `Saved, but the plugin cannot use these settings: ${current.error}` };
+        ? {
+            kind: 'success',
+            text: t(`The plugin uses the new settings since ${formatTime(current.applied_at)}.`, `外掛從 ${formatTime(current.applied_at)} 起使用新設定。`, `插件从 ${formatTime(current.applied_at)} 起使用新设置。`),
+          }
+        : { kind: 'error', text: t(`Saved, but the plugin cannot use these settings: ${current.error}`, `已儲存，但外掛無法使用這些設定：${current.error}`, `已保存，但插件无法使用这些设置：${current.error}`) };
       renderActions();
     } else if (Date.now() > applyWait.deadline) {
       applyWait = null;
       message = {
         kind: 'warning',
-        text: 'Saved to config.yaml, but the plugin has not read it after 30 seconds. Restart CLIProxyAPI to apply it.',
+        text: t(
+          'Saved to config.yaml, but the plugin has not read it after 30 seconds. Restart CLIProxyAPI to apply it.',
+          '已儲存到 config.yaml，但外掛在 30 秒後仍未讀取。請重新啟動 CLIProxyAPI 以套用設定。',
+          '已保存到 config.yaml，但插件在 30 秒后仍未读取。请重新启动 CLIProxyAPI 以套用设置。',
+        ),
       };
       renderActions();
     }

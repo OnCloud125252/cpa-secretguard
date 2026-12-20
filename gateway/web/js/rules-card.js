@@ -1,18 +1,20 @@
 import { historyFor } from './buckets.js';
 import { badge, createPinSlot, element, replaceContent, setChildren } from './dom.js';
 import { formatNumber, formatWindow } from './format.js';
+import { t } from './locale.js';
 
 const PREVIEW_COUNT = 12;
-const RULESET_LABELS = { extra: 'Extra rule', removed: 'Removed' };
+// The keys are ruleset values from the plugin. Other rulesets show their name.
+const RULESET_LABELS = { extra: t('Extra rule', '額外規則', '额外规则'), removed: t('Removed', '已移除', '已移除') };
 // The same order as the ranges of the Trends card.
 const RANGES = [
-  { key: '1h', label: '1 h', seconds: 3600, description: 'in the last hour' },
-  { key: '6h', label: '6 h', seconds: 6 * 3600, description: 'in the last 6 hours' },
-  { key: '24h', label: '24 h', seconds: 24 * 3600, description: 'in the last 24 hours' },
-  { key: '48h', label: '48 h', seconds: 48 * 3600, description: 'in the last 48 hours' },
-  { key: '7d', label: '7 d', seconds: 7 * 86400, description: 'in the last 7 days' },
-  { key: '30d', label: '30 d', seconds: 30 * 86400, description: 'in the last 30 days' },
-  { key: 'start', label: 'Since start', seconds: null, description: 'since the plugin started' },
+  { key: '1h', label: t('1 h', '1 小時', '1 小时'), seconds: 3600, description: t('in the last hour', '最近 1 小時內', '最近 1 小时内') },
+  { key: '6h', label: t('6 h', '6 小時', '6 小时'), seconds: 6 * 3600, description: t('in the last 6 hours', '最近 6 小時內', '最近 6 小时内') },
+  { key: '24h', label: t('24 h', '24 小時', '24 小时'), seconds: 24 * 3600, description: t('in the last 24 hours', '最近 24 小時內', '最近 24 小时内') },
+  { key: '48h', label: t('48 h', '48 小時', '48 小时'), seconds: 48 * 3600, description: t('in the last 48 hours', '最近 48 小時內', '最近 48 小时内') },
+  { key: '7d', label: t('7 d', '7 天', '7 天'), seconds: 7 * 86400, description: t('in the last 7 days', '最近 7 天內', '最近 7 天内') },
+  { key: '30d', label: t('30 d', '30 天', '30 天'), seconds: 30 * 86400, description: t('in the last 30 days', '最近 30 天內', '最近 30 天内') },
+  { key: 'start', label: t('Since start', '自啟動起', '自启动起'), seconds: null, description: t('since the plugin started', '自外掛啟動以來', '自插件启动以来') },
 ];
 const SINCE_START = RANGES[RANGES.length - 1];
 
@@ -61,8 +63,8 @@ export function createRulesCard({ onToggle, onOpenSettings, onClearPin, onRangeC
   const filterInput = element('input', {
     class: 'input',
     type: 'search',
-    placeholder: 'Filter rule IDs',
-    'aria-label': 'Filter rule IDs',
+    placeholder: t('Filter rule IDs', '篩選規則 ID', '筛选规则 ID'),
+    'aria-label': t('Filter rule IDs', '篩選規則 ID', '筛选规则 ID'),
     oninput: (event) => {
       filter = event.target.value;
       render();
@@ -101,9 +103,9 @@ export function createRulesCard({ onToggle, onOpenSettings, onClearPin, onRangeC
     element(
       'header',
       { class: 'card__header' },
-      element('h2', { class: 'card__title' }, 'Rules'),
+      element('h2', { class: 'card__title' }, t('Rules', '規則', '规则')),
       pinSlot.element,
-      element('div', { class: 'segmented', role: 'group', 'aria-label': 'Time range of the rule counts' }, rangeButtons),
+      element('div', { class: 'segmented', role: 'group', 'aria-label': t('Time range of the rule counts', '規則計數的時間範圍', '规则计数的时间范围') }, rangeButtons),
     ),
     element('div', { class: 'toolbar' }, filterInput, element('span', { class: 'toolbar__text' }, aside), element('span', { class: 'toolbar__end' }, toggle)),
     pending,
@@ -119,10 +121,10 @@ export function createRulesCard({ onToggle, onOpenSettings, onClearPin, onRangeC
           element(
             'tr',
             null,
-            element('th', { scope: 'col' }, 'Rule'),
-            element('th', { scope: 'col', class: 'column--source' }, 'Ruleset'),
-            element('th', { scope: 'col' }, 'State'),
-            element('th', { scope: 'col', class: 'numeric' }, 'Secrets replaced'),
+            element('th', { scope: 'col' }, t('Rule', '規則', '规则')),
+            element('th', { scope: 'col', class: 'column--source' }, t('Ruleset', '規則集', '规则集')),
+            element('th', { scope: 'col' }, t('State', '狀態', '状态')),
+            element('th', { scope: 'col', class: 'numeric' }, t('Secrets replaced', '已取代的機密', '已替换的机密')),
           ),
         ),
         body,
@@ -162,7 +164,7 @@ export function createRulesCard({ onToggle, onOpenSettings, onClearPin, onRangeC
   }
 
   function description() {
-    return pinned ? `at ${formatWindow(pinned)}` : range.description;
+    return pinned ? t(`at ${formatWindow(pinned)}`, `於 ${formatWindow(pinned)}`, `于 ${formatWindow(pinned)}`) : range.description;
   }
 
   function render() {
@@ -176,8 +178,12 @@ export function createRulesCard({ onToggle, onOpenSettings, onClearPin, onRangeC
     const totalHits = all.reduce((total, rule) => total + rule.hits, 0);
     const rulesWithHits = all.filter((rule) => rule.hits > 0).length;
     const noun = (count, one, many) => `${formatNumber(count)} ${count === 1 ? one : many}`;
-    aside.textContent = `${noun(totalHits, 'secret', 'secrets')} replaced by ${noun(rulesWithHits, 'rule', 'rules')} ${description()}`;
-    toggle.textContent = showAll ? 'Show the top rules' : `Show all ${formatNumber(all.length)} rules`;
+    aside.textContent = t(
+      `${noun(totalHits, 'secret', 'secrets')} replaced by ${noun(rulesWithHits, 'rule', 'rules')} ${description()}`,
+      `${description()}，${formatNumber(rulesWithHits)} 條規則取代了 ${formatNumber(totalHits)} 個機密`,
+      `${description()}，${formatNumber(rulesWithHits)} 条规则替换了 ${formatNumber(totalHits)} 个机密`,
+    );
+    toggle.textContent = showAll ? t('Show the top rules', '只顯示前幾條規則', '只显示前几条规则') : t(`Show all ${formatNumber(all.length)} rules`, `顯示全部 ${formatNumber(all.length)} 條規則`, `显示全部 ${formatNumber(all.length)} 条规则`);
     toggle.setAttribute('aria-pressed', String(showAll));
     toggle.disabled = Boolean(filter.trim());
 
@@ -188,14 +194,16 @@ export function createRulesCard({ onToggle, onOpenSettings, onClearPin, onRangeC
       element(
         'p',
         { class: 'note' },
-        `${formatNumber(changed)} ${changed === 1 ? 'rule change is' : 'rule changes are'} not saved. `,
-        element('button', { class: 'link-button', type: 'button', onclick: onOpenSettings }, 'Review and save on the Settings tab'),
+        t(`${formatNumber(changed)} ${changed === 1 ? 'rule change is' : 'rule changes are'} not saved. `, `${formatNumber(changed)} 項規則變更尚未儲存。`, `${formatNumber(changed)} 项规则变更尚未保存。`),
+        element('button', { class: 'link-button', type: 'button', onclick: onOpenSettings }, t('Review and save on the Settings tab', '到「設定」分頁檢查並儲存', '到「设置」标签页检查并保存')),
       ),
     );
 
     const { shown, hidden } = visibleRows(all);
     if (shown.length === 0) {
-      emptyCell.textContent = filter.trim() ? 'No rule ID matches the filter.' : `No rule replaced a secret ${description()}.`;
+      emptyCell.textContent = filter.trim()
+        ? t('No rule ID matches the filter.', '沒有符合篩選條件的規則 ID。', '没有符合筛选条件的规则 ID。')
+        : t(`No rule replaced a secret ${description()}.`, `${description()}，沒有規則取代任何機密。`, `${description()}，没有规则替换任何机密。`);
       setChildren(body, [emptyRow]);
     } else {
       setChildren(
@@ -212,7 +220,11 @@ export function createRulesCard({ onToggle, onOpenSettings, onClearPin, onRangeC
       );
     }
     footer.hidden = hidden === 0;
-    footer.textContent = `${formatNumber(hidden)} more ${hidden === 1 ? 'rule' : 'rules'} replaced secrets. Use the filter, or show all rules.`;
+    footer.textContent = t(
+      `${formatNumber(hidden)} more ${hidden === 1 ? 'rule' : 'rules'} replaced secrets. Use the filter, or show all rules.`,
+      `另有 ${formatNumber(hidden)} 條規則取代了機密。請使用篩選，或顯示全部規則。`,
+      `另有 ${formatNumber(hidden)} 条规则替换了机密。请使用筛选，或显示全部规则。`,
+    );
   }
 
   return {
@@ -260,8 +272,8 @@ function createRuleRow(onToggle) {
     element('span', { class: 'switch__track', 'aria-hidden': 'true' }, element('span', { class: 'switch__thumb' })),
     switchLabel,
   );
-  const removed = element('span', { class: 'rule-state__text' }, 'Removed');
-  const notSaved = badge('warning', 'Not saved');
+  const removed = element('span', { class: 'rule-state__text' }, t('Removed', '已移除', '已移除'));
+  const notSaved = badge('warning', t('Not saved', '未儲存', '未保存'));
   const bar = element('div', { class: 'hits__bar' });
   const count = element('span', { class: 'hits__count' });
   const row = element(
@@ -289,8 +301,8 @@ function createRuleRow(onToggle) {
       control.setAttribute('aria-checked', String(!rule.disabledNow));
       control.setAttribute('aria-label', rule.id);
       control.disabled = extra;
-      control.title = extra ? 'To stop an extra rule, remove it on the Settings tab.' : '';
-      switchLabel.textContent = rule.disabledNow ? 'Off' : 'On';
+      control.title = extra ? t('To stop an extra rule, remove it on the Settings tab.', '若要停用額外規則，請在「設定」分頁移除它。', '若要禁用额外规则，请在「设置」标签页移除它。') : '';
+      switchLabel.textContent = rule.disabledNow ? t('Off', '關', '关') : t('On', '開', '开');
       notSaved.hidden = !rule.changed;
       bar.style.width = `${(rule.hits / mostHits) * 100}%`;
       count.textContent = formatNumber(rule.hits);

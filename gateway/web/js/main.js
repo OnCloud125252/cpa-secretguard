@@ -2,6 +2,8 @@ import { createClient } from './api.js';
 import { element, replaceContent } from './dom.js';
 import { elapsed, formatDuration, formatTime } from './format.js';
 import { createKeyStore } from './key.js';
+import { createLanguagePicker } from './language-picker.js';
+import { activeLocale, PRODUCT_NAME, t } from './locale.js';
 import { createOverview } from './overview.js';
 import { createSettings } from './settings.js';
 import { startTheme } from './theme.js';
@@ -72,12 +74,13 @@ const meta = element('span', { class: 'header__meta' });
 const header = element(
   'header',
   { class: 'header' },
-  element('h1', { class: 'header__title' }, 'secretguard', statusBadge),
+  element('h1', { class: 'header__title' }, PRODUCT_NAME, statusBadge),
   meta,
   element(
     'div',
     { class: 'header__actions' },
-    element('button', { class: 'button button--ghost button--small', type: 'button', onclick: refreshAll }, 'Refresh'),
+    createLanguagePicker(),
+    element('button', { class: 'button button--ghost button--small', type: 'button', onclick: refreshAll }, t('Refresh', '重新整理', '刷新')),
     element(
       'button',
       {
@@ -88,9 +91,9 @@ const header = element(
           // The reload asks before it drops unsaved settings.
           location.reload();
         },
-        title: 'Forget the management key in this tab',
+        title: t('Forget the management key in this tab', '清除此分頁的管理金鑰', '清除此标签页中的管理密钥'),
       },
-      'Sign out',
+      t('Sign out', '登出', '退出登录'),
     ),
   ),
 );
@@ -98,18 +101,20 @@ const header = element(
 function renderHeader() {
   const { status } = state;
   if (!status) {
-    replaceContent(statusBadge, element('span', { class: 'badge' }, state.statusError ? 'Status unknown' : 'Loading'));
+    replaceContent(statusBadge, element('span', { class: 'badge' }, state.statusError ? t('Status unknown', '狀態不明', '状态未知') : t('Loading', '載入中', '加载中')));
     meta.textContent = '';
     return;
   }
   replaceContent(
     statusBadge,
     status.config.ok
-      ? element('span', { class: 'badge badge--success badge--dot' }, 'Protecting')
-      : element('span', { class: 'badge badge--error badge--dot' }, 'Blocking all requests'),
+      ? element('span', { class: 'badge badge--success badge--dot' }, t('Protecting', '保護中', '保护中'))
+      : element('span', { class: 'badge badge--error badge--dot' }, t('Blocking all requests', '正在阻擋所有請求', '正在阻止所有请求')),
   );
-  meta.textContent = `v${status.version} · up ${formatDuration(elapsed(status.started_at, status.now))}`;
-  meta.title = `Started ${formatTime(status.started_at)}`;
+  const uptime = formatDuration(elapsed(status.started_at, status.now));
+  const started = formatTime(status.started_at);
+  meta.textContent = `v${status.version} · ${t(`up ${uptime}`, `已執行 ${uptime}`, `已运行 ${uptime}`)}`;
+  meta.title = t(`Started ${started}`, `啟動於 ${started}`, `启动于 ${started}`);
 }
 
 // Only a change of protection is announced, not every refresh.
@@ -119,7 +124,9 @@ function announce() {
   const protecting = state.status ? state.status.config.ok : null;
   if (protecting === null || protecting === state.protecting) return;
   if (state.protecting !== null) {
-    announcer.textContent = protecting ? 'The plugin protects requests again.' : 'The plugin now blocks every request.';
+    announcer.textContent = protecting
+      ? t('The plugin protects requests again.', '外掛已恢復保護請求。', '插件已恢复保护请求。')
+      : t('The plugin now blocks every request.', '外掛目前會阻擋所有請求。', '插件目前会阻止所有请求。');
   }
   state.protecting = protecting;
 }
@@ -144,7 +151,7 @@ const tabButtons = TABS.map((name) =>
         selectTab(TABS[(moves[event.key] + TABS.length) % TABS.length], { focus: true });
       },
     },
-    name === 'overview' ? 'Overview' : 'Settings',
+    name === 'overview' ? t('Overview', '總覽', '概览') : t('Settings', '設定', '设置'),
   ),
 );
 
@@ -190,10 +197,11 @@ function render() {
 }
 
 async function start() {
+  document.documentElement.lang = activeLocale;
   startTheme(() => overview.setTheme());
   document.getElementById('app').append(
     header,
-    element('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Sections' }, tabButtons),
+    element('div', { class: 'tabs', role: 'tablist', 'aria-label': t('Sections', '區段', '区域') }, tabButtons),
     overview.element,
     settings.element,
     announcer,

@@ -1,3 +1,5 @@
+import { activeLocale, t } from './locale.js';
+
 const PAGE_SUFFIX = '/v0/resource/plugins/secretguard/dashboard';
 // A reverse proxy can put CLIProxyAPI under a path prefix. The page keeps it.
 const API_PREFIX = location.pathname.endsWith(PAGE_SUFFIX) ? location.pathname.slice(0, -PAGE_SUFFIX.length) : '';
@@ -31,14 +33,15 @@ export function createClient(keys) {
     for (;;) {
       const headers = new Headers(options.headers);
       headers.set('Authorization', `Bearer ${key}`);
+      headers.set('Accept-Language', activeLocale);
       let response;
       try {
         response = await fetch(API_PREFIX + path, { ...options, headers, cache: 'no-store', credentials: 'omit' });
       } catch {
-        throw new ApiError(0, 'The page cannot reach CLIProxyAPI.');
+        throw new ApiError(0, t('The page cannot reach CLIProxyAPI.', '此頁面無法連線至 CLIProxyAPI。', '此页面无法连接到 CLIProxyAPI。'));
       }
       if (response.status === 401) {
-        key = await keys.replace('CLIProxyAPI did not accept this management key.');
+        key = await keys.replace(t('CLIProxyAPI did not accept this management key.', 'CLIProxyAPI 未接受這個管理金鑰。', 'CLIProxyAPI 未接受此管理密钥。'));
         continue;
       }
       if (response.ok) return response;
@@ -134,7 +137,7 @@ export function createClient(keys) {
       }
       const etag = response.headers.get('ETag');
       if (!etag) {
-        throw new ApiError(0, 'CLIProxyAPI sent no version of config.yaml, so the page cannot save without a risk to overwrite other changes.');
+        throw new ApiError(0, t('CLIProxyAPI sent no version of config.yaml, so the page cannot save without a risk to overwrite other changes.', 'CLIProxyAPI 未提供 config.yaml 的版本。為避免覆寫其他變更，此頁面無法儲存。', 'CLIProxyAPI 未提供 config.yaml 的版本。为避免覆盖其他更改，此页面无法保存。'));
       }
       return { value, etag };
     },
@@ -155,15 +158,15 @@ async function errorMessage(response) {
     const message = parsed?.error?.message ?? parsed?.message ?? parsed?.error;
     // CLIProxyAPI often answers with a code such as read_failed.
     if (typeof message === 'string' && /^[a-z0-9_]+$/.test(message)) {
-      return `CLIProxyAPI answered with HTTP ${response.status} (${message}).`;
+      return t(`CLIProxyAPI answered with HTTP ${response.status} (${message}).`, `CLIProxyAPI 回傳 HTTP ${response.status}（${message}）。`, `CLIProxyAPI 返回 HTTP ${response.status}（${message}）。`);
     }
     if (typeof message === 'string' && message) return message;
   } catch {
     // The body is not JSON.
   }
   if (response.status === 403) {
-    return 'CLIProxyAPI does not allow management from this address. Open the page from localhost, or set remote-management.allow-remote.';
+    return t('CLIProxyAPI does not allow management from this address. Open the page from localhost, or set remote-management.allow-remote.', 'CLIProxyAPI 不允許從此位址管理。請從 localhost 開啟頁面，或設定 remote-management.allow-remote。', 'CLIProxyAPI 不允许从此地址管理。请从 localhost 打开页面，或设置 remote-management.allow-remote。');
   }
-  if (response.status === 404) return 'The management API is off, or this plugin did not register its routes.';
-  return text.trim() || `CLIProxyAPI answered with HTTP ${response.status}.`;
+  if (response.status === 404) return t('The management API is off, or this plugin did not register its routes.', '管理 API 未啟用，或外掛尚未註冊路由。', '管理 API 未启用，或插件尚未注册路由。');
+  return text.trim() || t(`CLIProxyAPI answered with HTTP ${response.status}.`, `CLIProxyAPI 回傳 HTTP ${response.status}。`, `CLIProxyAPI 返回 HTTP ${response.status}。`);
 }

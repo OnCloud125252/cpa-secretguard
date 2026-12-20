@@ -210,7 +210,7 @@ func (n *Notifier) Test(ctx context.Context, webhook Webhook) string {
 		Severity: Info,
 		Time:     n.now(),
 		Title:    "Test message",
-		Text:     "This webhook gets the events of secretguard.",
+		Text:     "This webhook receives SecretGuard events.",
 	}
 	err := n.deliver(ctx, webhook, event, nil)
 	if err == nil {

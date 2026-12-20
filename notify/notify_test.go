@@ -103,7 +103,7 @@ func TestDiscordPayload(t *testing.T) {
 	if got := fields[2].(map[string]any)["value"]; got != "<t:1767322800:f> (<t:1767322800:R>)" {
 		t.Fatalf("time field = %q", got)
 	}
-	if embed["color"].(float64) != float64(discordColors[Critical]) || embed["footer"].(map[string]any)["text"] != "secretguard 1.2.3 on test-host" {
+	if embed["color"].(float64) != float64(discordColors[Critical]) || embed["footer"].(map[string]any)["text"] != "SecretGuard 1.2.3 on test-host" {
 		t.Fatalf("embed = %v", embed)
 	}
 }

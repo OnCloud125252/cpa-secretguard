@@ -57,7 +57,7 @@ func intercept(t *testing.T, plugin *Plugin, method string, request pluginapi.Re
 func TestRegistration(t *testing.T) {
 	plugin := NewPlugin()
 	reply := register(t, plugin, "")
-	if reply.Metadata.Name != Name || !reply.Capabilities.RequestInterceptor || !reply.Capabilities.StreamChunkInterceptor || !reply.Capabilities.ResponseInterceptor || !reply.Capabilities.RequestLifecyclePlugin {
+	if reply.Metadata.Name != DisplayName || !reply.Capabilities.RequestInterceptor || !reply.Capabilities.StreamChunkInterceptor || !reply.Capabilities.ResponseInterceptor || !reply.Capabilities.RequestLifecyclePlugin {
 		t.Fatalf("registration = %+v", reply)
 	}
 	// CLIProxyAPI v8.1.18 validPlugin() drops a plugin when any of these is empty,

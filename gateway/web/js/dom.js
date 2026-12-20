@@ -1,3 +1,5 @@
+import { t } from './locale.js';
+
 // Builds DOM nodes. Text always goes in as text nodes, never as HTML, so data
 // from the server cannot add markup.
 
@@ -113,7 +115,7 @@ export function createPinSlot(format, onClear) {
       }
       const label = format(pinned);
       const hadFocus = slot.contains(document.activeElement);
-      const clear = element('button', { class: 'pin-chip__clear', type: 'button', 'aria-label': `Clear ${label}`, title: 'Show all again', onclick: onClear }, '×');
+      const clear = element('button', { class: 'pin-chip__clear', type: 'button', 'aria-label': t(`Clear ${label}`, `取消選取 ${label}`, `取消选择 ${label}`), title: t('Show all again', '重新顯示全部', '重新显示全部'), onclick: onClear }, '×');
       replaceContent(slot, element('span', { class: 'pin-chip' }, element('span', { class: 'pin-chip__label' }, label), clear));
       if (hadFocus) clear.focus();
     },

@@ -1,6 +1,8 @@
 <div align="center">
 
-# secretguard
+# SecretGuard
+
+**English** · [繁體中文](README.zh-TW.md) · [简体中文](README.zh-CN.md)
 
 CLIProxyAPI plugin that replaces secrets in model API requests with stable placeholders and restores them in responses.
 
@@ -39,16 +41,18 @@ You do not need to add a store source or download a ZIP.
 
 **Install enables the plugin.** Invalid settings can block traffic.
 Back up your CLIProxyAPI configuration and install on a test instance first.
-To undo a new install, uninstall `secretguard` in the management center.
+To undo a new install, uninstall SecretGuard in the management center.
 Uninstalling removes the plugin's settings and stops protection for new requests.
 It cannot undo requests already sent.
 
 1. Open **Plugin Store** in the CLIProxyAPI management center.
-2. Find `secretguard` and select **Install**.
+2. Find SecretGuard and select **Install**.
+   The store uses the plugin ID `secretguard`.
 3. Open [the dashboard](http://127.0.0.1:8317/v0/resource/plugins/secretguard/dashboard) and enter your management key.
 4. Check that the dashboard shows **Protecting**.
 
-No placeholder key setup is required for a first install. See [Placeholder key](#placeholder-key).
+No placeholder key setup is required for a first install.
+See [Placeholder key](#placeholder-key).
 
 ### Install from the command line
 
@@ -118,18 +122,22 @@ A separate set of newer sessions checks v1.0.0 on different traffic.
 | v1.0.0, newer sessions | 15,428 | 8 | 0.001% |
 
 On the same snapshot, v1.0.0 flagged 37,831 requests, up from 32,420.
-It also broke 17 more prefixes. The newer sample is separate and does not show a version-to-version gain.
+It also broke 17 more prefixes.
+The newer sample is separate and does not show a version-to-version gain.
 
 In a separate December 11 replay, [`privacygateway` v0.1.8](https://github.com/modifiMou/cpa-privacygateway/releases/tag/v0.1.8) lost 98.6% of history bytes by that replay's estimate.
 Its [per-request random placeholder prefix](https://github.com/modifiMou/cpa-privacygateway/blob/v0.1.8/redact/mapping.go#L50-L80) changes the masked text each time.
 Its [default 1 MiB body limit](https://github.com/modifiMou/cpa-privacygateway/blob/v0.1.8/config.go#L61-L73) rejected 57,014 of 171,270 requests in that run.
-That run used a different sample and method. It was not a head-to-head benchmark.
+That run used a different sample and method.
+It was not a head-to-head benchmark.
 
 ### Placeholder key
 
-The placeholder key makes placeholder IDs stable. It is not your CLIProxyAPI management key or your model API key.
+The placeholder key makes placeholder IDs stable.
+It is not your CLIProxyAPI management key or your model API key.
 
-- **Default.** Leave `key_file` unset. The plugin creates and reuses `<plugins.dir>/data/secretguard/key`.
+- **Default.** Leave `key_file` unset.
+  The plugin creates and reuses `<plugins.dir>/data/secretguard/key`.
   If you run CLIProxyAPI in a container, keep the plugin data directory on a persistent volume.
 - **Custom file.** Use `key_file` if you manage the key outside the plugin directory.
   Generate 32 random bytes and store them as 64 hex characters in a file that only authorized accounts can read.
@@ -138,7 +146,8 @@ The placeholder key makes placeholder IDs stable. It is not your CLIProxyAPI man
 **`key_file` changes the key source.** The plugin blocks model requests if it cannot read the file or the key format is invalid.
 Back up the current key and test the new path on a test instance before you change production.
 A different key changes placeholder IDs and can cause upstream prompt cache misses.
-To undo the change, restore the previous key and setting. This does not restore upstream cache entries that have expired.
+To undo the change, restore the previous key and setting.
+This does not restore upstream cache entries that have expired.
 
 In **Settings → General → Placeholder key file**, enter the file path.
 Select **Save**.
@@ -151,7 +160,8 @@ plugins:
       key_file: /run/secrets/secretguard-key
 ```
 
-Use a path that the CLIProxyAPI process can read. In a container, use the path inside the container.
+Use a path that the CLIProxyAPI process can read.
+In a container, use the path inside the container.
 After the change applies, check for **Protecting** on the dashboard.
 
 ### Rules
@@ -179,6 +189,14 @@ For example, subscribe a webhook to `protection_lost` and `protection_restored` 
 Use the webhook test button in **Settings** to check delivery.
 Webhook events do not contain the original secret values.
 See the [event types](notify/event.go).
+
+### Dashboard language
+
+The dashboard is available in English, 繁體中文 (Traditional Chinese), and 简体中文 (Simplified Chinese).
+By default, it uses the language preference of your browser.
+If the browser lists none of these languages, the dashboard shows English.
+To change the language, select English, 繁體中文, or 简体中文 in the dashboard language chooser.
+The dashboard remembers your choice in that browser.
 
 ## Why SecretGuard?
 

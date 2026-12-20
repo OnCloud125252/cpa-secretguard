@@ -1,5 +1,6 @@
 import { badge, card, element, replaceContent } from './dom.js';
 import { formatNumber } from './format.js';
+import { t } from './locale.js';
 
 // The tester of the Settings tab. It shows what the plugin does with a text,
 // with the settings in the form, and runs again after each change of the text
@@ -10,11 +11,11 @@ import { formatNumber } from './format.js';
 const KIND = { replaced: 'replaced', allowed: 'kept', too_short: 'kept', rule_off: 'watch', watch: 'watch' };
 
 function outcome(finding) {
-  if (finding.reason === 'allowed') return ['The allow rule ', element('code', null, finding.allow), ' covers it.'];
-  if (finding.reason === 'too_short') return 'Shorter than the shortest secret.';
-  if (finding.reason === 'rule_off') return 'The rule is off. The list of recent secrets shows it.';
-  if (finding.reason === 'watch') return 'Only a watch rule finds it. The list of recent secrets shows it.';
-  return 'Goes to the model API as a placeholder.';
+  if (finding.reason === 'allowed') return [t('The allow rule ', '允許規則 ', '允许规则 '), element('code', null, finding.allow), t(' covers it.', ' 涵蓋了這個值。', ' 涵盖了这个值。')];
+  if (finding.reason === 'too_short') return t('Shorter than the shortest secret.', '比最短機密還短。', '比最短机密还短。');
+  if (finding.reason === 'rule_off') return t('The rule is off. The list of recent secrets shows it.', '這條規則已關閉。最近的機密清單會顯示它。', '这条规则已关闭。最近的机密清单会显示它。');
+  if (finding.reason === 'watch') return t('Only a watch rule finds it. The list of recent secrets shows it.', '只有只觀察規則找到它。最近的機密清單會顯示它。', '只有只观察规则找到它。最近的机密清单会显示它。');
+  return t('Goes to the model API as a placeholder.', '以佔位符送往模型 API。', '以占位符送往模型 API。');
 }
 
 // highlight returns the text with a mark on each finding. A part of the text
@@ -41,13 +42,13 @@ export function createTester({ onInput, onRuleClick }) {
     id: 'test-value',
     rows: 5,
     spellcheck: 'false',
-    placeholder: 'Paste text with a value to check, such as a log line or a config line.',
+    placeholder: t('Paste text with a value to check, such as a log line or a config line.', '貼上含有要檢查之值的文字，例如一行日誌或設定。', '贴上含有要检查之值的文字，例如一行日志或设置。'),
     'aria-describedby': 'test-value-help',
     oninput: () => onInput(),
   });
   const draftBadge = element('span');
   const summary = element('p', { class: 'tester__summary', role: 'status' });
-  const preview = element('pre', { class: 'tester__preview', 'aria-label': 'The text with each finding marked' });
+  const preview = element('pre', { class: 'tester__preview', 'aria-label': t('The text with each finding marked', '標示出每個發現的文字', '标示出每个发现的文字') });
   const results = element('ul', { class: 'findings' });
   preview.hidden = true;
 
@@ -83,13 +84,16 @@ export function createTester({ onInput, onRuleClick }) {
     const counts = { replaced: 0, kept: 0, watch: 0 };
     for (const finding of findings) counts[KIND[finding.reason] ?? 'replaced'] += 1;
     if (!findings.length) {
-      setSummary('No rule finds a secret in this text.');
+      setSummary(t('No rule finds a secret in this text.', '沒有規則在這段文字中找到機密。', '没有规则在这段文字中找到机密。'));
     } else {
+      const replaced = formatNumber(counts.replaced);
+      const watched = formatNumber(counts.watch);
+      const kept = formatNumber(counts.kept);
       setSummary(
         [
-          counts.replaced ? badge('success', `${formatNumber(counts.replaced)} replaced`) : null,
-          counts.watch ? badge('warning', `${formatNumber(counts.watch)} sent unchanged`) : null,
-          counts.kept ? badge('', `${formatNumber(counts.kept)} not replaced`) : null,
+          counts.replaced ? badge('success', t(`${replaced} replaced`, `已取代 ${replaced} 個`, `已替换 ${replaced} 个`)) : null,
+          counts.watch ? badge('warning', t(`${watched} sent unchanged`, `${watched} 個未經取代送出`, `${watched} 个未经替换送出`)) : null,
+          counts.kept ? badge('', t(`${kept} not replaced`, `${kept} 個未取代`, `${kept} 个未替换`)) : null,
         ]
           .filter(Boolean)
           .flatMap((node) => [node, ' ']),
@@ -106,7 +110,7 @@ export function createTester({ onInput, onRuleClick }) {
           element(
             'span',
             { class: 'findings__rule' },
-            element('button', { class: 'link-button mono', type: 'button', title: 'Show this rule in the form', onclick: () => onRuleClick(finding.rule) }, finding.rule),
+            element('button', { class: 'link-button mono', type: 'button', title: t('Show this rule in the form', '在表單中顯示這條規則', '在表单中显示这条规则'), onclick: () => onRuleClick(finding.rule) }, finding.rule),
           ),
           element('span', { class: 'findings__outcome' }, outcome(finding)),
         );
@@ -116,7 +120,7 @@ export function createTester({ onInput, onRuleClick }) {
 
   return {
     element: card(
-      'Test a text',
+      t('Test a text', '測試文字', '测试文字'),
       draftBadge,
       element(
         'div',
@@ -124,12 +128,16 @@ export function createTester({ onInput, onRuleClick }) {
         element(
           'div',
           { class: 'field' },
-          element('label', { class: 'field__label visually-hidden', for: 'test-value' }, 'Text to check'),
+          element('label', { class: 'field__label visually-hidden', for: 'test-value' }, t('Text to check', '要檢查的文字', '要检查的文字')),
           value,
           element(
             'p',
             { class: 'field__help', id: 'test-value-help' },
-            'The test runs as you type, with the settings in the form. CLIProxyAPI checks the text and does not keep it.',
+            t(
+              'The test runs as you type, with the settings in the form. CLIProxyAPI checks the text and does not keep it.',
+              '測試會在你輸入時以表單中的設定執行。CLIProxyAPI 會檢查文字，但不會保留。',
+              '测试会在你输入时以表单中的设置运行。CLIProxyAPI 会检查文字，但不会保留。',
+            ),
           ),
         ),
         summary,
@@ -140,7 +148,7 @@ export function createTester({ onInput, onRuleClick }) {
     text: () => value.value,
     focus: () => value.focus(),
     setDraft(dirty) {
-      replaceContent(draftBadge, dirty ? badge('warning', 'With unsaved changes') : null);
+      replaceContent(draftBadge, dirty ? badge('warning', t('With unsaved changes', '含未儲存的變更', '含未保存的变更')) : null);
     },
     setEmpty() {
       clear();
@@ -156,7 +164,7 @@ export function createTester({ onInput, onRuleClick }) {
     setProblem(text) {
       summary.classList.remove('tester__summary--pending');
       clear();
-      setSummary(badge('error', 'Not tested'), ' ', text);
+      setSummary(badge('error', t('Not tested', '未測試', '未测试')), ' ', text);
     },
   };
 }

@@ -1,6 +1,7 @@
 // The list of recent secrets without DOM code, so it can be tested in Node.
 
 import { formatNumber } from './format.js';
+import { t } from './locale.js';
 
 const PLACEHOLDER_PREFIX = '[[SECRET_';
 const ID_CHARACTERS = /^[A-Z2-7]+$/;
@@ -51,22 +52,24 @@ export function pinnedBeforeList(pinned, sinceSeconds) {
 // droppedText names the rows that full kinds dropped, or returns ''.
 export function droppedText(dropped, limits) {
   const parts = [
-    [dropped?.exposed, limits?.exposed, 'sent unchanged'],
-    [dropped?.replaced, limits?.replaced, 'replaced'],
-    [dropped?.not_replaced, limits?.not_replaced, 'not replaced'],
+    [dropped?.exposed, limits?.exposed, t('sent unchanged', '原樣送出', '原样送出')],
+    [dropped?.replaced, limits?.replaced, t('replaced', '已取代', '已替换')],
+    [dropped?.not_replaced, limits?.not_replaced, t('not replaced', '未取代', '未替换')],
   ]
     .filter(([count]) => count > 0)
-    .map(([count, limit, label]) => `${formatNumber(count)} ${label} (it keeps ${formatNumber(limit)})`);
+    .map(([count, limit, label]) =>
+      t(`${formatNumber(count)} ${label} (it keeps ${formatNumber(limit)})`, `${label} ${formatNumber(count)} 列（上限 ${formatNumber(limit)} 列）`, `${label} ${formatNumber(count)} 列（上限 ${formatNumber(limit)} 列）`),
+    );
   if (parts.length === 0) return '';
-  return `The list was full, so it dropped the rows seen least recently: ${parts.join(', ')}.`;
+  return t(`The list was full, so it dropped the rows seen least recently: ${parts.join(', ')}.`, `清單已滿，因此移除了最久未出現的列：${parts.join('、')}。`, `清单已满，因此移除了最久未出现的列：${parts.join('、')}。`);
 }
 
 // maskedValue describes the characters that the plugin kept of a value.
 export function maskedValue(item) {
   if (item.head || item.tail) return { shown: true, text: `${item.head}…${item.tail}` };
   // The plugin keeps no characters of a PEM block: its ends are fixed lines.
-  if (/(?:^|\/)private-key$/.test(item.rule)) return { shown: false, text: 'Private key' };
-  return { shown: false, text: 'Too short to show' };
+  if (/(?:^|\/)private-key$/.test(item.rule)) return { shown: false, text: t('Private key', '私密金鑰', '私密密钥') };
+  return { shown: false, text: t('Too short to show', '太短，無法顯示', '太短，无法显示') };
 }
 
 // The opaque fields, grouped by what they hold. why tells why the plugin
@@ -74,33 +77,38 @@ export function maskedValue(item) {
 const FIELD_KINDS = [
   {
     fields: ['thinking', 'redacted_thinking'],
-    label: 'thinking text',
-    why: 'Claude signs its thinking text, and the model API rejects a request in which that text changed.',
+    label: t('thinking text', '思考文字', '思考文字'),
+    why: t('Claude signs its thinking text, and the model API rejects a request in which that text changed.', 'Claude 會為思考文字簽章，若文字有變更，模型 API 會拒絕該請求。', 'Claude 会为思考文字签章，若文字有变更，模型 API 会拒绝该请求。'),
   },
   {
     fields: ['reasoning', 'reasoning_content', 'reasoning_text', 'reasoning_details'],
-    label: 'reasoning text',
-    why: 'Providers check reasoning text against the answer that made it, so the plugin never changes it.',
+    label: t('reasoning text', '推理文字', '推理文字'),
+    why: t('Providers check reasoning text against the answer that made it, so the plugin never changes it.', '供應商會將推理文字與產生它的回答比對，因此外掛不會變更它。', '供应商会将推理文字与产生它的回答比对，因此插件不会变更它。'),
   },
   {
     fields: ['thought'],
-    label: 'a thought part',
-    why: 'Gemini checks thought parts with a thought signature, and rejects a request in which they changed.',
+    label: t('a thought part', '思考區塊', '思考区块'),
+    why: t('Gemini checks thought parts with a thought signature, and rejects a request in which they changed.', 'Gemini 會用思考簽章檢查思考區塊，若區塊有變更，會拒絕該請求。', 'Gemini 会用思考签章检查思考区块，若区块有变更，会拒绝该请求。'),
   },
   {
     fields: ['signature', 'thinkingSignature', 'thoughtSignature', 'thought_signature'],
-    label: 'a signature',
-    why: 'The model API checks signatures, so the plugin never changes them.',
+    label: t('a signature', '簽章', '签章'),
+    why: t('The model API checks signatures, so the plugin never changes them.', '模型 API 會檢查簽章，因此外掛不會變更它。', '模型 API 会检查签章，因此插件不会变更它。'),
   },
   {
     fields: ['encrypted_content'],
-    label: 'encrypted reasoning',
-    why: 'Only the provider can read and check encrypted reasoning, so the plugin never changes it.',
+    label: t('encrypted reasoning', '加密推理', '加密推理'),
+    why: t('Only the provider can read and check encrypted reasoning, so the plugin never changes it.', '只有供應商能讀取並檢查加密推理，因此外掛不會變更它。', '只有供应商能读取并检查加密推理，因此插件不会变更它。'),
   },
 ];
 
 function fieldKind(field) {
-  return FIELD_KINDS.find((kind) => kind.fields.includes(field)) ?? { label: `the ${field} field`, why: 'The plugin never changes this field.' };
+  return (
+    FIELD_KINDS.find((kind) => kind.fields.includes(field)) ?? {
+      label: t(`the ${field} field`, `${field} 欄位`, `${field} 字段`),
+      why: t('The plugin never changes this field.', '外掛不會變更此欄位。', '插件不会变更此字段。'),
+    }
+  );
 }
 
 // exposure explains a secret that went upstream unchanged: each kind of field
@@ -118,10 +126,10 @@ export function exposure(item) {
 
 // STATES are the filters of the list, by state of a row.
 export const STATES = [
-  { key: 'all', label: 'All' },
-  { key: 'exposed', label: 'Sent unchanged' },
-  { key: 'not_replaced', label: 'Not replaced' },
-  { key: 'replaced', label: 'Replaced' },
+  { key: 'all', label: t('All', '全部', '全部') },
+  { key: 'exposed', label: t('Sent unchanged', '原樣送出', '原样送出') },
+  { key: 'not_replaced', label: t('Not replaced', '未取代', '未替换') },
+  { key: 'replaced', label: t('Replaced', '已取代', '已替换') },
 ];
 
 export function stateOf(item) {
@@ -135,8 +143,12 @@ export function withState(items, state) {
 }
 
 const BUNDLED_WATCH = {
-  'secretguard-watch/assignment': 'It comes after a key name that sounds like a secret, such as PASSWORD= or api_key:.',
-  'secretguard-watch/high-entropy': 'It is a long random string, as generated keys are.',
+  'secretguard-watch/assignment': t(
+    'It comes after a key name that sounds like a secret, such as PASSWORD= or api_key:.',
+    '它出現在看似機密的鍵名之後，例如 PASSWORD= 或 api_key:。',
+    '它出现在看似机密的键名之后，例如 PASSWORD= 或 api_key:。',
+  ),
+  'secretguard-watch/high-entropy': t('It is a long random string, as generated keys are.', '它是一段很長的隨機字串，就像產生的金鑰。', '它是一段很长的随机字符串，就像产生的密钥。'),
 };
 
 // missReason explains a value that went upstream because no rule replaced it.
@@ -145,18 +157,22 @@ export function missReason(item) {
   switch (item.not_replaced) {
     case 'too_short':
       return {
-        why: `The rule ${item.rule} found it, but it is shorter than the shortest secret (min_length).`,
-        fix: 'Lower min_length on the Settings tab. A low value also replaces short words.',
+        why: t(
+          `The rule ${item.rule} found it, but it is shorter than the shortest secret (min_length).`,
+          `規則 ${item.rule} 找到了它，但它比最短機密長度（min_length）還短。`,
+          `规则 ${item.rule} 找到了它，但它比最短机密长度（min_length）还短。`,
+        ),
+        fix: t('Lower min_length on the Settings tab. A low value also replaces short words.', '在「設定」分頁調低 min_length。值太低也會取代短字詞。', '在「设置」标签页调低 min_length。值太低也会替换短字词。'),
       };
     case 'rule_off':
       return {
-        why: `The replace rule ${item.rule} found it, but the settings turn this rule off.`,
-        fix: 'Turn the rule on again.',
+        why: t(`The replace rule ${item.rule} found it, but the settings turn this rule off.`, `取代規則 ${item.rule} 找到了它，但設定已關閉此規則。`, `替换规则 ${item.rule} 找到了它，但设置已关闭此规则。`),
+        fix: t('Turn the rule on again.', '重新開啟此規則。', '重新开启此规则。'),
       };
     default:
       return {
-        why: BUNDLED_WATCH[item.rule] ?? `The watch rule ${item.rule} found it.`,
-        fix: 'Add a replace rule that finds it, so the plugin replaces it from now on.',
+        why: BUNDLED_WATCH[item.rule] ?? t(`The watch rule ${item.rule} found it.`, `監看規則 ${item.rule} 找到了它。`, `监看规则 ${item.rule} 找到了它。`),
+        fix: t('Add a replace rule that finds it, so the plugin replaces it from now on.', '新增能找到它的取代規則，外掛之後就會取代它。', '新增能找到它的替换规则，插件之后就会替换它。'),
       };
   }
 }

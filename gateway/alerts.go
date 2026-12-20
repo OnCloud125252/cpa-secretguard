@@ -268,7 +268,7 @@ func protectionLostEvent(now time.Time, err error) *notify.Event {
 		Time:     now,
 		Title:    "Blocking every request: settings error",
 		Text:     "No request goes to the model API until the settings work.",
-		Action:   "Fix the error on the Settings tab of the secretguard page, or in config.yaml.",
+		Action:   "Fix the error on the Settings tab of the SecretGuard dashboard, or in config.yaml.",
 		Fields:   []notify.Field{{Name: "Error", Value: err.Error(), Code: true}},
 		Details:  map[string]any{"error": err.Error()},
 	}
@@ -385,7 +385,7 @@ func blockedEvent(now time.Time, window batchWindow, byCode map[string]uint64) n
 	// Bad JSON and a large body are errors of the client. Only an internal
 	// error needs a person.
 	if byCode[codeInternal] > 0 {
-		event.Action = "Report the internal errors as a bug, with the secretguard lines of the CLIProxyAPI log."
+		event.Action = "Report the internal errors as a bug, with the SecretGuard lines from the CLIProxyAPI log."
 	}
 	return event
 }

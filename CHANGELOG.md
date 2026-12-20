@@ -1,6 +1,6 @@
 # Changelog
 
-All releases of cpa-secretguard are in this file.
+All releases of SecretGuard are in this file.
 The newest release is at the top.
 
 ## [1.0.0] - 2026-12-21

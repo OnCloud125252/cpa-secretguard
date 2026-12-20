@@ -1,4 +1,4 @@
-# Contributing to cpa-secretguard
+# Contributing to SecretGuard
 
 Report bugs and ask questions in [GitHub Issues](https://github.com/OnCloud125252/cpa-secretguard/issues).
 Do not put real secrets in an issue, a test, or a commit.
