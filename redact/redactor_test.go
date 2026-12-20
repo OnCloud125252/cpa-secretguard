@@ -97,6 +97,28 @@ func TestRedactClaudeRequest(t *testing.T) {
 	}
 }
 
+// A tool call that writes a JSON file holds the file as an escaped string in
+// its arguments, the only place of the secret in the request. The secret is an
+// old Google client secret without the GOCSPX- prefix, which only the key
+// name points to.
+func TestRedactJSONFileInToolCall(t *testing.T) {
+	redactor := newTestRedactor(t)
+	secret := fake.Random(12, 24)
+	file := mustJSON(t, map[string]any{"installed": map[string]any{"client_id": "app", "client_secret": secret}})
+	arguments := mustJSON(t, map[string]any{"path": "client_secret.json", "content": string(file)})
+	body := mustJSON(t, map[string]any{"messages": []any{map[string]any{
+		"role":       "assistant",
+		"tool_calls": []any{map[string]any{"id": "call", "type": "function", "function": map[string]any{"name": "write", "arguments": string(arguments)}}},
+	}}})
+	result, err := redactTest(redactor, "caller", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(result.Body, []byte(secret)) || result.Replaced != 1 {
+		t.Fatalf("the secret in the escaped file must be replaced: %+v\n%s", result.RequestResult, result.Body)
+	}
+}
+
 func TestPlaceholdersAreStable(t *testing.T) {
 	secret := fake.GitHubToken(11)
 	body := claudeRequest(t, secret)
@@ -477,7 +499,7 @@ func newWatchRedactor(t *testing.T, options detect.Options) *Redactor {
 
 func TestWatchListsValuesThatAreNotReplaced(t *testing.T) {
 	redactor := newWatchRedactor(t, detect.Options{Replace: detect.Section{Rulesets: []detect.Ruleset{{Name: detect.BundledGitleaks, Disabled: []string{"aws-access-token"}}}}})
-	github, aws, password := fake.GitHubToken(50), fake.AWSKeyID(51), "Tr0ub4dor-3x"
+	github, aws, password := fake.GitHubToken(50), fake.AWSKeyID(51), "CorrectHorseStaple"
 	body := mustJSON(t, map[string]any{"messages": []any{
 		map[string]any{"role": "user", "content": "GITHUB_TOKEN=" + github + "\nAWS_KEY_ID=" + aws + "\nDB_PASSWORD=" + password},
 	}})
@@ -511,7 +533,7 @@ func TestWatchListsValuesThatAreNotReplaced(t *testing.T) {
 
 func TestWithoutWatchNoMisses(t *testing.T) {
 	redactor := newTestRedactor(t)
-	result, err := redactTest(redactor, "caller", mustJSON(t, map[string]any{"content": "DB_PASSWORD=Tr0ub4dor-3x"}))
+	result, err := redactTest(redactor, "caller", mustJSON(t, map[string]any{"content": "DB_PASSWORD=CorrectHorseStaple"}))
 	if err != nil {
 		t.Fatal(err)
 	}

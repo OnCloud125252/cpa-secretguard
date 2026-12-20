@@ -4,6 +4,8 @@
 // rules. An Engine compiles the rules of each section, replace, allow, and
 // watch, into one detector. A Set filters the findings of a detector, so a new
 // kind of detector (for example personal data) only has to implement Detector.
+// A Set also scans each text without its escapes and percent-encoding, see
+// views.
 package detect
 
 import (
@@ -78,10 +80,15 @@ func (s *Set) inspect(text string, withMisses bool) ([]Finding, []Miss) {
 	if s.skip != nil {
 		skipSpans = s.skip.FindAllStringIndex(text, -1)
 	}
-	allowed := s.allowed(text)
+	texts := views(text)
+	allowed := s.allowed(texts)
 	byValue := map[string]string{}
 	missed := map[string]Miss{}
-	for _, finding := range s.detector.Detect(text) {
+	var detected []Finding
+	for _, view := range texts {
+		detected = append(detected, s.detector.Detect(view)...)
+	}
+	for _, finding := range detected {
 		reason, detail, ok := s.check(text, finding.Value, skipSpans, allowed)
 		if !ok {
 			continue
@@ -116,9 +123,9 @@ func (s *Set) inspect(text string, withMisses bool) ([]Finding, []Miss) {
 }
 
 // allowed returns a function that names the allow rule whose match covers a
-// value. The allow rules run once per text, and only when there is a value
-// to check.
-func (s *Set) allowed(text string) func(value string) string {
+// value. The allow rules run once on each view of a text, and only when there
+// is a value to check.
+func (s *Set) allowed(texts []string) func(value string) string {
 	var matches []Finding
 	scanned := false
 	return func(value string) string {
@@ -126,7 +133,10 @@ func (s *Set) allowed(text string) func(value string) string {
 			return ""
 		}
 		if !scanned {
-			matches, scanned = s.allow.Detect(text), true
+			for _, view := range texts {
+				matches = append(matches, s.allow.Detect(view)...)
+			}
+			scanned = true
 			sort.Slice(matches, func(i, j int) bool { return matches[i].Rule < matches[j].Rule })
 		}
 		for _, match := range matches {
@@ -139,10 +149,11 @@ func (s *Set) allowed(text string) func(value string) string {
 }
 
 // check tells whether a value counts: ok is false for a value that is not a
-// value at all, such as one inside a placeholder. A value that counts but is
-// not replaced gets a reason.
+// value at all, such as one inside a placeholder, and for a value of a decoded
+// view that the text does not hold unchanged. A value that counts but is not
+// replaced gets a reason.
 func (s *Set) check(text, value string, skipSpans [][]int, allowed func(string) string) (reason, detail string, ok bool) {
-	if value == "" || strings.TrimSpace(value) != value || !s.outsideSkip(text, value, skipSpans) {
+	if value == "" || strings.TrimSpace(value) != value || !strings.Contains(text, value) || !s.outsideSkip(text, value, skipSpans) {
 		return "", "", false
 	}
 	if rule := allowed(value); rule != "" {

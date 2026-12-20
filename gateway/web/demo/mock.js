@@ -94,7 +94,10 @@
   // The bundled rulesets, by name, with the IDs of their rules.
   const BUNDLED = {
     gitleaks: GITLEAKS_RULES,
-    secretguard: ['sk-prefixed-key', 'jwt-any-boundary', 'url-credentials', 'private-key'],
+    secretguard: [
+      'sk-prefixed-key', 'jwt-any-boundary', 'url-credentials', 'private-key',
+      'google-oauth-client-secret', 'secret-hex64', 'password-assignment', 'generic-assignment',
+    ],
     'secretguard-watch': ['assignment', 'high-entropy'],
   };
   const DEFAULT_RULESETS = { replace: ['gitleaks', 'secretguard'], allow: [], watch: ['secretguard-watch'] };

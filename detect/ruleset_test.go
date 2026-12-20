@@ -104,7 +104,7 @@ func TestRuleIDsKeepTheOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(ids, []string{"sk-prefixed-key", "jwt-any-boundary", "url-credentials", "private-key"}) {
+	if !slices.Equal(ids, []string{"sk-prefixed-key", "jwt-any-boundary", "url-credentials", "private-key", "google-oauth-client-secret", "secret-hex64", "password-assignment", "generic-assignment"}) {
 		t.Fatalf("ids = %v", ids)
 	}
 }

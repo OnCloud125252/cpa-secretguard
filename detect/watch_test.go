@@ -16,7 +16,9 @@ func detectWatch(t *testing.T, options Options, text string) map[string]Miss {
 }
 
 func TestWatchAssignment(t *testing.T) {
-	password := "Tr0ub4dor&3x"
+	// secretguard/password-assignment replaces a password with a digit or a
+	// symbol, so only a password of letters only is left for the watch.
+	password := "CorrectHorseStaple"
 	found := detectWatch(t, Options{}, "DB_PASSWORD="+password+"\nAPI_TOKEN=${API_TOKEN}\npassword: changeme\nconfig.api_key = settings.api_key")
 	if found[password].Rule != WatchAssignment || found[password].Reason != MissWatch {
 		t.Fatalf("the password is not found: %+v", found)

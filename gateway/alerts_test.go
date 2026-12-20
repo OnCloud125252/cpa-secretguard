@@ -162,7 +162,7 @@ func TestWebhooksGetBatches(t *testing.T) {
 	}
 	register(t, plugin, "key_file: "+writeKey(t, strings.Repeat("0f", 32))+"\nshow_recent_secrets: true\n"+webhookLines(server.URL))
 
-	exposed, password := fake.GitHubToken(70), "Tr0ub4dor-3x"
+	exposed, password := fake.GitHubToken(70), "CorrectHorseStaple"
 	body := `{"messages":[{"role":"user","content":` + quote("token "+exposed+" DB_PASSWORD="+password) + `},` +
 		`{"role":"assistant","content":[{"type":"thinking","thinking":` + quote("the token "+exposed) + `,"signature":"sig"}]}]}`
 	for _, id := range []string{"first", "second"} {
