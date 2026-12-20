@@ -17,12 +17,18 @@ func TestLeakedForms(t *testing.T) {
 	ownToken := fake.Random(4, 8) + "own-" + fake.Random(5, 20)
 	useToken := fake.Random(6, 8) + "use-" + fake.Random(7, 20)
 	urlToken := fake.Random(8, 32)
+	// The gitleaks rule drops this value for its stopword admin, and its
+	// digits inside make it no name in camel case.
+	camelToken := "Kq7" + "Admin4" + "Zr9Wp2Lm5"
+	wordPassword := "password" + "123!"
 	cases := map[string]struct{ text, want string }{
 		"env line continuation":        {"docker run \\\n  -e TF_VAR_google_oauth_client_secret=" + google + "\\\n  -e NEXT=1", google},
 		"line continuation at end":     {"OUTLINE_GOOGLE_CLIENT_SECRET=" + google + "\\", google},
 		"hex secret line continuation": {"  -e ATT_RO_SECRET=" + hex64 + "\\\n  -e ATT_RW_SECRET=x", hex64},
 		"password with symbols":        {"OPENSEARCH_PASSWORD=" + password, password},
 		"password in JSON":             {`{"user": "writer", "password": "` + password + `"}`, password},
+		"password with a word":         {"DB_PASSWORD=" + wordPassword, wordPassword},
+		"token in camel case":          {"api_key=" + camelToken, camelToken},
 		"stopword own-":                {"token=" + ownToken, ownToken},
 		"stopword use-":                {"complete_token=" + useToken, useToken},
 		"percent-encoded URL":          {"https://app.test/confirm?next=%2Fdone%3Ftoken%3D" + urlToken + "%26mode%3Demail", urlToken},
@@ -102,11 +108,13 @@ func TestDecodedViewValueMustBeInText(t *testing.T) {
 
 func TestDecodedViewAllowRule(t *testing.T) {
 	value := fake.Random(12, 24)
-	set := newTestSet(t, Options{
-		Replace: Section{Rulesets: []Ruleset{}, Extra: []Rule{{ID: "any", Regex: `"token":"([A-Za-z0-9]{20,})"`, SecretGroup: 1}}},
-		Allow:   Section{Extra: []Rule{{ID: "fixture", Regex: `"fixture_token":"[A-Za-z0-9]+"`}}},
-	})
-	if found := set.Detect(`{\"fixture_token\":\"` + value + `\"}`); len(found) != 0 {
+	text := `{\"fixture_token\":\"` + value + `\"}`
+	replace := Section{Rulesets: []Ruleset{}, Extra: []Rule{{ID: "any", Regex: `token":"([A-Za-z0-9]{20,})"`, SecretGroup: 1}}}
+	if found := values(newTestSet(t, Options{Replace: replace}).Detect(text)); !slices.Equal(found, []string{value}) {
+		t.Fatalf("the replace rule must find the value in the decoded text: %q", found)
+	}
+	allow := Section{Extra: []Rule{{ID: "fixture", Regex: `"fixture_token":"[A-Za-z0-9]+"`}}}
+	if found := newTestSet(t, Options{Replace: replace, Allow: allow}).Detect(text); len(found) != 0 {
 		t.Fatalf("the allow rule must also see the decoded text: %v", found)
 	}
 }

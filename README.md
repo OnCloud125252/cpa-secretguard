@@ -532,8 +532,15 @@ An extra rule has these fields:
 | `keywords` | Words that must occur in the text before the expression runs. A rule without keywords runs on every string. |
 | `entropy` | The rule drops values with a Shannon entropy at or below this value, from 0 to 8. |
 
-Each rule also scans the text without its escapes and percent-encoding: escaped JSON such as `{\"client_secret\":\"<value>\"}`, shell line continuations, `\u0026` codes, and `%3D` in URLs.
-A value found there is replaced only when the text holds it unchanged.
+Each rule also scans the text without some escapes and percent-encoding:
+
+- Backslashes, in a run of any length, before `"`, `'`, `/`, `n`, `r`, or `t`, as in escaped JSON such as `{\"client_secret\":\"<value>\"}`.
+- Backslashes before a line break or at the end of the text, as in a shell line continuation.
+- `\u0000` to `\u007f` codes, such as `\u0026`.
+- `%20` to `%7F` in a URL, such as `%3D`.
+
+Other escapes, such as `\x41`, and percent-encoded bytes above `%7F` stay as they are.
+A value found in the decoded text is replaced only when the text holds it unchanged.
 
 The status page names each rule by its key: `<ruleset>/<rule ID>`, such as `gitleaks/github-pat`, or `extra/<rule ID>` for an extra rule.
 

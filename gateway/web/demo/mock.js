@@ -624,12 +624,17 @@
     });
   }
 
-  // The test endpoint, with a few patterns that stand for the bundled rules.
+  // The test endpoint, with a few patterns that stand for the bundled rules,
+  // and the number of the capture group that holds the secret.
   const SAMPLE_PATTERNS = [
-    ['gitleaks/github-pat', /ghp_[A-Za-z0-9]{36}/g],
-    ['gitleaks/aws-access-token', /\b(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}\b/g],
-    ['secretguard/sk-prefixed-key', /\bsk-[A-Za-z0-9_-]*[0-9][A-Za-z0-9_-]*/g],
-    ['secretguard/jwt-any-boundary', /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g],
+    ['gitleaks/github-pat', /ghp_[A-Za-z0-9]{36}/g, 0],
+    ['gitleaks/aws-access-token', /\b(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}\b/g, 0],
+    ['secretguard/sk-prefixed-key', /\bsk-[A-Za-z0-9_-]*[0-9][A-Za-z0-9_-]*/g, 0],
+    ['secretguard/jwt-any-boundary', /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, 0],
+    ['secretguard/google-oauth-client-secret', /\bGOCSPX-[A-Za-z0-9_-]{24,}/g, 0],
+    ['secretguard/secret-hex64', /secret[\w .-]{0,30}?[^\w]{0,5}\b([0-9a-f]{64})\b/gi, 1],
+    ['secretguard/password-assignment', /(?:passw(?:or)?d|[_.-]pwd)[a-z0-9_.-]*["']?(?:[ \t]*=|:)[ \t]*["']?([^\s"'`,;<>(){}[\]\\]*[^\sA-Za-z_.\-"'`,;<>(){}[\]\\][^\s"'`,;<>(){}[\]\\]*)/gi, 1],
+    ['secretguard/generic-assignment', /(?:token|secret|key|TOKEN|SECRET|KEY)[\w.-]{0,20}["']?\s*[:=]\s*["']?((?=[\w.=-]*\d)(?=[\w.=-]*[a-z])(?=[\w.=-]*[A-Z])[\w.=-]{16,})/g, 1],
   ];
 
   function matches(value, rules, prefix) {
@@ -651,11 +656,12 @@
     const known = new Set(rules.map((rule) => rule.id));
     const found = new Map();
     const watched = [];
-    for (const [rule, pattern] of SAMPLE_PATTERNS) {
+    for (const [rule, pattern, group] of SAMPLE_PATTERNS) {
       if (!known.has(rule)) continue;
       for (const match of value.matchAll(pattern)) {
-        if (off.has(rule)) watched.push([rule, match[0], 'rule_off']);
-        else if (!found.has(match[0])) found.set(match[0], rule);
+        const secret = match[group];
+        if (off.has(rule)) watched.push([rule, secret, 'rule_off']);
+        else if (!found.has(secret)) found.set(secret, rule);
       }
     }
     for (const [rule, match] of matches(value, candidate.rules?.replace?.extra ?? [], 'extra')) if (!found.has(match)) found.set(match, rule);
