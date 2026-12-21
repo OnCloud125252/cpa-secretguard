@@ -10,9 +10,11 @@ Usage: uv run scripts/icon.py
 The icon shows the word "secret" in scan corners. A scan beam crosses the word.
 The letters before the beam are the original value, and the dots after it are
 the replaced value. icon-small.svg is a simpler version for 16 to 64 px.
+icon-wide.svg is a 2:1 version for the README. icon-wide-1280.png fits the
+1280x640 social preview of GitHub.
 
-It writes docs/images/icon/: icon.svg, icon-small.svg, icon-<size>.png, and
-favicon.ico. The letters are glyph outlines of JetBrains Mono ExtraBold (SIL
+It writes docs/images/icon/: icon.svg, icon-small.svg, icon-wide.svg,
+icon-<size>.png, icon-wide-1280.png, and favicon.ico. The letters are glyph outlines of JetBrains Mono ExtraBold (SIL
 Open Font License), so the SVG files do not need the font. The script downloads
 the pinned font release and checks its SHA-256. It needs rsvg-convert (librsvg)
 and magick (ImageMagick 7) on PATH.
@@ -40,12 +42,14 @@ FONT_MEMBER = "fonts/ttf/JetBrainsMono-ExtraBold.ttf"
 TEXT_COLOR = "#ececef"
 ACCENT_COLOR = "#6fb4e8"
 LARGE_PNG_SIZES = (128, 256, 512, 1024)
+WIDE_PNG_WIDTH = 1280
 SMALL_PNG_SIZES = (16, 32, 48, 64)
 
 
 @dataclass(frozen=True)
 class IconLayout:
-    canvas: int
+    width: int
+    height: int
     corner_inset_x: float
     corner_inset_y: float
     corner_length: float
@@ -61,15 +65,20 @@ class IconLayout:
 
 
 LARGE = IconLayout(
-    canvas=512, corner_inset_x=56, corner_inset_y=128, corner_length=66, corner_stroke=24,
+    width=512, height=512, corner_inset_x=56, corner_inset_y=128, corner_length=66, corner_stroke=24,
     font_size=92, original_text="secr", dot_count=2, dot_radius=14.5,
     beam_width=11, beam_height=180, trail_height=132, beam_gap_cells=0.6)
 
 # 16 px cannot show six cells, so the small icon keeps "se" and two dots.
 SMALL = IconLayout(
-    canvas=64, corner_inset_x=6, corner_inset_y=10, corner_length=11, corner_stroke=4,
+    width=64, height=64, corner_inset_x=6, corner_inset_y=10, corner_length=11, corner_stroke=4,
     font_size=21, original_text="se", dot_count=2, dot_radius=3.2,
     beam_width=2.5, beam_height=24, trail_height=16, beam_gap_cells=0.5)
+
+WIDE = IconLayout(
+    width=640, height=320, corner_inset_x=56, corner_inset_y=44, corner_length=56, corner_stroke=20,
+    font_size=108, original_text="secr", dot_count=2, dot_radius=17,
+    beam_width=12, beam_height=176, trail_height=128, beam_gap_cells=0.6)
 
 
 def number(value):
@@ -116,8 +125,8 @@ class Typeface:
 
 def scan_corners(layout):
     """Viewfinder corners: SecretGuard finds the value in the request."""
-    left, right = layout.corner_inset_x, layout.canvas - layout.corner_inset_x
-    top, bottom = layout.corner_inset_y, layout.canvas - layout.corner_inset_y
+    left, right = layout.corner_inset_x, layout.width - layout.corner_inset_x
+    top, bottom = layout.corner_inset_y, layout.height - layout.corner_inset_y
     length = layout.corner_length
     corners = " ".join([
         f"M{number(left)} {number(top + length)} V{number(top)} H{number(left + length)}",
@@ -135,9 +144,8 @@ def scan_beam(typeface, layout):
     cell = typeface.advance * scale
     letter_count = len(layout.original_text)
     total_cells = letter_count + layout.beam_gap_cells + layout.dot_count
-    center = layout.canvas / 2
-    left_x = center - total_cells * cell / 2
-    baseline_y = center + typeface.x_height / 2 * scale
+    left_x = (layout.width - total_cells * cell) / 2
+    baseline_y = layout.height / 2 + typeface.x_height / 2 * scale
     middle_y = baseline_y - typeface.hyphen_center * scale
     beam_x = left_x + (letter_count + layout.beam_gap_cells / 2) * cell
     trail_right = left_x + total_cells * cell
@@ -168,17 +176,17 @@ def scan_beam(typeface, layout):
 
 
 def icon_svg(typeface, layout):
-    size = layout.canvas
-    radius = size * 114 / 512
-    border = size * 4 / 512
+    width, height = layout.width, layout.height
+    radius = min(width, height) * 114 / 512
+    border = min(width, height) * 4 / 512
     return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}" width="{size}" height="{size}">\n'
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}">\n'
         '  <title>SecretGuard</title>\n'
         '  <defs><linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">'
         '<stop offset="0" stop-color="#24242b"/><stop offset="1" stop-color="#111114"/></linearGradient></defs>\n'
-        f'  <rect width="{size}" height="{size}" rx="{number(radius)}" fill="url(#tile)"/>\n'
-        f'  <rect x="{number(border / 2)}" y="{number(border / 2)}" width="{number(size - border)}" '
-        f'height="{number(size - border)}" rx="{number(radius - border / 2)}" fill="none" stroke="#ffffff" '
+        f'  <rect width="{width}" height="{height}" rx="{number(radius)}" fill="url(#tile)"/>\n'
+        f'  <rect x="{number(border / 2)}" y="{number(border / 2)}" width="{number(width - border)}" '
+        f'height="{number(height - border)}" rx="{number(radius - border / 2)}" fill="none" stroke="#ffffff" '
         f'stroke-opacity="0.08" stroke-width="{number(border)}"/>\n'
         + scan_corners(layout)
         + scan_beam(typeface, layout)
@@ -197,14 +205,18 @@ def main():
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     large_svg = OUTPUT_DIR / "icon.svg"
     small_svg = OUTPUT_DIR / "icon-small.svg"
+    wide_svg = OUTPUT_DIR / "icon-wide.svg"
     large_svg.write_text(icon_svg(typeface, LARGE))
     small_svg.write_text(icon_svg(typeface, SMALL))
+    wide_svg.write_text(icon_svg(typeface, WIDE))
     for svg, sizes in ((large_svg, LARGE_PNG_SIZES), (small_svg, SMALL_PNG_SIZES)):
         for size in sizes:
             run("rsvg-convert", "-w", str(size), "-h", str(size), str(svg),
                 "-o", str(OUTPUT_DIR / f"icon-{size}.png"))
     run("magick", *(str(OUTPUT_DIR / f"icon-{size}.png") for size in SMALL_PNG_SIZES),
         str(OUTPUT_DIR / "favicon.ico"))
+    run("rsvg-convert", "-w", str(WIDE_PNG_WIDTH), str(wide_svg),
+        "-o", str(OUTPUT_DIR / f"icon-wide-{WIDE_PNG_WIDTH}.png"))
     print(f"Wrote {OUTPUT_DIR.relative_to(ROOT)}/")
 
 
