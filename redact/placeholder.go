@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"regexp"
+	"strings"
 )
 
 const (
@@ -40,4 +41,13 @@ func placeholderIDs(key []byte, scope, value string) (short, long string) {
 
 func wrapID(id string) string {
 	return placeholderPrefix + id + placeholderSuffix
+}
+
+// ShortID returns the short ID inside a placeholder of either length, such as
+// ABCD2345. It names a value without the value: the search of the list of
+// recent secrets finds the value by it, also a value that went upstream
+// without a placeholder.
+func ShortID(placeholder string) string {
+	id := strings.TrimSuffix(strings.TrimPrefix(placeholder, placeholderPrefix), placeholderSuffix)
+	return id[:min(len(id), shortIDLen)]
 }

@@ -1,7 +1,7 @@
 import { alert, badge, breakablePath, cardHeader, createPinSlot, element, replaceContent } from './dom.js';
 import { formatAgo, formatNumber, formatTime, formatWindow } from './format.js';
 import { t } from './locale.js';
-import { droppedText, exposure, filterItems, maskedValue, missReason, pinnedBeforeList, sameWindow, searchQuery, seenIn, STATES, stateOf, suggestedRule, withState } from './recent-model.js';
+import { droppedText, exposure, filterItems, maskedValue, missReason, pinnedBeforeList, sameWindow, searchQuery, seenIn, shortId, STATES, stateOf, suggestedRule, withState } from './recent-model.js';
 import { withTooltip } from './tooltip.js';
 
 const COLUMNS = 6;
@@ -15,6 +15,19 @@ function countText(count, exposed, notReplaced) {
   if (exposed > 0) parts.push(t(`${formatNumber(exposed)} sent unchanged`, `${formatNumber(exposed)} 個原樣送出`, `${formatNumber(exposed)} 个原样送出`));
   if (notReplaced > 0) parts.push(t(`${formatNumber(notReplaced)} not replaced`, `${formatNumber(notReplaced)} 個未取代`, `${formatNumber(notReplaced)} 个未替换`));
   return parts.join(t(', ', '，', '，'));
+}
+
+// idText names a value without a placeholder as the webhooks name it.
+function idText(item) {
+  return `ID ${shortId(item)}`;
+}
+
+function idTitle() {
+  return t(
+    'The ID names this value in webhook messages. Search it to find this row.',
+    '此 ID 在 Webhook 訊息中代表這個值。搜尋它就能找到這一列。',
+    '此 ID 在 Webhook 讯息中代表这个值。搜寻它就能找到这一列。',
+  );
 }
 
 // createRecentCard returns the Recent secrets card. The page loads the list
@@ -45,8 +58,8 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurn
   const searchInput = element('input', {
     class: 'input',
     type: 'search',
-    placeholder: t('Find a placeholder or a rule', '尋找佔位符或規則', '寻找占位符或规则'),
-    'aria-label': t('Find a placeholder or a rule', '尋找佔位符或規則', '寻找占位符或规则'),
+    placeholder: t('Find a placeholder, an ID, or a rule', '尋找佔位符、ID 或規則', '寻找占位符、ID 或规则'),
+    'aria-label': t('Find a placeholder, an ID, or a rule', '尋找佔位符、ID 或規則', '寻找占位符、ID 或规则'),
     spellcheck: 'false',
     autocomplete: 'off',
     oninput: (event) => {
@@ -395,18 +408,25 @@ export function createRecentCard({ client, onOpenSettings, onTurnOffRule, onTurn
             item.context ? [t(', after ', '，位於 ', '，位于 '), element('code', { class: 'recent__context' }, item.context), t('', ' 之後', ' 之后')] : null,
           ),
           // On narrow screens the Placeholder column is hidden, and the
-          // placeholder shows here.
-          item.placeholder ? element('code', { class: 'recent__placeholder-inline' }, item.placeholder) : null,
+          // placeholder, or the ID of a value without one, shows here.
+          element('code', { class: 'recent__placeholder-inline' }, item.placeholder || idText(item)),
         ),
       ),
       element('td', null, stateCell(item)),
       element(
         'td',
         { class: 'column--placeholder' },
-        item.placeholder ? element('code', null, item.placeholder) : element(
-              'span',
-              { class: 'recent__none', title: t('No placeholder: the value went to the model API as it is.', '沒有佔位符：此值已原樣送到模型 API。', '没有占位符：此值已原样送到模型 API。') },
-              t('None', '無', '无'),
+        item.placeholder
+          ? element('code', null, item.placeholder)
+          : element(
+              'div',
+              { class: 'recent__no-placeholder' },
+              element(
+                'span',
+                { class: 'recent__none', title: t('No placeholder: the value went to the model API as it is.', '沒有佔位符：此值已原樣送到模型 API。', '没有占位符：此值已原样送到模型 API。') },
+                t('None', '無', '无'),
+              ),
+              element('code', { class: 'recent__id', title: idTitle() }, idText(item)),
             ),
       ),
       element(

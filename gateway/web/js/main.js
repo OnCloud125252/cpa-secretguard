@@ -72,6 +72,8 @@ async function pollUntilApplied() {
 
 // Header
 
+// The management center draws its own buttons over the top right corner of
+// this page, so the header keeps its buttons on the left.
 const statusBadge = element('span', { class: 'header__status' });
 const runtime = element('span');
 const updateLink = element('a', {
@@ -93,20 +95,6 @@ const header = element(
     { class: 'header__actions' },
     createLanguagePicker(),
     element('button', { class: 'button button--ghost button--small', type: 'button', onclick: refreshAll }, t('Refresh', '重新整理', '刷新')),
-    element(
-      'button',
-      {
-        class: 'button button--ghost button--small',
-        type: 'button',
-        onclick: () => {
-          keys.forget();
-          // The reload asks before it drops unsaved settings.
-          location.reload();
-        },
-        title: t('Forget the management key in this tab', '清除此分頁的管理金鑰', '清除此标签页中的管理密钥'),
-      },
-      t('Sign out', '登出', '退出登录'),
-    ),
   ),
 );
 

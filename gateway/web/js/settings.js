@@ -133,7 +133,7 @@ export function createSettings({ client, onSaved, onDraftChange }) {
     if (extra) return ruleSections.get(extra[1])?.extra()[Number(extra[2])]?.field(extra[3]);
     const ruleset = /^rules\.(\w+)\.rulesets\.(\d+)\.(name|toml|disabled)(?:\.\d+)?$/.exec(key);
     if (ruleset) return ruleSections.get(ruleset[1])?.rulesets()[Number(ruleset[2])]?.field(ruleset[3]);
-    const webhook = /^webhooks\.(\d+)\.(url|format|events)(?:\.\d+)?$/.exec(key);
+    const webhook = /^webhooks\.(\d+)\.(url|format|events|show_masked_values)(?:\.\d+)?$/.exec(key);
     if (webhook) return webhookSection?.webhooks()[Number(webhook[1])]?.field(webhook[2]);
     return fields.get(key);
   }

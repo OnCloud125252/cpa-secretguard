@@ -77,9 +77,9 @@ export function createWebhookSection(values, { client, onChange }) {
           '插件状态改变时，会传送讯息到每个 Webhook，例如开始阻止所有请求时，以及恢复保护请求时。',
         ),
         t(
-          'Events that come in numbers, such as blocked requests, go out once a minute in one message. A message holds rule IDs, placeholders, and counts, never a secret.',
-          '大量發生的事件（例如請求遭阻擋）每分鐘合併成一則訊息送出。訊息只包含規則 ID、佔位符和計數，絕不包含機密。',
-          '大量发生的事件（例如请求遭阻止）每分钟合并成一则讯息送出。讯息只包含规则 ID、占位符和计数，绝不包含机密。',
+          'Events that come in numbers, such as blocked requests, go out once a minute in one message. A message holds rule IDs, placeholders, and counts, never a whole secret. Only a webhook with Send masked values gets the first and last characters of a value.',
+          '大量發生的事件（例如請求遭阻擋）每分鐘合併成一則訊息送出。訊息只包含規則 ID、佔位符和計數，絕不包含完整的機密。只有開啟「傳送遮罩後的值」的 Webhook，才會收到值的頭尾字元。',
+          '大量发生的事件（例如请求遭阻止）每分钟合并成一则讯息送出。讯息只包含规则 ID、占位符和计数，绝不包含完整的机密。只有开启「传送遮罩后的值」的 Webhook，才会收到值的头尾字元。',
         ),
       ),
       element(
@@ -181,6 +181,27 @@ function createWebhookEditor(webhook, { client, onChange, open, onRemove }) {
   });
   const eventList = element('ul', { class: 'picker__list webhook-editor__events', id: `${prefix}-events`, tabindex: '-1', 'aria-labelledby': `${prefix}-events-label` }, eventSwitches);
 
+  let showMaskedValues = webhook.show_masked_values === true;
+  const maskSwitch = element(
+    'button',
+    {
+      class: 'switch switch--setting',
+      type: 'button',
+      role: 'switch',
+      id: `${prefix}-show_masked_values`,
+      'aria-checked': String(showMaskedValues),
+      'aria-describedby': `${prefix}-show_masked_values-help`,
+      onclick: () => {
+        showMaskedValues = !showMaskedValues;
+        maskSwitch.setAttribute('aria-checked', String(showMaskedValues));
+        renderSummary();
+        onChange(false, maskSwitch);
+      },
+    },
+    element('span', { class: 'switch__track', 'aria-hidden': 'true' }, element('span', { class: 'switch__thumb' })),
+    element('span', { class: 'switch__label' }, t('Send masked values', '傳送遮罩後的值', '传送遮罩后的值')),
+  );
+
   const testState = element('p', { class: 'webhook-editor__test-state', role: 'status' });
   const testButton = element('button', { class: 'button button--small', type: 'button', onclick: sendTest }, t('Send a test message', '傳送測試訊息', '传送测试讯息'));
 
@@ -220,6 +241,7 @@ function createWebhookEditor(webhook, { client, onChange, open, onRemove }) {
   const summaryName = element('code', { class: 'item__name' });
   const summaryFormat = element('span');
   const summaryEvents = element('span', { class: 'item__meta' });
+  const summaryMasks = element('span');
 
   function renderSummary() {
     const text = url.value.trim();
@@ -229,6 +251,7 @@ function createWebhookEditor(webhook, { client, onChange, open, onRemove }) {
     const total = formatNumber(WEBHOOK_EVENTS.length);
     summaryEvents.textContent =
       events.size === WEBHOOK_EVENTS.length ? t('All events', '所有事件', '所有事件') : t(`${picked} of ${total} events`, `${picked} / ${total} 個事件`, `${picked} / ${total} 个事件`);
+    replaceContent(summaryMasks, showMaskedValues ? badge('warning', t('Masked values', '遮罩後的值', '遮罩后的值')) : null);
   }
 
   const formatHelpText = {
@@ -271,10 +294,29 @@ function createWebhookEditor(webhook, { client, onChange, open, onRemove }) {
     ),
     element('div', { class: 'field' }, element('span', { class: 'field__label', id: `${prefix}-format-label` }, t('Format', '格式', '格式')), formatGroup, formatHelp),
     element('div', { class: 'field' }, element('span', { class: 'field__label', id: `${prefix}-events-label` }, t('Events', '事件', '事件')), eventList),
+    element(
+      'div',
+      { class: 'field' },
+      maskSwitch,
+      element(
+        'p',
+        { class: 'field__help', id: `${prefix}-show_masked_values-help` },
+        t(
+          'Adds the first and last characters of each value to Secrets sent unchanged and Values not replaced, as Recent secrets shows them: at most 4 at each end, and at most a quarter of the value. ',
+          '在「機密未經取代送出」和「未取代的值」中，加上每個值的頭尾字元，就像「最近的機密」顯示的那樣。每一端最多 4 個字元，總共最多是值的四分之一。',
+          '在「机密未经替换送出」和「未替换的值」中，加上每个值的头尾字元，就像「最近的机密」显示的那样。每一端最多 4 个字元，总共最多是值的四分之一。',
+        ),
+        t(
+          'The service of the webhook keeps each message, so turn this on only for a channel that only you can read.',
+          'Webhook 的服務會保留每則訊息，所以只在只有你能讀的頻道開啟這個設定。',
+          'Webhook 的服务会保留每则讯息，所以只在只有你能读的频道开启这个设置。',
+        ),
+      ),
+    ),
     element('div', { class: 'webhook-editor__test' }, testButton, testState),
   );
 
-  const { row } = itemRow({ summary: [summaryName, summaryFormat, summaryEvents], body, open, onRemove });
+  const { row } = itemRow({ summary: [summaryName, summaryFormat, summaryMasks, summaryEvents], body, open, onRemove });
   url.addEventListener('input', () => {
     renderSummary();
     forgetTest();
@@ -283,9 +325,9 @@ function createWebhookEditor(webhook, { client, onChange, open, onRemove }) {
 
   return {
     element: row,
-    read: () => ({ url: url.value, format, events: WEBHOOK_EVENTS.map((event) => event.name).filter((name) => events.has(name)) }),
+    read: () => ({ url: url.value, format, events: WEBHOOK_EVENTS.map((event) => event.name).filter((name) => events.has(name)), show_masked_values: showMaskedValues }),
     // field returns the node that shows the errors of a field.
-    field: (name) => ({ url, format: formatGroup, events: eventList })[name],
+    field: (name) => ({ url, format: formatGroup, events: eventList, show_masked_values: maskSwitch })[name],
     focus: () => url.focus(),
   };
 }

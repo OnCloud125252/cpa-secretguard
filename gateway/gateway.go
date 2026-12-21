@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -204,7 +205,13 @@ func (g *Gateway) InterceptRequest(req pluginapi.RequestInterceptRequest) (respo
 		return g.Block(req.SourceFormat, err)
 	}
 	g.metrics.Scanned(result.Rules, result.OpaqueExposures > 0)
-	g.alerts.scanned(result.Secrets, g.recordRecent(result.Secrets))
+	listed := g.recordRecent(result.Secrets)
+	// A value that a person marked as not secret gets no event either: the
+	// event would send them to a row that the list no longer has.
+	alerted := slices.DeleteFunc(result.Secrets, func(secret redact.Secret) bool {
+		return secret.Reason != "" && g.recent.Dismissed(secret.ID)
+	})
+	g.alerts.scanned(alerted, listed)
 	g.metrics.Memory(g.memorySample())
 	defer releaseMemory(len(req.Body))
 	if len(result.Edits) == 0 {

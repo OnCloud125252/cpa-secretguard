@@ -5,21 +5,32 @@ import { t } from './locale.js';
 
 const PLACEHOLDER_PREFIX = '[[SECRET_';
 const ID_CHARACTERS = /^[A-Z2-7]+$/;
+const SHORT_ID_LENGTH = 8;
+const ID_LABEL = /^ID\s+/;
 
 // placeholderCore returns the ID inside a placeholder.
 function placeholderCore(placeholder) {
   return placeholder.slice(PLACEHOLDER_PREFIX.length, -2);
 }
 
+// shortId returns the short ID of an item, such as ABCD2345. A value that no
+// rule replaced has no placeholder, so the page and the webhooks name it by
+// this ID.
+export function shortId(item) {
+  return placeholderCore(item.id).slice(0, SHORT_ID_LENGTH);
+}
+
 // searchQuery reads the search text. A placeholder, a part of one, or an ID in
 // capitals searches placeholders: the short placeholder is the start of the
-// long one, so one prefix finds both. Rule keys, such as gitleaks/github-pat,
-// are in small letters, so other text searches rule keys.
+// long one, so one prefix finds both. An ID can have the label of the
+// webhooks, as in "ID ABCD2345". Rule keys, such as gitleaks/github-pat, are
+// in small letters, so other text searches rule keys.
 export function searchQuery(text) {
   const trimmed = String(text ?? '').trim();
   if (!trimmed) return null;
-  const marked = trimmed.startsWith('[') || trimmed.startsWith('SECRET_');
-  const core = trimmed.replace(/^\[{0,2}(?:SECRET_?)?/, '').replace(/\]{1,2}$/, '');
+  const labeled = ID_LABEL.test(trimmed);
+  const marked = labeled || trimmed.startsWith('[') || trimmed.startsWith('SECRET_');
+  const core = trimmed.replace(ID_LABEL, '').replace(/^\[{0,2}(?:SECRET_?)?/, '').replace(/\]{1,2}$/, '');
   if (marked || ID_CHARACTERS.test(core)) return { kind: 'placeholder', id: core.toUpperCase() };
   return { kind: 'rule', text: trimmed.toLowerCase() };
 }

@@ -12,6 +12,7 @@ import (
 
 	"secretguard/detect"
 	"secretguard/notify"
+	"secretguard/recent"
 	"secretguard/redact"
 	"secretguard/runs"
 )
@@ -71,20 +72,59 @@ type alerts struct {
 
 // exposedSecret is a secret that went upstream unchanged, as an event lists
 // it: its placeholder, never its value. Listed tells that the list of recent
-// secrets was on, so it has the secret.
+// secrets was on, so it has the secret. Masked goes only to the webhooks that
+// show masked values.
 type exposedSecret struct {
-	Rule        string   `json:"rule"`
-	Placeholder string   `json:"placeholder"`
-	Fields      []string `json:"fields"`
-	Listed      bool     `json:"in_recent_secrets"`
+	Rule        string     `json:"rule"`
+	Placeholder string     `json:"placeholder"`
+	Fields      []string   `json:"fields"`
+	Listed      bool       `json:"in_recent_secrets"`
+	Masked      *valueEnds `json:"masked,omitempty"`
 }
 
-// missedValue is a value that no rule replaced, as an event lists it. KeyName
-// is the key before the value, such as DB_PASSWORD.
+// missedValue is a value that no rule replaced, as an event lists it: its
+// short ID, never the value. The search of the list of recent secrets finds
+// the value by the ID. A value that no rule replaced comes only from the
+// watch, which runs only while the list is on, so the list has it. KeyName
+// is the key before the value, such as DB_PASSWORD. Masked goes only to the
+// webhooks that show masked values.
 type missedValue struct {
-	Rule    string `json:"rule"`
-	Reason  string `json:"reason"`
-	KeyName string `json:"key_name"`
+	ID      string     `json:"id"`
+	Rule    string     `json:"rule"`
+	Reason  string     `json:"reason"`
+	KeyName string     `json:"key_name"`
+	Masked  *valueEnds `json:"masked,omitempty"`
+}
+
+// valueEnds are the characters at each end of a value, as the list of recent
+// secrets shows them, and its length in characters. Head and Tail are empty
+// for a value that is too short and for a PEM block.
+type valueEnds struct {
+	Head   string `json:"head"`
+	Tail   string `json:"tail"`
+	Length int    `json:"length"`
+}
+
+func endsOf(value string) *valueEnds {
+	head, tail, length := recent.Mask(value)
+	return &valueEnds{Head: head, Tail: tail, Length: length}
+}
+
+func (ends valueEnds) String() string {
+	length := plural(ends.Length, "character")
+	if ends.Head == "" {
+		return "not shown, " + length
+	}
+	return ends.Head + "…" + ends.Tail + ", " + length
+}
+
+// withMasks returns the event that build makes without masked values, with
+// the event that has them as its WithMasks.
+func withMasks(build func(masked bool) notify.Event) notify.Event {
+	event := build(false)
+	masked := build(true)
+	event.WithMasks = &masked
+	return event
 }
 
 func newAlerts(notifier *notify.Notifier, now func() time.Time) *alerts {
@@ -143,7 +183,7 @@ func (a *alerts) scanned(secrets []redact.Secret, listed bool) {
 			a.exposedCount++
 			a.exposedUnlisted = a.exposedUnlisted || !listed
 			if len(a.exposed) < listedItems {
-				a.exposed = append(a.exposed, exposedSecret{Rule: secret.Rule, Placeholder: secret.Placeholder, Fields: slices.Clone(secret.ExposedIn), Listed: listed})
+				a.exposed = append(a.exposed, exposedSecret{Rule: secret.Rule, Placeholder: secret.Placeholder, Fields: slices.Clone(secret.ExposedIn), Listed: listed, Masked: endsOf(secret.Value)})
 			}
 		case secret.Reason != "":
 			if seen, _ := a.notifiedMissed.ContainsOrAdd(secret.ID, struct{}{}); seen {
@@ -151,7 +191,7 @@ func (a *alerts) scanned(secrets []redact.Secret, listed bool) {
 			}
 			a.missedCount++
 			if len(a.missed) < listedItems {
-				a.missed = append(a.missed, missedValue{Rule: secret.Rule, Reason: secret.Reason, KeyName: secret.Context})
+				a.missed = append(a.missed, missedValue{ID: redact.ShortID(secret.ID), Rule: secret.Rule, Reason: secret.Reason, KeyName: secret.Context, Masked: endsOf(secret.Value)})
 			}
 		default:
 			continue
@@ -294,29 +334,38 @@ func protectionRestoredEvent(now, since time.Time, blocked uint64) *notify.Event
 // list of recent secrets has every secret of the batch, also those past the
 // listed items.
 func exposedEvent(now time.Time, window batchWindow, secrets []exposedSecret, count int, allListed bool) notify.Event {
-	fields := make([]notify.Field, 0, len(secrets)+1)
-	for _, secret := range secrets {
-		fields = append(fields, notify.Field{Name: secret.Placeholder, Value: secret.Rule + " in " + strings.Join(secret.Fields, ", "), Code: true})
-	}
-	if count > len(secrets) {
-		fields = append(fields, notify.Field{Name: "More", Value: plural(count-len(secrets), "secret")})
-	}
 	// The list of recent secrets finds the secret of a placeholder, but only
 	// when it was on as the request came.
 	action := "Rotate each secret, then start a new session. Search a placeholder in Recent secrets to find its secret."
 	if !allListed {
 		action = "Rotate each secret of these rules, then start a new session. To see the secret of a placeholder next time, turn on show_recent_secrets."
 	}
-	return notify.Event{
-		Type:     notify.SecretsSentUnchanged,
-		Severity: notify.Critical,
-		Time:     now,
-		Title:    plural(count, "secret") + " sent to the model API unchanged",
-		Text:     "A signed field, such as thinking text, held them. The plugin cannot change a signed field.",
-		Action:   action,
-		Fields:   fields,
-		Details:  map[string]any{"from": window.From, "to": window.To, "count": count, "secrets": secrets},
-	}
+	return withMasks(func(masked bool) notify.Event {
+		listed := slices.Clone(secrets)
+		fields := make([]notify.Field, 0, len(listed)+1)
+		for index, secret := range listed {
+			value := secret.Rule + " in " + strings.Join(secret.Fields, ", ")
+			if masked && secret.Masked != nil {
+				value = secret.Masked.String() + " · " + value
+			} else {
+				listed[index].Masked = nil
+			}
+			fields = append(fields, notify.Field{Name: secret.Placeholder, Value: value, Code: true})
+		}
+		if count > len(listed) {
+			fields = append(fields, notify.Field{Name: "More", Value: plural(count-len(listed), "secret")})
+		}
+		return notify.Event{
+			Type:     notify.SecretsSentUnchanged,
+			Severity: notify.Critical,
+			Time:     now,
+			Title:    plural(count, "secret") + " sent to the model API unchanged",
+			Text:     "A signed field, such as thinking text, held them. The plugin cannot change a signed field.",
+			Action:   action,
+			Fields:   fields,
+			Details:  map[string]any{"from": window.From, "to": window.To, "count": count, "secrets": listed},
+		}
+	})
 }
 
 var reasonTexts = map[string]string{
@@ -325,32 +374,42 @@ var reasonTexts = map[string]string{
 	detect.MissWatch:    "watch rule only",
 }
 
+// missedEvent lists the first values of a batch.
 func missedEvent(now time.Time, window batchWindow, values []missedValue, count int) notify.Event {
-	fields := make([]notify.Field, 0, len(values)+1)
-	for _, value := range values {
-		name := value.KeyName
-		if name == "" {
-			name = "Value"
+	return withMasks(func(masked bool) notify.Event {
+		listed := slices.Clone(values)
+		fields := make([]notify.Field, 0, len(listed)+1)
+		for index, value := range listed {
+			name := "ID " + value.ID
+			if value.KeyName != "" {
+				name = value.KeyName + " · " + name
+			}
+			reason := reasonTexts[value.Reason]
+			if reason == "" {
+				reason = value.Reason
+			}
+			text := value.Rule + ": " + reason
+			if masked && value.Masked != nil {
+				text = value.Masked.String() + " · " + text
+			} else {
+				listed[index].Masked = nil
+			}
+			fields = append(fields, notify.Field{Name: name, Value: text, Code: true})
 		}
-		reason := reasonTexts[value.Reason]
-		if reason == "" {
-			reason = value.Reason
+		if count > len(listed) {
+			fields = append(fields, notify.Field{Name: "More", Value: plural(count-len(listed), "value")})
 		}
-		fields = append(fields, notify.Field{Name: name, Value: value.Rule + ": " + reason, Code: true})
-	}
-	if count > len(values) {
-		fields = append(fields, notify.Field{Name: "More", Value: plural(count-len(values), "value")})
-	}
-	return notify.Event{
-		Type:     notify.ValuesNotReplaced,
-		Severity: notify.Warning,
-		Time:     now,
-		Title:    plural(count, "possible secret") + " sent without a placeholder",
-		Text:     "A rule found them, but no rule replaced them.",
-		Action:   "Check them in Recent secrets. Rotate each real secret, and add or turn on a replace rule for it.",
-		Fields:   fields,
-		Details:  map[string]any{"from": window.From, "to": window.To, "count": count, "values": values},
-	}
+		return notify.Event{
+			Type:     notify.ValuesNotReplaced,
+			Severity: notify.Warning,
+			Time:     now,
+			Title:    plural(count, "possible secret") + " sent without a placeholder",
+			Text:     "A rule found them, but no rule replaced them.",
+			Action:   "Search each ID in Recent secrets to see its value. Rotate each real secret, and add or turn on a replace rule for it.",
+			Fields:   fields,
+			Details:  map[string]any{"from": window.From, "to": window.To, "count": count, "values": listed},
+		}
+	})
 }
 
 const codeInternal = "secretguard_internal"

@@ -91,10 +91,6 @@ export function createKeyStore() {
       forgetStored();
       return prompt(reason);
     },
-    forget() {
-      key = '';
-      forgetStored();
-    },
   };
 }
 

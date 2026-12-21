@@ -116,8 +116,9 @@ export const WEBHOOK_FORMATS = [
 
 const ALL_EVENTS = WEBHOOK_EVENTS.map((event) => event.name);
 
-// EMPTY_WEBHOOK is the raw value of a new webhook in the form: every event.
-export const EMPTY_WEBHOOK = { url: '', format: 'json', events: ALL_EVENTS };
+// EMPTY_WEBHOOK is the raw value of a new webhook in the form: every event,
+// and no masked values.
+export const EMPTY_WEBHOOK = { url: '', format: 'json', events: ALL_EVENTS, show_masked_values: false };
 
 // MAX_WEBHOOK_URL is the longest webhook URL in bytes, as maxURLLength in the
 // notify package.
@@ -230,6 +231,7 @@ export function formValues(config) {
     url: text(webhook?.url),
     format: text(webhook?.format) || 'json',
     events: Array.isArray(webhook?.events) && webhook.events.length ? webhook.events.map(text) : ALL_EVENTS,
+    show_masked_values: webhook?.show_masked_values === true,
   }));
   return { key_file: text(config.key_file), numbers, show_recent_secrets: config.show_recent_secrets === true, rules, webhooks };
 }
@@ -250,6 +252,7 @@ function parseWebhooks(rawWebhooks, fail) {
     const events = ALL_EVENTS.filter((name) => raw.events.includes(name));
     if (!events.length) fail(field('events'), t('Pick one event or more.', '請至少選擇一個事件。', '请至少选择一个事件。'));
     else if (events.length < ALL_EVENTS.length) webhook.events = events;
+    if (raw.show_masked_values) webhook.show_masked_values = true;
     return webhook;
   });
   return webhooks.length ? webhooks : undefined;
@@ -541,6 +544,15 @@ export function describeChanges(before, after) {
     if (old.format !== webhook.format) add('webhooks', target('format'), t(`${name}: format ${webhook.format}`, `${name}：格式 ${webhook.format}`, `${name}：格式 ${webhook.format}`));
     if (JSON.stringify(ALL_EVENTS.filter((event) => old.events.includes(event))) !== JSON.stringify(ALL_EVENTS.filter((event) => webhook.events.includes(event)))) {
       add('webhooks', target('events'), t(`${name}: change the events`, `${name}：變更事件`, `${name}：变更事件`));
+    }
+    if (old.show_masked_values !== webhook.show_masked_values) {
+      add(
+        'webhooks',
+        target('show_masked_values'),
+        webhook.show_masked_values
+          ? t(`${name}: send masked values`, `${name}：傳送遮罩後的值`, `${name}：传送遮罩后的值`)
+          : t(`${name}: stop sending masked values`, `${name}：停止傳送遮罩後的值`, `${name}：停止传送遮罩后的值`),
+      );
     }
   });
   for (const url of oldWebhooks.keys()) {

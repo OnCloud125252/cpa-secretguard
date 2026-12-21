@@ -189,7 +189,15 @@ plugins:
 
 例如，讓 webhook 訂閱 `protection_lost` 與 `protection_restored`，以追蹤設定失敗與復原。
 請使用 **設定** 中的 webhook 測試按鈕確認傳送結果。
-Webhook 事件不包含原始機密值。
+Webhook 事件絕不包含完整的機密值。
+若要辨認 `secrets_sent_unchanged` 與 `values_not_replaced` 中的值，請為某個 webhook 開啟 **傳送遮罩後的值**，或在它的設定中加上 `show_masked_values: true`。
+這個 webhook 就會收到每個值的頭尾字元，內容與 **最近的機密** 顯示的相同。
+
+> [!WARNING]
+> 請只在只有你能讀的頻道開啟 `show_masked_values`。
+> Webhook 服務會保存每則訊息，而值的頭尾字元會讓機密更容易被猜出。
+> 每一端最多顯示 4 個字元，總共最多是值的四分之一。
+> 關閉這個設定只會停止傳送新的遮罩值，不會刪除服務已保存的訊息。
 請參閱[事件類型](notify/event.go)。
 
 ### 儀表板語言

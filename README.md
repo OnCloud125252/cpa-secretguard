@@ -187,7 +187,15 @@ If a secret found in scannable text also appears in a signed reasoning field, Se
 
 For example, subscribe a webhook to `protection_lost` and `protection_restored` to track configuration failures and recovery.
 Use the webhook test button in **Settings** to check delivery.
-Webhook events do not contain the original secret values.
+Webhook events never contain a whole secret value.
+To identify the values in `secrets_sent_unchanged` and `values_not_replaced`, turn on **Send masked values** for one webhook, or set `show_masked_values: true` on it.
+That webhook then gets the first and last characters of each value, as **Recent secrets** shows them.
+
+> [!WARNING]
+> Turn on `show_masked_values` only for a channel that only you can read.
+> The webhook service stores each message, and the ends of a value make the secret easier to guess.
+> Each end shows at most 4 characters, and at most a quarter of the value.
+> Turning the setting off stops new masked values, but it does not delete the messages that the service already stores.
 See the [event types](notify/event.go).
 
 ### Dashboard language

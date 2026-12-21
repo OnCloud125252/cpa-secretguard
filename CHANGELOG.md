@@ -7,12 +7,29 @@ The newest release is at the top.
 
 ### Added
 
+- The `show_masked_values` setting of a webhook, off by default, and its **Send masked values** switch on the Webhooks card.
+  A webhook with it gets the first and last characters of each value in `secrets_sent_unchanged` and `values_not_replaced`, as Recent secrets shows them, and the length of the value.
+  The event details have them in `masked`, with `head`, `tail`, and `length`.
+  Turn it on only for a channel that only you can read: the service of the webhook stores each message.
 - The dashboard checks the CLIProxyAPI plugin store for a new SecretGuard release when it opens.
   When there is one, the header shows it next to the version.
   Select it to open the plugins page of the management center, where you update the plugin.
 
+### Changed
+
+- The dashboard has no **Sign out** button.
+  To enter another management key, close the browser tab and open the dashboard again.
+- **Refresh** and the language menu are now next to the version in the dashboard header.
+  Before, the buttons of the management center covered them.
+
 ### Fixed
 
+- A `values_not_replaced` message names each value by a short ID, such as `ID ABCD2345`, and after its key name when it has one.
+  Before, a value without a key name showed as `Value`, so the rows of one message looked the same.
+  - The event details have the ID in `id`.
+  - Search the ID in Recent secrets to find the value. The search also takes the `ID ABCD2345` form of the message.
+  - Recent secrets shows the ID of each value that was not replaced, under None in the Placeholder column.
+- A value that you marked as not secret in Recent secrets no longer sends `values_not_replaced`.
 - The status badge in the dashboard header is aligned with the name and the version.
   Before, it was 4 pixels lower.
 

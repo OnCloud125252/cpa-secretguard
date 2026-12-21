@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { exposure, filterItems, maskedValue, missReason, droppedText, pinnedBeforeList, sameWindow, searchQuery, seenIn, stateOf, suggestedRule, withState } from '../js/recent-model.js';
+import { exposure, filterItems, maskedValue, missReason, droppedText, pinnedBeforeList, sameWindow, searchQuery, seenIn, shortId, stateOf, suggestedRule, withState } from '../js/recent-model.js';
 
 const items = [
   { id: '[[SECRET_ABCD2345EFGH6723IJKLMNOP]]', rule: 'gitleaks/github-pat', head: 'ghp_', tail: 'x9Q2', length: 40 },
@@ -13,6 +13,12 @@ describe('searchQuery', () => {
   it('reads placeholders in each form', () => {
     for (const text of ['[[SECRET_ABCD2345]]', ' [[SECRET_ABCD2345 ', 'SECRET_ABCD2345', 'ABCD2345', '[[SECRET_abcd2345]]']) {
       assert.deepEqual(searchQuery(text), { kind: 'placeholder', id: 'ABCD2345' }, text);
+    }
+  });
+
+  it('reads the ID of a webhook message', () => {
+    for (const text of ['ID QRST2345', ' ID  QRST2345 ']) {
+      assert.deepEqual(searchQuery(text), { kind: 'placeholder', id: 'QRST2345' }, text);
     }
   });
 
@@ -28,6 +34,11 @@ describe('filterItems', () => {
     assert.deepEqual(filterItems(items, searchQuery('[[SECRET_ABCD2345]]')).map((item) => item.rule), ['gitleaks/github-pat']);
     assert.deepEqual(filterItems(items, searchQuery('[[SECRET_ABCD2345EFGH6723IJKLMNOP]]')).map((item) => item.rule), ['gitleaks/github-pat']);
     assert.deepEqual(filterItems(items, searchQuery('[[SECRET_ZZZZ2345]]')), []);
+  });
+
+  it('finds a value by the short ID that the webhooks send', () => {
+    assert.equal(shortId(items[1]), 'QRST2345');
+    assert.deepEqual(filterItems(items, searchQuery(`ID ${shortId(items[1])}`)).map((item) => item.rule), ['gitleaks/aws-access-token']);
   });
 
   it('finds rules by a part of the ID', () => {

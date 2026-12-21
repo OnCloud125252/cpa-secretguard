@@ -360,7 +360,8 @@ function webhookRows(webhooks) {
       if (webhook.dropped) counts.push(t(`${formatNumber(webhook.dropped)} dropped`, `已捨棄 ${formatNumber(webhook.dropped)}`, `已舍弃 ${formatNumber(webhook.dropped)}`));
       if (webhook.queued) counts.push(t(`${formatNumber(webhook.queued)} waiting`, `等待中 ${formatNumber(webhook.queued)}`, `等待中 ${formatNumber(webhook.queued)}`));
       const format = FORMAT_NAMES[webhook.format] ?? webhook.format;
-      const events = webhook.events.length ? webhook.events.join(', ') : t('all events', '所有事件', '所有事件');
+      let events = webhook.events.length ? webhook.events.join(', ') : t('all events', '所有事件', '所有事件');
+      if (webhook.show_masked_values) events += t(', with masked values', '，含遮罩後的值', '，含遮罩后的值');
       const entries = [
         {
           label: element('code', null, webhook.url),

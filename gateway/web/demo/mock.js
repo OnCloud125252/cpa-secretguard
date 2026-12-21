@@ -13,7 +13,7 @@
   const CONFIG_ERROR = PARAMETERS.has('config-error');
   const EXPIRE = PARAMETERS.has('expire');
   const UPDATE = PARAMETERS.has('update');
-  // The demo opens signed in. "Sign out" shows the key form.
+  // The demo opens signed in. Open it with ?gate in a new tab to see the key form.
   if (!PARAMETERS.has('gate') && !sessionStorage.getItem('secretguard.managementKey')) {
     sessionStorage.setItem('secretguard.managementKey', 'demo');
   }
@@ -124,7 +124,7 @@
       watch: { extra: [{ id: 'build-ticket', regex: '\\bBT-([A-Za-z0-9]{12,})', secret_group: 1, keywords: ['bt-'] }] },
     },
     webhooks: [
-      { url: 'https://discord.com/api/webhooks/demo/token', format: 'discord' },
+      { url: 'https://discord.com/api/webhooks/demo/token', format: 'discord', show_masked_values: true },
       { url: 'https://hooks.example.com/secretguard', events: ['protection_lost', 'secrets_sent_unchanged'] },
     ],
   };
@@ -614,6 +614,7 @@
         url: url ? `${url.protocol}//${url.host}${url.pathname !== '/' || url.search ? '/…' : ''}` : '…',
         format: webhook.format ?? 'json',
         events: webhook.events ?? [],
+        show_masked_values: webhook.show_masked_values === true,
         sent: index === 0 ? 14 : 2,
         failed: index === 0 ? 0 : 3,
         dropped: 0,

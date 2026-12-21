@@ -316,10 +316,10 @@ describe('webhooks', () => {
   const hook = 'https://discord.com/api/webhooks/1/token';
 
   it('reads the webhooks of the settings, with every event when none are named', () => {
-    const values = formValues({ webhooks: [{ url: hook, format: 'discord' }, { url: 'https://example.com/x', events: ['memory_high'] }] });
+    const values = formValues({ webhooks: [{ url: hook, format: 'discord', show_masked_values: true }, { url: 'https://example.com/x', events: ['memory_high'] }] });
     assert.deepEqual(values.webhooks, [
-      { url: hook, format: 'discord', events: WEBHOOK_EVENTS.map((event) => event.name) },
-      { url: 'https://example.com/x', format: 'json', events: ['memory_high'] },
+      { url: hook, format: 'discord', events: WEBHOOK_EVENTS.map((event) => event.name), show_masked_values: true },
+      { url: 'https://example.com/x', format: 'json', events: ['memory_high'], show_masked_values: false },
     ]);
     assert.deepEqual(formValues({}).webhooks, []);
   });
@@ -328,13 +328,13 @@ describe('webhooks', () => {
     const values = formValues({});
     values.webhooks = [
       { ...EMPTY_WEBHOOK, url: ` ${hook} ` },
-      { url: 'https://example.com/x', format: 'slack', events: ['memory_normal', 'protection_lost'] },
+      { url: 'https://example.com/x', format: 'slack', events: ['memory_normal', 'protection_lost'], show_masked_values: true },
     ];
     const { settings, errors } = parseSettings(values);
     assert.deepEqual(errors, []);
     assert.deepEqual(settings.webhooks, [
       { url: hook },
-      { url: 'https://example.com/x', format: 'slack', events: ['protection_lost', 'memory_normal'] },
+      { url: 'https://example.com/x', format: 'slack', events: ['protection_lost', 'memory_normal'], show_masked_values: true },
     ]);
     assert.equal(parseSettings(formValues({})).settings.webhooks, undefined);
   });
@@ -359,10 +359,12 @@ describe('webhooks', () => {
     const after = structuredClone(before);
     after.webhooks[0].format = 'discord';
     after.webhooks[0].events = ['protection_lost'];
+    after.webhooks[0].show_masked_values = true;
     after.webhooks[1] = { ...EMPTY_WEBHOOK, url: 'https://new.example.com/y' };
     assert.deepEqual(describeChanges(before, after), [
       { section: 'webhooks', target: 'webhooks.0.format', text: 'https://discord.com/…: format discord' },
       { section: 'webhooks', target: 'webhooks.0.events', text: 'https://discord.com/…: change the events' },
+      { section: 'webhooks', target: 'webhooks.0.show_masked_values', text: 'https://discord.com/…: send masked values' },
       { section: 'webhooks', target: 'webhooks.1.url', text: 'Add webhook https://new.example.com/…' },
       { section: 'webhooks', target: null, text: 'Remove webhook https://old.example.com/…' },
     ]);

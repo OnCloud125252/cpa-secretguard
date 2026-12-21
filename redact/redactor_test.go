@@ -427,6 +427,9 @@ func TestSecretsNameEachValueAndItsExposure(t *testing.T) {
 		if secret.Placeholder != short || secret.ID != long {
 			t.Fatalf("%s: placeholder %s id %s, want %s %s", secret.Rule, secret.Placeholder, secret.ID, short, long)
 		}
+		if ShortID(long) != ShortID(short) || "[[SECRET_"+ShortID(long)+"]]" != short {
+			t.Fatalf("%s: short ID %s of %s and %s", secret.Rule, ShortID(long), long, short)
+		}
 		want := []string(nil)
 		if secret.Value == exposed {
 			want = []string{"thinking"}

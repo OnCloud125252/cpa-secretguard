@@ -10,11 +10,14 @@ import (
 
 // Webhook is one webhook of the settings. Format is json, discord or slack,
 // and json when empty. Events are the event types to send: all of them when
-// empty, so a later version adds its new types.
+// empty, so a later version adds its new types. ShowMaskedValues sends the
+// first and last characters of each value, as the list of recent secrets
+// shows them. It is off by default: the service of the webhook keeps them.
 type Webhook struct {
-	URL    string   `yaml:"url" json:"url"`
-	Format string   `yaml:"format,omitempty" json:"format,omitempty"`
-	Events []string `yaml:"events,omitempty" json:"events,omitempty"`
+	URL              string   `yaml:"url" json:"url"`
+	Format           string   `yaml:"format,omitempty" json:"format,omitempty"`
+	Events           []string `yaml:"events,omitempty" json:"events,omitempty"`
+	ShowMaskedValues bool     `yaml:"show_masked_values,omitempty" json:"show_masked_values,omitempty"`
 }
 
 // maxURLLength bounds a webhook URL.

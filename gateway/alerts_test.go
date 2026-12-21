@@ -160,7 +160,9 @@ func TestWebhooksGetBatches(t *testing.T) {
 		defer clock.Unlock()
 		current = current.Add(by)
 	}
-	register(t, plugin, "key_file: "+writeKey(t, strings.Repeat("0f", 32))+"\nshow_recent_secrets: true\n"+webhookLines(server.URL))
+	masking := newWebhookServer(t)
+	register(t, plugin, "key_file: "+writeKey(t, strings.Repeat("0f", 32))+"\nshow_recent_secrets: true\n"+webhookLines(server.URL)+
+		"  - url: "+masking.URL+"\n    show_masked_values: true\n")
 
 	exposed, password := fake.GitHubToken(70), "CorrectHorseStaple"
 	body := `{"messages":[{"role":"user","content":` + quote("token "+exposed+" DB_PASSWORD="+password) + `},` +
@@ -186,7 +188,7 @@ func TestWebhooksGetBatches(t *testing.T) {
 	}
 	_ = json.Unmarshal(unchanged.Details, &secrets)
 	if secrets.Count != 1 || len(secrets.Secrets) != 1 || secrets.Secrets[0].Rule != "gitleaks/github-pat" ||
-		!strings.HasPrefix(secrets.Secrets[0].Placeholder, "[[SECRET_") || strings.Join(secrets.Secrets[0].Fields, ",") != "thinking" {
+		!strings.HasPrefix(secrets.Secrets[0].Placeholder, "[[SECRET_") || strings.Join(secrets.Secrets[0].Fields, ",") != "thinking" || secrets.Secrets[0].Masked != nil {
 		t.Fatalf("secrets_sent_unchanged = %s", unchanged.raw)
 	}
 	missed := server.waitFor(t, notify.ValuesNotReplaced)
@@ -195,14 +197,46 @@ func TestWebhooksGetBatches(t *testing.T) {
 		Values []missedValue `json:"values"`
 	}
 	_ = json.Unmarshal(missed.Details, &values)
-	if values.Count != 1 || values.Values[0].KeyName != "DB_PASSWORD" || values.Values[0].Reason != "watch" {
+	if values.Count != 1 || values.Values[0].KeyName != "DB_PASSWORD" || values.Values[0].Reason != "watch" || values.Values[0].Masked != nil {
 		t.Fatalf("values_not_replaced = %s", missed.raw)
+	}
+	// The ID finds the value in the list of recent secrets, as the search of
+	// the status page does.
+	missedID := values.Values[0].ID
+	if len(missedID) != 8 {
+		t.Fatalf("values_not_replaced must name the value by its ID: %s", missed.raw)
+	}
+	list, _ := recentList(t, plugin)
+	var found []string
+	for _, item := range list.Items {
+		if strings.HasPrefix(item.ID, "[[SECRET_"+missedID) {
+			found = append(found, item.Context)
+		}
+	}
+	if strings.Join(found, ",") != "DB_PASSWORD" {
+		t.Fatalf("the ID %s finds %v in the list of recent secrets", missedID, found)
 	}
 	blocked := server.waitFor(t, notify.RequestsBlocked)
 	if !strings.Contains(string(blocked.Details), `"secretguard_malformed_json":1`) {
 		t.Fatalf("requests_blocked = %s", blocked.raw)
 	}
 	for _, event := range server.received() {
+		if strings.Contains(event.raw, exposed) || strings.Contains(event.raw, password) || strings.Contains(event.raw, `"masked"`) {
+			t.Fatalf("an event holds a secret or a part of one: %s", event.raw)
+		}
+	}
+
+	// The webhook that shows masked values gets the ends of each value, as
+	// the list of recent secrets shows them, and never a whole value.
+	_ = json.Unmarshal(masking.waitFor(t, notify.SecretsSentUnchanged).Details, &secrets)
+	if ends := secrets.Secrets[0].Masked; ends == nil || ends.Head != exposed[:4] || ends.Tail != exposed[len(exposed)-4:] || ends.Length != len(exposed) {
+		t.Fatalf("masked secret = %+v", ends)
+	}
+	_ = json.Unmarshal(masking.waitFor(t, notify.ValuesNotReplaced).Details, &values)
+	if ends := values.Values[0].Masked; ends == nil || *ends != (valueEnds{Head: "Co", Tail: "le", Length: len(password)}) {
+		t.Fatalf("masked value = %+v", ends)
+	}
+	for _, event := range masking.received() {
 		if strings.Contains(event.raw, exposed) || strings.Contains(event.raw, password) {
 			t.Fatalf("an event holds a secret: %s", event.Type)
 		}
@@ -413,5 +447,65 @@ func TestExposedActionNeedsTheList(t *testing.T) {
 	}
 	if normal := memoryEvent(now, false, 1, 4); normal.Text == "" {
 		t.Fatal("memory_normal needs its effect")
+	}
+}
+
+func TestValuesNotReplacedNameEachValue(t *testing.T) {
+	now := time.Now()
+	values := []missedValue{
+		{ID: "ABCD2345", Rule: "secretguard-watch/high-entropy", Reason: "watch", Masked: endsOf("k7Qz9mXv2LpR8wTn4YbH6cJd")},
+		{ID: "EFGH2345", Rule: "secretguard-watch/assignment", Reason: "watch", KeyName: "DB_PASSWORD", Masked: endsOf("short")},
+		{ID: "IJKL2345", Rule: "secretguard-watch/assignment", Reason: "watch", Masked: endsOf("-----BEGIN PRIVATE KEY-----\nMIIEvQ\n-----END PRIVATE KEY-----")},
+	}
+	event := missedEvent(now, batchWindow{}, values, len(values))
+	if !strings.Contains(event.Action, "Search each ID in Recent secrets") {
+		t.Fatalf("action = %q", event.Action)
+	}
+	names := []string{"ID ABCD2345", "DB_PASSWORD · ID EFGH2345", "ID IJKL2345"}
+	plain := []string{"secretguard-watch/high-entropy: watch rule only", "secretguard-watch/assignment: watch rule only", "secretguard-watch/assignment: watch rule only"}
+	masked := []string{
+		"k7Q…cJd, 24 characters · secretguard-watch/high-entropy: watch rule only",
+		"not shown, 5 characters · secretguard-watch/assignment: watch rule only",
+		"not shown, 60 characters · secretguard-watch/assignment: watch rule only",
+	}
+	for index, field := range event.Fields {
+		if field.Name != names[index] || field.Value != plain[index] {
+			t.Errorf("field %d = %+v", index, field)
+		}
+		if withEnds := event.WithMasks.Fields[index]; withEnds.Name != names[index] || withEnds.Value != masked[index] {
+			t.Errorf("masked field %d = %+v", index, withEnds)
+		}
+	}
+	// The variant of a webhook holds no other variant, so the queue of a
+	// webhook that does not show masked values never holds them.
+	for _, webhook := range []notify.Webhook{{}, {ShowMaskedValues: true}} {
+		sent := event.For(webhook)
+		details, _ := json.Marshal(sent.Details)
+		if sent.WithMasks != nil || strings.Contains(string(details), `"masked"`) != webhook.ShowMaskedValues {
+			t.Fatalf("event for %+v: %s", webhook, details)
+		}
+	}
+	if values[0].Masked == nil {
+		t.Fatal("the event must not change the values of the batch")
+	}
+}
+
+func TestNotSecretValuesGetNoEvent(t *testing.T) {
+	server := newWebhookServer(t)
+	plugin := NewPlugin()
+	register(t, plugin, "key_file: "+writeKey(t, strings.Repeat("0f", 32))+"\nshow_recent_secrets: true\n"+webhookLines(server.URL))
+	body := []byte(`{"input":"DB_PASSWORD=CorrectHorseStaple"}`)
+	intercept(t, plugin, pluginabi.MethodRequestInterceptBefore, pluginapi.RequestInterceptRequest{RequestID: "first", Body: body})
+	list, _ := recentList(t, plugin)
+	if len(list.Items) != 1 || !plugin.gateway.recent.Dismiss(list.Items[0].ID) {
+		t.Fatalf("items = %+v", list.Items)
+	}
+	// The alerts of a new run have not sent the value yet.
+	plugin.gateway.alerts = newAlerts(plugin.gateway.notifier, time.Now)
+	intercept(t, plugin, pluginabi.MethodRequestInterceptBefore, pluginapi.RequestInterceptRequest{RequestID: "second", Body: body})
+	plugin.gateway.alerts.flush(true)
+	plugin.gateway.notifier.Close(time.Second)
+	if types := server.types(); len(types) != 0 {
+		t.Fatalf("a value marked as not secret sent %v", types)
 	}
 }

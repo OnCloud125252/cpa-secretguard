@@ -9,6 +9,7 @@ import concurrent.futures
 import json
 import os
 import random
+import re
 import string
 import sys
 import time
@@ -379,6 +380,7 @@ def test_webhooks():
     current = status() or {}
     webhooks = current.get("webhooks", [])
     check("webhooks: the status lists the webhook by its host", len(webhooks) == 1 and webhooks[0]["url"] == "http://127.0.0.1:19999/…")
+    check("webhooks: the status tells that the webhook shows masked values", len(webhooks) == 1 and webhooks[0].get("show_masked_values") is True)
     code, _, raw = management("GET", STATUS)
     check("webhooks: the status holds no token", code == 200 and b"e2e-token" not in raw)
 
@@ -407,6 +409,13 @@ def test_webhook_events_of_the_first_run():
     missed = wait_for_event(lambda event: event.get("type") == "values_not_replaced")
     values = (missed or {}).get("details", {}).get("values", [])
     check("webhooks: the watch value sent values_not_replaced", any(value["key_name"] == "DB_PASSWORD" for value in values))
+    check("webhooks: values_not_replaced names the watch value by a short ID",
+          any(value["key_name"] == "DB_PASSWORD" and re.fullmatch("[A-Z2-7]{8}", value.get("id", "")) for value in values))
+    password_ends = {"head": WATCH_PASSWORD[:2], "tail": WATCH_PASSWORD[-2:], "length": len(WATCH_PASSWORD)}
+    check("webhooks: a webhook with show_masked_values gets the ends of the watch value",
+          any(value["key_name"] == "DB_PASSWORD" and value.get("masked") == password_ends for value in values))
+    check("webhooks: a webhook with show_masked_values gets the ends of the secret in a signed field",
+          any(secret["rule"] == "gitleaks/github-pat" and len(secret.get("masked", {}).get("head", "")) == 4 for secret in secrets))
     blocked = wait_for_event(lambda event: event.get("type") == "requests_blocked")
     check("webhooks: the bad JSON sent requests_blocked", (blocked or {}).get("details", {}).get("by_code", {}).get("secretguard_malformed_json", 0) >= 1)
     raws, _ = webhook_events()

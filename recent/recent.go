@@ -273,6 +273,13 @@ func (s *Store) Dismiss(id string) bool {
 	return true
 }
 
+// Dismissed tells whether a person marked the value of an ID as not secret.
+func (s *Store) Dismissed(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Contains(s.dismissed, id)
+}
+
 // ForgetAll removes every item. The list stays on.
 func (s *Store) ForgetAll() {
 	s.mu.Lock()

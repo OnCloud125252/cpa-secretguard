@@ -36,16 +36,17 @@ var retryDelays = []time.Duration{2 * time.Second, 10 * time.Second, 30 * time.S
 // Delivery is the state of one webhook for the status page. URL shows only
 // the scheme and host.
 type Delivery struct {
-	URL         string     `json:"url"`
-	Format      string     `json:"format"`
-	Events      []string   `json:"events"`
-	Sent        uint64     `json:"sent"`
-	Failed      uint64     `json:"failed"`
-	Dropped     uint64     `json:"dropped"`
-	Queued      int        `json:"queued"`
-	LastSentAt  *time.Time `json:"last_sent_at"`
-	LastError   string     `json:"last_error"`
-	LastErrorAt *time.Time `json:"last_error_at"`
+	URL              string     `json:"url"`
+	Format           string     `json:"format"`
+	Events           []string   `json:"events"`
+	ShowMaskedValues bool       `json:"show_masked_values"`
+	Sent             uint64     `json:"sent"`
+	Failed           uint64     `json:"failed"`
+	Dropped          uint64     `json:"dropped"`
+	Queued           int        `json:"queued"`
+	LastSentAt       *time.Time `json:"last_sent_at"`
+	LastError        string     `json:"last_error"`
+	LastErrorAt      *time.Time `json:"last_error_at"`
 }
 
 // Notifier sends events to the webhooks of the settings. It is safe for
@@ -113,7 +114,7 @@ func (n *Notifier) Configure(webhooks []Webhook) {
 }
 
 func sameWebhook(left, right Webhook) bool {
-	return left.URL == right.URL && left.Format == right.Format && slices.Equal(left.Events, right.Events)
+	return left.URL == right.URL && left.Format == right.Format && slices.Equal(left.Events, right.Events) && left.ShowMaskedValues == right.ShowMaskedValues
 }
 
 // start runs the worker of a new webhook. The caller holds mu.
@@ -135,7 +136,7 @@ func (n *Notifier) start(webhook Webhook) *target {
 	if events == nil {
 		events = []string{}
 	}
-	created.state = Delivery{URL: MaskedURL(webhook.URL), Format: format, Events: events}
+	created.state = Delivery{URL: MaskedURL(webhook.URL), Format: format, Events: events, ShowMaskedValues: webhook.ShowMaskedValues}
 	go n.run(created)
 	return created
 }
@@ -149,7 +150,7 @@ func (n *Notifier) Send(event Event) {
 			continue
 		}
 		select {
-		case current.queue <- event:
+		case current.queue <- event.For(current.webhook):
 		default:
 			current.mu.Lock()
 			current.state.Dropped++

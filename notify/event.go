@@ -1,8 +1,9 @@
 // Package notify sends events of the plugin to webhooks: as generic JSON, or
 // as a Discord or Slack message. Each webhook has its own queue and worker, so
 // a slow or broken webhook never holds up a request or another webhook. An
-// event holds counts, rule IDs, placeholders and field names, never a secret
-// or a part of one.
+// event holds counts, rule IDs, placeholders and field names, never a whole
+// secret. Only a webhook with ShowMaskedValues gets a part of one: the first
+// and last characters of a value, at most a quarter of it.
 package notify
 
 import (
@@ -69,14 +70,27 @@ type Field struct {
 // Event is one thing that happened. Title names the fact, with its number.
 // Text is one line about its effect, and Action what a person must do, empty
 // when there is nothing to do. Fields repeat the main facts for the chat
-// formats, and Details holds them for the generic JSON format.
+// formats, and Details holds them for the generic JSON format. WithMasks is
+// the same event with the first and last characters of each value, for the
+// webhooks that show masked values, or nil when the event names no value.
 type Event struct {
-	Type     string
-	Severity Severity
-	Time     time.Time
-	Title    string
-	Text     string
-	Action   string
-	Fields   []Field
-	Details  any
+	Type      string
+	Severity  Severity
+	Time      time.Time
+	Title     string
+	Text      string
+	Action    string
+	Fields    []Field
+	Details   any
+	WithMasks *Event
+}
+
+// For returns the event that a webhook gets: with the masked values only when
+// the webhook shows them. The event that it returns holds no other variant.
+func (event Event) For(webhook Webhook) Event {
+	if webhook.ShowMaskedValues && event.WithMasks != nil {
+		event = *event.WithMasks
+	}
+	event.WithMasks = nil
+	return event
 }
