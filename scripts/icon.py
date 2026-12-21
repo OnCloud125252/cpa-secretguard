@@ -8,9 +8,9 @@
 Usage: uv run scripts/icon.py
 
 Each image has scan corners and a scan beam that crosses a word.
-- icon.svg: the beam crosses "secret". The letters before the beam are the
+- icon.svg: the beam crosses "Secret". The letters before the beam are the
   original value, and the dots after it are the replaced value.
-- icon-small.svg: a simpler version of the icon for 16 to 64 px.
+- icon-small.svg: a simpler version of the icon for 16 to 64 px, with "S" only.
 - wordmark.svg: the beam crosses "SecretGuard" in front of the G, and "Guard"
   fades out. The README shows it.
 
@@ -70,21 +70,22 @@ class Layout:
     faded_text: str = ""
 
 
+# LARGE and WORDMARK share the font size, so their strokes, beam, and corners match.
 LARGE = Layout(
-    width=512, height=512, corner_inset_x=56, corner_inset_y=128, corner_length=66, corner_stroke=24,
-    font_size=92, original_text="secr", dot_count=2, dot_radius=14.5,
-    beam_width=11, beam_height=180, trail_height=132, beam_gap_cells=0.6)
+    width=512, height=512, corner_inset_x=56, corner_inset_y=128, corner_length=60, corner_stroke=22,
+    font_size=92, original_text="Secr", dot_count=2, dot_radius=14,
+    beam_width=11, beam_height=176, trail_height=128, beam_gap_cells=0.65)
 
-# 16 px cannot show six cells, so the small icon keeps "se" and two dots.
+# 16 px cannot show six cells, so the small icon keeps "S" and two dots.
 SMALL = Layout(
     width=64, height=64, corner_inset_x=6, corner_inset_y=10, corner_length=11, corner_stroke=4,
-    font_size=21, original_text="se", dot_count=2, dot_radius=3.2,
-    beam_width=2.5, beam_height=24, trail_height=16, beam_gap_cells=0.5)
+    font_size=24, original_text="S", dot_count=2, dot_radius=3.6,
+    beam_width=2.5, beam_height=30, trail_height=20, beam_gap_cells=0.55)
 
 WORDMARK = Layout(
-    width=960, height=320, corner_inset_x=56, corner_inset_y=44, corner_length=56, corner_stroke=20,
+    width=960, height=320, corner_inset_x=56, corner_inset_y=44, corner_length=60, corner_stroke=22,
     font_size=92, original_text="Secret", faded_text="Guard",
-    beam_width=11, beam_height=176, trail_height=128, beam_gap_cells=0.7)
+    beam_width=11, beam_height=176, trail_height=128, beam_gap_cells=0.65)
 
 
 def number(value):
@@ -152,15 +153,24 @@ def scan_beam(typeface, layout):
     original_cells = len(layout.original_text)
     after_beam_cell = original_cells + layout.beam_gap_cells
     total_cells = after_beam_cell + layout.dot_count + len(layout.faded_text)
-    left_x = (layout.width - total_cells * cell) / 2
+    # Center the ink, not the cells, so side bearings do not shift the image.
+    first_left, _, first_right, _ = typeface.bounds(layout.original_text[0])
+    ink_left = cell / 2 - (first_right - first_left) / 2 * scale
+    if layout.dot_count:
+        ink_right = (total_cells - 0.5) * cell + layout.dot_radius
+    else:
+        last_left, _, last_right, _ = typeface.bounds(layout.faded_text[-1])
+        ink_right = (total_cells - 0.5) * cell + (last_right - last_left) / 2 * scale
+    left_x = (layout.width - ink_left - ink_right) / 2
     right_x = left_x + total_cells * cell
     if any(character.isupper() for character in layout.original_text + layout.faded_text):
         # Mixed case: center between the x-height and the cap height.
         baseline_y = layout.height / 2 + (typeface.x_height + typeface.cap_height) / 4 * scale
     else:
         baseline_y = layout.height / 2 + typeface.x_height / 2 * scale
-    # Dots sit at the height of a hyphen, so the beam is centered on them.
-    middle_y = baseline_y - typeface.hyphen_center * scale if layout.dot_count else layout.height / 2
+    middle_y = layout.height / 2
+    # Dots stand for lowercase letters, so they sit at the height of a hyphen.
+    dot_y = baseline_y - typeface.hyphen_center * scale
     beam_x = left_x + (original_cells + layout.beam_gap_cells / 2) * cell
     after_beam_x = left_x + after_beam_cell * cell
 
@@ -183,7 +193,7 @@ def scan_beam(typeface, layout):
         after_beam += f'  <path fill="url(#fade)" d="{outlines(layout.faded_text, after_beam_cell)}"/>\n'
     if layout.dot_count:
         dots = "".join(
-            f'<circle cx="{number(left_x + (after_beam_cell + index + 0.5) * cell)}" cy="{number(middle_y)}" '
+            f'<circle cx="{number(left_x + (after_beam_cell + index + 0.5) * cell)}" cy="{number(dot_y)}" '
             f'r="{number(layout.dot_radius)}"/>' for index in range(layout.dot_count))
         after_beam += f'  <g fill="{ACCENT_COLOR}">{dots}</g>\n'
 
