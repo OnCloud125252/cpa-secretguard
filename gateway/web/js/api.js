@@ -4,6 +4,10 @@ const PAGE_SUFFIX = '/v0/resource/plugins/secretguard/dashboard';
 // A reverse proxy can put CLIProxyAPI under a path prefix. The page keeps it.
 const API_PREFIX = location.pathname.endsWith(PAGE_SUFFIX) ? location.pathname.slice(0, -PAGE_SUFFIX.length) : '';
 
+// The plugin page of the management center that CLIProxyAPI serves, where a
+// person updates the plugin.
+export const PLUGINS_PAGE_URL = new URL(`${API_PREFIX}/management.html#/plugins`, location.origin).href;
+
 export const PATHS = {
   status: '/v0/management/secretguard/status',
   validate: '/v0/management/secretguard/validate',
@@ -15,6 +19,7 @@ export const PATHS = {
   webhookTest: '/v0/management/secretguard/webhooks/test',
   pluginConfig: '/v8/management/config/plugins/configs/secretguard',
   pluginsConfig: '/v8/management/config/plugins',
+  pluginStore: '/v8/management/plugins/store',
   shutdownTimeout: '/v8/management/config/server/shutdown-timeout',
 };
 
@@ -111,6 +116,9 @@ export function createClient(keys) {
       const response = await request(`${PATHS.bundled}?${new URLSearchParams({ name })}`);
       return response.text();
     },
+    // pluginStore returns the plugin store list of CLIProxyAPI, with the
+    // latest release of each installed plugin.
+    pluginStore: () => json(PATHS.pluginStore),
     async shutdownTimeout() {
       try {
         const value = await json(PATHS.shutdownTimeout);

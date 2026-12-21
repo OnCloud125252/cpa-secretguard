@@ -1,4 +1,4 @@
-import { createClient } from './api.js';
+import { createClient, PLUGINS_PAGE_URL } from './api.js';
 import { element, replaceContent } from './dom.js';
 import { elapsed, formatDuration, formatTime } from './format.js';
 import { createKeyStore } from './key.js';
@@ -7,6 +7,7 @@ import { activeLocale, PRODUCT_NAME, t } from './locale.js';
 import { createOverview } from './overview.js';
 import { createSettings } from './settings.js';
 import { startTheme } from './theme.js';
+import { availableUpdate } from './update.js';
 
 // CLIProxyAPI serves this page without authentication, so the page holds no
 // data. It asks for the management key and reads everything through the
@@ -26,6 +27,8 @@ const state = {
   shutdownTimeout: null,
   tab: location.hash === '#settings' ? 'settings' : 'overview',
   protecting: null,
+  // The version that the plugin store offers, or null.
+  update: null,
 };
 
 const overview = createOverview({
@@ -69,8 +72,17 @@ async function pollUntilApplied() {
 
 // Header
 
-const statusBadge = element('span');
-const meta = element('span', { class: 'header__meta' });
+const statusBadge = element('span', { class: 'header__status' });
+const runtime = element('span');
+const updateLink = element('a', {
+  class: 'badge badge--accent badge--dot header__update',
+  href: PLUGINS_PAGE_URL,
+  // The page runs in an iframe of the management center: open the plugin
+  // page in its window, not in the iframe.
+  target: '_top',
+  hidden: true,
+});
+const meta = element('div', { class: 'header__meta' }, runtime, updateLink);
 const header = element(
   'header',
   { class: 'header' },
@@ -102,7 +114,8 @@ function renderHeader() {
   const { status } = state;
   if (!status) {
     replaceContent(statusBadge, element('span', { class: 'badge' }, state.statusError ? t('Status unknown', '狀態不明', '状态未知') : t('Loading', '載入中', '加载中')));
-    meta.textContent = '';
+    runtime.textContent = '';
+    updateLink.hidden = true;
     return;
   }
   replaceContent(
@@ -113,8 +126,23 @@ function renderHeader() {
   );
   const uptime = formatDuration(elapsed(status.started_at, status.now));
   const started = formatTime(status.started_at);
-  meta.textContent = `v${status.version} · ${t(`up ${uptime}`, `已執行 ${uptime}`, `已运行 ${uptime}`)}`;
-  meta.title = t(`Started ${started}`, `啟動於 ${started}`, `启动于 ${started}`);
+  runtime.textContent = `v${status.version} · ${t(`up ${uptime}`, `已執行 ${uptime}`, `已运行 ${uptime}`)}`;
+  runtime.title = t(`Started ${started}`, `啟動於 ${started}`, `启动于 ${started}`);
+  renderUpdate();
+}
+
+// renderUpdate hides the link again when the plugin runs the offered version,
+// which happens after an update and a restart while the page stays open.
+function renderUpdate() {
+  const { status, update } = state;
+  updateLink.hidden = !status || !update || update === status.version;
+  if (updateLink.hidden) return;
+  updateLink.textContent = t(`v${update} available`, `可更新至 v${update}`, `可更新至 v${update}`);
+  updateLink.title = t(
+    'Open the plugins page of the management center to update',
+    '前往管理中心的外掛頁面更新',
+    '前往管理中心的插件页面更新',
+  );
 }
 
 // Only a change of protection is announced, not every refresh.
@@ -180,6 +208,18 @@ async function refreshStatus() {
   render();
 }
 
+// checkForUpdate asks the plugin store once, when the page opens. CLIProxyAPI
+// caches the latest release, so the check does not wait for GitHub each time.
+async function checkForUpdate() {
+  try {
+    state.update = availableUpdate(await client.pluginStore());
+  } catch {
+    // The store can be off or out of reach. The page works without the check.
+    return;
+  }
+  renderUpdate();
+}
+
 async function refreshAll() {
   try {
     state.shutdownTimeout = await client.shutdownTimeout();
@@ -208,7 +248,7 @@ async function start() {
   );
   selectTab(state.tab);
   render();
-  await Promise.all([refreshAll(), settings.load()]);
+  await Promise.all([refreshAll(), settings.load(), checkForUpdate()]);
   window.setInterval(() => {
     if (!document.hidden) refreshStatus();
   }, REFRESH_INTERVAL_MS);

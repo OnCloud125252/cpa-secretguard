@@ -3,6 +3,19 @@
 All releases of SecretGuard are in this file.
 The newest release is at the top.
 
+## [Unreleased]
+
+### Added
+
+- The dashboard checks the CLIProxyAPI plugin store for a new SecretGuard release when it opens.
+  When there is one, the header shows it next to the version.
+  Select it to open the plugins page of the management center, where you update the plugin.
+
+### Fixed
+
+- The status badge in the dashboard header is aligned with the name and the version.
+  Before, it was 4 pixels lower.
+
 ## [1.0.0] - 2026-12-21
 
 ### Before you upgrade

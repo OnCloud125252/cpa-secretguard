@@ -12,6 +12,7 @@
   const CONFLICT = PARAMETERS.has('conflict');
   const CONFIG_ERROR = PARAMETERS.has('config-error');
   const EXPIRE = PARAMETERS.has('expire');
+  const UPDATE = PARAMETERS.has('update');
   // The demo opens signed in. "Sign out" shows the key form.
   if (!PARAMETERS.has('gate') && !sessionStorage.getItem('secretguard.managementKey')) {
     sessionStorage.setItem('secretguard.managementKey', 'demo');
@@ -743,6 +744,15 @@
       if (!item?.not_replaced) return json({ error: 'send {"id": "<id>"} of a value that was not replaced' }, { status: 400 });
       recentItems = recentItems.filter((candidate) => candidate.id !== item.id);
       return json(recentList());
+    }
+    if (path === '/v8/management/plugins/store') {
+      // The plugin store entry of this plugin, as CLIProxyAPI lists it. The
+      // demo runs version 0.4.0.
+      const latest = UPDATE ? '0.5.0' : '0.4.0';
+      return json({
+        plugins_enabled: true,
+        plugins: [{ id: 'secretguard', version: latest, installed: true, installed_version: '0.4.0', update_available: UPDATE }],
+      });
     }
     if (path === '/v8/management/config/server/shutdown-timeout') return json({ error: 'not_found' }, { status: 404 });
     if (path === '/v8/management/config/plugins') return json({ enabled: true }, { headers: { ETag: `"${etag}"` } });

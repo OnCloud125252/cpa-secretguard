@@ -161,9 +161,29 @@ code,
   letter-spacing: -0.01em;
 }
 
+/* A flex box, not an inline box: an inline badge sits on the text baseline of
+   the 30px title line and ends up below the center of the header. */
+.header__status {
+  display: flex;
+}
+
 .header__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
   color: var(--text-tertiary);
   font-size: 13px;
+}
+
+.header__update {
+  text-decoration: none;
+  transition: background-color 200ms var(--ease), border-color 200ms var(--ease);
+}
+
+.header__update:hover {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 18%, transparent);
 }
 
 .header__actions {
