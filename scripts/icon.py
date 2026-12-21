@@ -3,21 +3,24 @@
 # requires-python = ">=3.10"
 # dependencies = ["fonttools==4.61.1"]
 # ///
-"""Draws the SecretGuard icon and exports it.
+"""Draws the SecretGuard icon and wordmark, and exports them.
 
 Usage: uv run scripts/icon.py
 
-The icon shows the word "secret" in scan corners. A scan beam crosses the word.
-The letters before the beam are the original value, and the dots after it are
-the replaced value. icon-small.svg is a simpler version for 16 to 64 px.
-icon-wide.svg is a 2:1 version for the README. icon-wide-1280.png fits the
-1280x640 social preview of GitHub.
+Each image has scan corners and a scan beam that crosses a word.
+- icon.svg: the beam crosses "secret". The letters before the beam are the
+  original value, and the dots after it are the replaced value.
+- icon-small.svg: a simpler version of the icon for 16 to 64 px.
+- wordmark.svg: the beam crosses "SecretGuard" in front of the G, and "Guard"
+  fades out. The README shows it.
 
-It writes docs/images/icon/: icon.svg, icon-small.svg, icon-wide.svg,
-icon-<size>.png, icon-wide-1280.png, and favicon.ico. The letters are glyph outlines of JetBrains Mono ExtraBold (SIL
-Open Font License), so the SVG files do not need the font. The script downloads
-the pinned font release and checks its SHA-256. It needs rsvg-convert (librsvg)
-and magick (ImageMagick 7) on PATH.
+It writes docs/images/icon/: icon.svg, icon-small.svg, wordmark.svg,
+icon-<size>.png, and favicon.ico.
+
+The letters are glyph outlines of JetBrains Mono ExtraBold (SIL Open Font
+License), so the SVG files do not need the font. The script downloads the pinned
+font release and checks its SHA-256. It needs rsvg-convert (librsvg) and magick
+(ImageMagick 7) on PATH.
 """
 import hashlib
 import io
@@ -41,13 +44,15 @@ FONT_SHA256 = "6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf"
 FONT_MEMBER = "fonts/ttf/JetBrainsMono-ExtraBold.ttf"
 TEXT_COLOR = "#ececef"
 ACCENT_COLOR = "#6fb4e8"
+FADE_START_OPACITY = 0.6
 LARGE_PNG_SIZES = (128, 256, 512, 1024)
-WIDE_PNG_WIDTH = 1280
 SMALL_PNG_SIZES = (16, 32, 48, 64)
 
 
 @dataclass(frozen=True)
-class IconLayout:
+class Layout:
+    """One image. The beam is followed by dots, or by letters that fade out."""
+
     width: int
     height: int
     corner_inset_x: float
@@ -56,29 +61,30 @@ class IconLayout:
     corner_stroke: float
     font_size: float
     original_text: str
-    dot_count: int
-    dot_radius: float
     beam_width: float
     beam_height: float
     trail_height: float
     beam_gap_cells: float
+    dot_count: int = 0
+    dot_radius: float = 0
+    faded_text: str = ""
 
 
-LARGE = IconLayout(
+LARGE = Layout(
     width=512, height=512, corner_inset_x=56, corner_inset_y=128, corner_length=66, corner_stroke=24,
     font_size=92, original_text="secr", dot_count=2, dot_radius=14.5,
     beam_width=11, beam_height=180, trail_height=132, beam_gap_cells=0.6)
 
 # 16 px cannot show six cells, so the small icon keeps "se" and two dots.
-SMALL = IconLayout(
+SMALL = Layout(
     width=64, height=64, corner_inset_x=6, corner_inset_y=10, corner_length=11, corner_stroke=4,
     font_size=21, original_text="se", dot_count=2, dot_radius=3.2,
     beam_width=2.5, beam_height=24, trail_height=16, beam_gap_cells=0.5)
 
-WIDE = IconLayout(
-    width=640, height=320, corner_inset_x=56, corner_inset_y=44, corner_length=56, corner_stroke=20,
-    font_size=108, original_text="secr", dot_count=2, dot_radius=17,
-    beam_width=12, beam_height=176, trail_height=128, beam_gap_cells=0.6)
+WORDMARK = Layout(
+    width=960, height=320, corner_inset_x=56, corner_inset_y=44, corner_length=56, corner_stroke=20,
+    font_size=92, original_text="Secret", faded_text="Guard",
+    beam_width=11, beam_height=176, trail_height=128, beam_gap_cells=0.7)
 
 
 def number(value):
@@ -103,6 +109,7 @@ class Typeface:
         self.cmap = font.getBestCmap()
         self.units_per_em = font["head"].unitsPerEm
         self.x_height = font["OS/2"].sxHeight
+        self.cap_height = font["OS/2"].sCapHeight
         self.advance = self.glyph_set[self.cmap[ord("s")]].width
         hyphen_bounds = self.bounds("-")
         self.hyphen_center = (hyphen_bounds[1] + hyphen_bounds[3]) / 2
@@ -139,43 +146,64 @@ def scan_corners(layout):
 
 
 def scan_beam(typeface, layout):
-    """Original letters, the beam, and the dots that replace the rest of the word."""
+    """The original letters, the beam, and the dots or faded letters after it."""
     scale = layout.font_size / typeface.units_per_em
     cell = typeface.advance * scale
-    letter_count = len(layout.original_text)
-    total_cells = letter_count + layout.beam_gap_cells + layout.dot_count
+    original_cells = len(layout.original_text)
+    after_beam_cell = original_cells + layout.beam_gap_cells
+    total_cells = after_beam_cell + layout.dot_count + len(layout.faded_text)
     left_x = (layout.width - total_cells * cell) / 2
-    baseline_y = layout.height / 2 + typeface.x_height / 2 * scale
-    middle_y = baseline_y - typeface.hyphen_center * scale
-    beam_x = left_x + (letter_count + layout.beam_gap_cells / 2) * cell
-    trail_right = left_x + total_cells * cell
+    right_x = left_x + total_cells * cell
+    if any(character.isupper() for character in layout.original_text + layout.faded_text):
+        # Mixed case: center between the x-height and the cap height.
+        baseline_y = layout.height / 2 + (typeface.x_height + typeface.cap_height) / 4 * scale
+    else:
+        baseline_y = layout.height / 2 + typeface.x_height / 2 * scale
+    # Dots sit at the height of a hyphen, so the beam is centered on them.
+    middle_y = baseline_y - typeface.hyphen_center * scale if layout.dot_count else layout.height / 2
+    beam_x = left_x + (original_cells + layout.beam_gap_cells / 2) * cell
+    after_beam_x = left_x + after_beam_cell * cell
 
-    letters = " ".join(
-        typeface.outline(character, layout.font_size, left_x + (index + 0.5) * cell, baseline_y)
-        for index, character in enumerate(layout.original_text))
-    first_dot_cell = letter_count + layout.beam_gap_cells
-    dots = "".join(
-        f'<circle cx="{number(left_x + (first_dot_cell + index + 0.5) * cell)}" cy="{number(middle_y)}" '
-        f'r="{number(layout.dot_radius)}"/>' for index in range(layout.dot_count))
+    def outlines(text, first_cell):
+        return " ".join(
+            typeface.outline(character, layout.font_size, left_x + (first_cell + index + 0.5) * cell, baseline_y)
+            for index, character in enumerate(text))
+
+    gradients = (
+        '<linearGradient id="trail" x1="0" y1="0" x2="1" y2="0">'
+        f'<stop offset="0" stop-color="{ACCENT_COLOR}" stop-opacity="0.28"/>'
+        f'<stop offset="1" stop-color="{ACCENT_COLOR}" stop-opacity="0"/></linearGradient>')
+    after_beam = ""
+    if layout.faded_text:
+        gradients += (
+            f'<linearGradient id="fade" gradientUnits="userSpaceOnUse" x1="{number(after_beam_x)}" y1="0" '
+            f'x2="{number(right_x)}" y2="0">'
+            f'<stop offset="0" stop-color="{TEXT_COLOR}" stop-opacity="{FADE_START_OPACITY}"/>'
+            f'<stop offset="1" stop-color="{TEXT_COLOR}" stop-opacity="0"/></linearGradient>')
+        after_beam += f'  <path fill="url(#fade)" d="{outlines(layout.faded_text, after_beam_cell)}"/>\n'
+    if layout.dot_count:
+        dots = "".join(
+            f'<circle cx="{number(left_x + (after_beam_cell + index + 0.5) * cell)}" cy="{number(middle_y)}" '
+            f'r="{number(layout.dot_radius)}"/>' for index in range(layout.dot_count))
+        after_beam += f'  <g fill="{ACCENT_COLOR}">{dots}</g>\n'
+
     glow_width = layout.beam_width * 3
     beam_top = middle_y - layout.beam_height / 2
     return (
-        '  <defs><linearGradient id="trail" x1="0" y1="0" x2="1" y2="0">'
-        f'<stop offset="0" stop-color="{ACCENT_COLOR}" stop-opacity="0.28"/>'
-        f'<stop offset="1" stop-color="{ACCENT_COLOR}" stop-opacity="0"/></linearGradient></defs>\n'
+        f'  <defs>{gradients}</defs>\n'
         f'  <rect x="{number(beam_x)}" y="{number(middle_y - layout.trail_height / 2)}" '
-        f'width="{number(trail_right - beam_x)}" height="{number(layout.trail_height)}" fill="url(#trail)"/>\n'
-        f'  <path fill="{TEXT_COLOR}" d="{letters}"/>\n'
-        f'  <rect x="{number(beam_x - glow_width / 2)}" y="{number(beam_top)}" width="{number(glow_width)}" '
-        f'height="{number(layout.beam_height)}" rx="{number(glow_width / 2)}" fill="{ACCENT_COLOR}" '
-        'fill-opacity="0.22"/>\n'
-        f'  <rect x="{number(beam_x - layout.beam_width / 2)}" y="{number(beam_top)}" '
-        f'width="{number(layout.beam_width)}" height="{number(layout.beam_height)}" '
-        f'rx="{number(layout.beam_width / 2)}" fill="{ACCENT_COLOR}"/>\n'
-        f'  <g fill="{ACCENT_COLOR}">{dots}</g>\n')
+        f'width="{number(right_x - beam_x)}" height="{number(layout.trail_height)}" fill="url(#trail)"/>\n'
+        f'  <path fill="{TEXT_COLOR}" d="{outlines(layout.original_text, 0)}"/>\n'
+        + after_beam
+        + f'  <rect x="{number(beam_x - glow_width / 2)}" y="{number(beam_top)}" width="{number(glow_width)}" '
+          f'height="{number(layout.beam_height)}" rx="{number(glow_width / 2)}" fill="{ACCENT_COLOR}" '
+          'fill-opacity="0.22"/>\n'
+        + f'  <rect x="{number(beam_x - layout.beam_width / 2)}" y="{number(beam_top)}" '
+          f'width="{number(layout.beam_width)}" height="{number(layout.beam_height)}" '
+          f'rx="{number(layout.beam_width / 2)}" fill="{ACCENT_COLOR}"/>\n')
 
 
-def icon_svg(typeface, layout):
+def image_svg(typeface, layout):
     width, height = layout.width, layout.height
     radius = min(width, height) * 114 / 512
     border = min(width, height) * 4 / 512
@@ -205,18 +233,15 @@ def main():
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     large_svg = OUTPUT_DIR / "icon.svg"
     small_svg = OUTPUT_DIR / "icon-small.svg"
-    wide_svg = OUTPUT_DIR / "icon-wide.svg"
-    large_svg.write_text(icon_svg(typeface, LARGE))
-    small_svg.write_text(icon_svg(typeface, SMALL))
-    wide_svg.write_text(icon_svg(typeface, WIDE))
+    large_svg.write_text(image_svg(typeface, LARGE))
+    small_svg.write_text(image_svg(typeface, SMALL))
+    (OUTPUT_DIR / "wordmark.svg").write_text(image_svg(typeface, WORDMARK))
     for svg, sizes in ((large_svg, LARGE_PNG_SIZES), (small_svg, SMALL_PNG_SIZES)):
         for size in sizes:
             run("rsvg-convert", "-w", str(size), "-h", str(size), str(svg),
                 "-o", str(OUTPUT_DIR / f"icon-{size}.png"))
     run("magick", *(str(OUTPUT_DIR / f"icon-{size}.png") for size in SMALL_PNG_SIZES),
         str(OUTPUT_DIR / "favicon.ico"))
-    run("rsvg-convert", "-w", str(WIDE_PNG_WIDTH), str(wide_svg),
-        "-o", str(OUTPUT_DIR / f"icon-wide-{WIDE_PNG_WIDTH}.png"))
     print(f"Wrote {OUTPUT_DIR.relative_to(ROOT)}/")
 
 
