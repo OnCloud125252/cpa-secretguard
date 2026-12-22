@@ -106,7 +106,8 @@ Every release has a `CHANGELOG.md` entry, and the GitHub release shows that entr
 1. Add a `## [<version>] - <YYYY-MM-DD>` section at the top of [`CHANGELOG.md`](CHANGELOG.md), below the intro.
    Write only changes that a user can see, under `### Added`, `### Changed`, `### Fixed`, `### Removed`, or `### Docs`.
 2. Add a `[<version>]: <compare-url>` link at the bottom of `CHANGELOG.md`.
-3. Commit and push `main`, and wait until the `build` workflow passes on all 6 platforms.
+3. Commit and push `main`.
+   Run `gh workflow run build.yaml --ref main`, and wait until the `build` workflow passes on all 6 platforms.
 4. Run the release script. Add `--dry-run` to run every check and print the plan without a change.
 
    ```sh
@@ -127,7 +128,8 @@ Pick the version:
 
 ## Continuous integration
 
-[`.github/workflows/build.yaml`](.github/workflows/build.yaml) runs on each push to `main`, on each pull request, and on each tag.
+[`.github/workflows/build.yaml`](.github/workflows/build.yaml) runs on each pull request, on each tag `v*`, and when you start it by hand with `gh workflow run build.yaml --ref <branch>`.
+It does not run on a push to a branch.
 It runs one job per platform, each on a runner of that platform:
 
 | Platform | Runner | Build |

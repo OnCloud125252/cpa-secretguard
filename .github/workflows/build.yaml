@@ -5,7 +5,12 @@ name: build
 # end-to-end test, which loads the packaged plugin into the CLIProxyAPI release
 # for that platform.
 #
-# A tag v<version> also publishes the release. scripts/release.sh makes the tag.
+# It runs on each pull request and each tag, not on each push to a branch. Run
+# it by hand to test a commit before the release:
+#   gh workflow run build.yaml --ref <branch>
+#
+# A tag v<version> builds and publishes the release. scripts/release.sh makes
+# the tag.
 # The release has:
 #   secretguard_<version>_<goos>_<goarch>.zip   secretguard.<so|dylib|dll> at the zip root
 #   checksums.txt                               sha256sum format, one line per zip
@@ -21,7 +26,6 @@ name: build
 # the plugin store does not install.
 on:
   push:
-    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
