@@ -2,7 +2,7 @@
 
 <img src="docs/images/icon/wordmark.gif" width="360" alt="SecretGuard 標誌">
 
-# SecretGuard
+---
 
 [English](README.md) · **繁體中文** · [简体中文](README.zh-CN.md)
 
