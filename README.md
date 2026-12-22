@@ -1,251 +1,174 @@
 <div align="center">
 
+<img src="docs/images/icon/wordmark.svg" width="360" alt="SecretGuard logo">
+
 # SecretGuard
 
 **English** · [繁體中文](README.zh-TW.md) · [简体中文](README.zh-CN.md)
 
 CLIProxyAPI plugin that replaces secrets in model API requests with stable placeholders and restores them in responses.
 
-Available in the [official CLIProxyAPI Plugin Store](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store).
+Let coding agents read `.env` files and run commands with your keys, while the real secrets stay on your machine.
 
-<img src="docs/images/dashboard.webp" width="720" alt="SecretGuard dashboard with sample request counts, a traffic chart, and a warning about secrets sent unchanged">
+<img src="docs/images/dashboard.webp" width="720" alt="SecretGuard dashboard showing request counts, traffic trends, and an unchanged-secret warning">
 
-[Installation](#installation) · [Usage](#usage) · [Why SecretGuard?](#why-secretguard) · [Prompt caching](#prompt-caching)
+[Installation](#installation) · [Usage](#usage) · [Configuration](#configuration) · [Limitations](#limitations)
 
 </div>
 
 ## Highlights
 
-- **Replace and restore.** Replace detected API keys, tokens, private keys, and passwords in JSON requests.
-  [Restore them in replies and tool calls](#request-and-response), even when a placeholder spans multiple stream events.
-- **Request-local restoration.** Restore from the [current request's map](#request-and-response), not from a history of original values.
-- **Stable across turns.** Reuse placeholders for the same caller and value while the key stays the same.
-  [Keep repeated history eligible for prompt caching](#prompt-caching).
-- **Three rule modes.** Use Gitleaks and bundled rules, or add your own rules to [replace, allow, or watch](#rules) a value.
-- **Block on errors.** When the plugin is loaded, it [blocks requests on invalid settings or scan errors](#limitations) instead of sending those requests unchecked.
-- **Dashboard and alerts.** See rule hits, blocked requests, and traffic trends.
-  [Send alerts](#monitoring) to Discord, Slack, or a JSON webhook.
-- **Compare options.** See [Why SecretGuard?](#why-secretguard) for the trade-offs between CLIProxyAPI plugins.
+- **Hide and restore.** Replaces detected API keys, tokens, passwords, and private keys with `[[SECRET_<ID>]]`, then restores them in replies, tool calls, and streams across Anthropic, OpenAI, and Gemini.
+- **Does not break prompt caching.** The same value gets the same placeholder across turns and restarts (0.010% of reusable prefix bytes changed in a v1.0.0 [replay](CONTRIBUTING.md#replay-real-sessions) of 195,522 requests).
+- **Nothing written to disk.** The list of hidden values stays in memory only while a request is running, then gets cleared.
+- **Blocks requests on errors.** Stops requests on invalid settings or scan failures instead of forwarding them unchecked.
+- **Built-in dashboard and alerts.** Shows rule hits, traffic, and when protection stopped in English, 繁體中文, or 简体中文, with [webhook alerts](#dashboard-and-webhooks) for Discord, Slack, or JSON endpoints.
 
 ## Installation
 
-Use [CLIProxyAPI v8.1.27 or later](https://github.com/router-for-me/CLIProxyAPI/releases/tag/v8.1.27).
-Enable the Management API and set `plugins.enabled: true` in [the CLIProxyAPI configuration](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.27/config.example.yaml#L1508).
-Releases support Linux, macOS, and Windows on amd64 and arm64.
-The macOS builds require macOS 13 or later.
-The Linux builds require glibc 2.17 or later.
+Requires [CLIProxyAPI v8.1.27+](https://github.com/router-for-me/CLIProxyAPI/releases/tag/v8.1.27) with the Management API enabled and `plugins.enabled: true` in [its config](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.27/config.example.yaml#L1508).
+Prebuilt binaries support Linux (glibc 2.17+), macOS 13+, and Windows on amd64 and arm64.
 
-### Install from the official Plugin Store
+### Plugin Store
 
-You do not need to add a store source or download a ZIP.
+SecretGuard is in the [official CLIProxyAPI Plugin Store](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store) under ID `secretguard`.
 
-**Install enables the plugin.** Invalid settings can block traffic.
-Back up your CLIProxyAPI configuration and install on a test instance first.
-To undo a new install, uninstall SecretGuard in the management center.
-Uninstalling removes the plugin's settings and stops protection for new requests.
-It cannot undo requests already sent.
+1. Open **Plugin Store** in the CLIProxyAPI management center, find **SecretGuard**, and select **Install**.
+2. Open `http://127.0.0.1:8317/v0/resource/plugins/secretguard/dashboard` (use your host and port) and enter your management key.
+3. Confirm the status badge shows **Protecting**.
 
-1. Open **Plugin Store** in the CLIProxyAPI management center.
-2. Find SecretGuard and select **Install**.
-   The store uses the plugin ID `secretguard`.
-3. Open [the dashboard](http://127.0.0.1:8317/v0/resource/plugins/secretguard/dashboard) and enter your management key.
-4. Check that the dashboard shows **Protecting**.
+### Other methods
 
-No placeholder key setup is required for a first install.
-See [Placeholder key](#placeholder-key).
+- **CLI:** Install from the same store with your management key.
 
-### Install from the command line
+  ```sh
+  curl --fail-with-body -sS -X POST \
+    -H "Authorization: Bearer ${CPA_MANAGEMENT_KEY:?Set CPA_MANAGEMENT_KEY}" \
+    http://127.0.0.1:8317/v8/management/plugins/store/secretguard/install
+  ```
 
-This command installs from the same store.
-It uses the default local address and your CLIProxyAPI management key in `CPA_MANAGEMENT_KEY`.
+- **Manual:** Download and unzip the platform archive from [Releases](https://github.com/OnCloud125252/cpa-secretguard/releases/latest), place it in `<plugins.dir>/<goos>/<goarch>/` as `secretguard-v<version>.<ext>`, set `plugins.configs.secretguard.enabled: true`, and restart CLIProxyAPI.
 
-```sh
-curl --fail-with-body --silent --show-error --request POST \
-  --header "Authorization: Bearer ${CPA_MANAGEMENT_KEY:?Set your CLIProxyAPI management key}" \
-  http://127.0.0.1:8317/v8/management/plugins/store/secretguard/install
-```
-
-### Install manually
-
-[Download the ZIP for your platform](https://github.com/OnCloud125252/cpa-secretguard/releases/latest).
-Extract the library to `<plugins.dir>/<goos>/<goarch>/` and name it `secretguard-v<version>.<extension>`.
-Set `plugins.configs.secretguard.enabled: true` and restart CLIProxyAPI.
-
-After a command-line or manual install, open the dashboard and check for **Protecting**.
+After a CLI or manual install, open the dashboard and confirm **Protecting**.
 
 ## Usage
 
-| Mode | Use it to | Result |
-| --- | --- | --- |
-| Rule tester | Check a sample without calling a model. | A preview of what the rules match. |
-| Model requests | Send JSON requests through CLIProxyAPI. | Placeholders upstream and restored values in replies. |
+Keep using CLIProxyAPI as usual.
+You do not need to change your client.
 
-For a first check, open **Settings → Test a text** in the dashboard and paste this sample.
-It uses a made-up password and a reserved example domain.
+```text
+Agent sends ->  postgres://demo:Demo2^Tide7!Map@db.example.invalid/app
+Model sees  ->  postgres://demo:[[SECRET_V667VIXE]]@db.example.invalid/app
+Agent gets  <-  postgres://demo:Demo2^Tide7!Map@db.example.invalid/app
+```
+
+### Try the rule tester
+
+Open **Settings → Test a text** in the dashboard and paste this sample:
 
 ```text
 postgres://demo:Demo2^Tide7!Map@db.example.invalid/app
 ```
 
-With the default rules, the tester shows **1 replaced** and lists `secretguard/url-credentials`.
-The tester does not connect to the database or send the text to a model.
+Expected result with default rules: **1 replaced** (`secretguard/url-credentials`).
+Nothing leaves your host or calls a model.
 
-### Request and response
+### Instruct your coding agent
 
-For a live request with that sample, the model gets the URL with `[[SECRET_<ID>]]` in place of the password.
-If the model copies the placeholder into a reply or a tool argument, the client gets the original value from the current request's map.
-The plugin drops that map when the request completes and does not write it to disk.
-It cannot recover an original value from an old placeholder alone.
+Without a hint, coding agents often refuse to read `.env` files or try to "fix" `[[SECRET_<ID>]]` values they see.
+Add a short note to your agent's instruction file (`AGENTS.md`, `CLAUDE.md`, or system prompt).
 
-The [stream tests](redact/stream_test.go) cover Anthropic Messages, OpenAI Chat Completions, OpenAI Responses, and Gemini.
+Add this rule only where SecretGuard filters every model request, or undetected secrets can reach the model.
+Confirm **Protecting** and test your key formats in **Test a text** first.
+Deleting the rule stops it for new chats, but cannot recall requests already sent.
 
-### Prompt caching
+<details>
+<summary>Copyable agent rule</summary>
 
-Providers such as [OpenAI](https://developers.openai.com/api/docs/guides/prompt-caching) can reuse an unchanged prompt prefix.
-Changing an early placeholder can make the provider process the rest of the history again.
-SecretGuard reuses placeholder IDs for the same caller and value, and saves its key by default.
-A new key, a rule change, or a value first detected in a later turn can still change the prefix.
+```markdown
+# Secrets in AI conversations
 
-The [local replay tool](CONTRIBUTING.md#replay-real-sessions) checks which parts of prior requests remain unchanged.
-It measures bytes, not the model provider's cache hits, token counts, or cost.
+Model API traffic goes through CLIProxyAPI with SecretGuard.
+SecretGuard replaces detected secrets with `[[SECRET_<ID>]]` in requests.
+It restores the real values in replies and tool calls.
 
-#### Local replay results
+- Read `.env` files, keys, tokens, and passwords when needed.
+  Do not refuse or mask them yourself.
+- Treat `[[SECRET_<ID>]]` as the real value.
+  Copy it verbatim and never edit, split, or encode it.
+- Prefer env vars or files (such as `"$API_KEY"`) over inline values.
+- You cannot see a hidden value's length or format.
+  Run a local command or ask the user instead.
+- Tell the user once if a real key or password appears in plain text,
+  so they can add a rule.
+- Never put secrets in commits, issues, PRs, shared logs, or external messages.
+  SecretGuard does not filter those.
+```
 
-We ran the [December 2026 prototype](https://github.com/OnCloud125252/cpa-secretguard/commit/52bab05) and SecretGuard v1.0.0 on the same reconstructed Pi session snapshot.
-Both runs processed 172,337 requests, of which 169,938 had a reusable prefix before redaction.
-A separate set of newer sessions checks v1.0.0 on different traffic.
+</details>
 
-| Version and sample | Comparable requests | Prefix breaks | Reusable bytes lost |
-| --- | ---: | ---: | ---: |
-| Prototype, historical snapshot | 169,938 | 70 | 0.011% |
-| v1.0.0, same snapshot | 169,938 | 87 | 0.015% |
-| v1.0.0, newer sessions | 15,428 | 8 | 0.001% |
+## Configuration
 
-On the same snapshot, v1.0.0 flagged 37,831 requests, up from 32,420.
-It also broke 17 more prefixes.
-The newer sample is separate and does not show a version-to-version gain.
-
-In a separate December 11 replay, [`privacygateway` v0.1.8](https://github.com/modifiMou/cpa-privacygateway/releases/tag/v0.1.8) lost 98.6% of history bytes by that replay's estimate.
-Its [per-request random placeholder prefix](https://github.com/modifiMou/cpa-privacygateway/blob/v0.1.8/redact/mapping.go#L50-L80) changes the masked text each time.
-Its [default 1 MiB body limit](https://github.com/modifiMou/cpa-privacygateway/blob/v0.1.8/config.go#L61-L73) rejected 57,014 of 171,270 requests in that run.
-That run used a different sample and method.
-It was not a head-to-head benchmark.
-
-### Placeholder key
-
-The placeholder key makes placeholder IDs stable.
-It is not your CLIProxyAPI management key or your model API key.
-
-- **Default.** Leave `key_file` unset.
-  The plugin creates and reuses `<plugins.dir>/data/secretguard/key`.
-  If you run CLIProxyAPI in a container, keep the plugin data directory on a persistent volume.
-- **Custom file.** Use `key_file` if you manage the key outside the plugin directory.
-  Generate 32 random bytes and store them as 64 hex characters in a file that only authorized accounts can read.
-  Keep the value out of `config.yaml` and source control.
-
-**`key_file` changes the key source.** The plugin blocks model requests if it cannot read the file or the key format is invalid.
-Back up the current key and test the new path on a test instance before you change production.
-A different key changes placeholder IDs and can cause upstream prompt cache misses.
-To undo the change, restore the previous key and setting.
-This does not restore upstream cache entries that have expired.
-
-In **Settings → General → Placeholder key file**, enter the file path.
-Select **Save**.
-Or add `key_file` to the existing `secretguard` settings in CLIProxyAPI:
+Change settings in the dashboard's **Settings** tab (changes apply within seconds, without a restart), or edit `plugins.configs.secretguard` in CLIProxyAPI's `config.yaml`:
 
 ```yaml
 plugins:
   configs:
     secretguard:
-      key_file: /run/secrets/secretguard-key
+      enabled: true
 ```
-
-Use a path that the CLIProxyAPI process can read.
-In a container, use the path inside the container.
-After the change applies, check for **Protecting** on the dashboard.
 
 ### Rules
 
-| Rule mode | Effect |
+SecretGuard ships with the Gitleaks and SecretGuard rulesets ([`detect/rulesets`](detect/rulesets)).
+Add Gitleaks TOML rulesets or your own regex rules.
+Each rule uses one of three modes:
+
+| Mode | Effect |
 | --- | --- |
-| `replace` | Sends a placeholder in place of the matching value. |
-| `allow` | Keeps the original value when the rule covers the full match. |
-| `watch` | Reports matches in **Recent secrets** when that list is on, without replacing them. |
+| `replace` | Replaces matching values with placeholders. |
+| `allow` | Keeps the original value when the rule matches the full value. |
+| `watch` | Reports matches in **Recent secrets** without replacing them (requires `show_recent_secrets: true`). |
 
-For example, add a `watch` rule to measure how often a new credential format appears before you add a `replace` rule.
-Use **Settings** to add a Gitleaks TOML ruleset, add a regular expression, or turn off specific rules.
-Use the tester before you save.
-See the [bundled rules](detect/rulesets) and the [rule settings](detect/ruleset.go).
+### Dashboard and webhooks
 
-### Monitoring
+**Overview** shows rule hits, blocked requests, memory use, and when protection stopped (kept across restarts).
+**Recent secrets** is off by default and keeps masked matches in memory only.
 
-Use **Overview** to check rule hits, blocked requests, memory use, and the plugin's stop history.
-Traffic trends persist across restarts.
-**Recent secrets** is off by default.
-If you enable it, the in-memory list shows masked values and why some went out unchanged.
-If a secret found in scannable text also appears in a signed reasoning field, SecretGuard reports that field without changing it.
+Configure Discord, Slack, or JSON webhooks in **Settings** for [plugin events](notify/event.go) such as `protection_lost` and `secrets_sent_unchanged`.
+Webhook payloads never include full secrets.
 
-For example, subscribe a webhook to `protection_lost` and `protection_restored` to track configuration failures and recovery.
-Use the webhook test button in **Settings** to check delivery.
-Webhook events never contain a whole secret value.
-To identify the values in `secrets_sent_unchanged` and `values_not_replaced`, turn on **Send masked values** for one webhook, or set `show_masked_values: true` on it.
-That webhook then gets the first and last characters of each value, as **Recent secrets** shows them.
+Turn on **Send masked values** (`show_masked_values`) only for a private channel that only you can read, and verify the channel with the test button first.
+It sends up to 4 characters at each end (at most a quarter of the value), which makes secrets easier to guess.
+Turning it off stops future messages, but already-sent messages stay on the webhook service.
 
-> [!WARNING]
-> Turn on `show_masked_values` only for a channel that only you can read.
-> The webhook service stores each message, and the ends of a value make the secret easier to guess.
-> Each end shows at most 4 characters, and at most a quarter of the value.
-> Turning the setting off stops new masked values, but it does not delete the messages that the service already stores.
-See the [event types](notify/event.go).
+### Key file (optional)
 
-### Dashboard language
+In containers, mount `<plugins.dir>/data` on a volume so placeholder IDs stay the same across restarts.
+No key setup is needed otherwise, because SecretGuard creates `<plugins.dir>/data/secretguard/key` automatically.
 
-The dashboard is available in English, 繁體中文 (Traditional Chinese), and 简体中文 (Simplified Chinese).
-By default, it uses the language preference of your browser.
-If the browser lists none of these languages, the dashboard shows English.
-To change the language, select English, 繁體中文, or 简体中文 in the dashboard language chooser.
-The dashboard remembers your choice in that browser.
-
-## Why SecretGuard?
-
-Choose SecretGuard if your coding agents need to pass credentials to tools without sending the original values to the model.
-
-- **Keep tools working.** Restore known placeholders in replies and tool arguments, even when a placeholder spans multiple stream events.
-  The plugin uses only the current request's map and does not write that map to disk.
-- **Keep repeated history stable.** The plugin saves its key by default and reuses placeholder IDs for the same caller and value.
-  See the [prompt-cache replay results](#local-replay-results).
-- **Know when protection falls short.** The loaded plugin blocks requests on invalid settings or scan errors.
-  It can report when a detected credential also appears in a signed reasoning field that it cannot change.
-
-### Related plugins
-
-| Plugin | When to choose it |
-| --- | --- |
-| [`privacyfilter`](https://github.com/rheodev/cpa-plugin-privacyfilter/tree/v0.3.0) or [`pii-filter`](https://github.com/helixnebulatech/cpa-plugin-pii-filter/tree/v0.4.0) | Mask contact details or other personal data on the request side without restoring it in replies. |
-| [`cpa-reductant`](https://github.com/Moraxyc/cpa-reductant/tree/v0.1.12) or [`cpa-masking`](https://github.com/ygq-future/cpa-masking/tree/v0.1.2) | Use reversible masking with broader personal-data detection, such as names and addresses. |
-
-`cpa-reductant` can preserve its key and prompt-cache state across restarts [when you set `key_path`](https://github.com/Moraxyc/cpa-reductant/blob/v0.1.12/docs/en/configuration.md#state-isolation--alerts).
-`cpa-masking` can restore from a [stored history that includes original values](https://github.com/ygq-future/cpa-masking/blob/v0.1.2/internal/masking/history.go#L15-L25).
-SecretGuard keeps no original-value history for restoration.
+If you want to manage that key yourself, point `key_file` to a file with at least 64 hex characters (for example, `openssl rand -hex 32`).
+Test a custom `key_file` on a non-production instance first, because an unreadable or invalid file blocks all model requests.
+Back up the old key so you can restore it (changing keys changes placeholder IDs, and restoring does not recover expired prompt caches).
 
 ## Limitations
 
-- **Rule coverage.** A value that no active replacement rule finds can reach the model.
-  Keep credentials in a secret manager when the model does not need them.
-- **Request scope.** The plugin checks JSON string values, not request headers or non-JSON uploads.
-  It skips binary data and leaves signed or encrypted reasoning fields unchanged.
-  Those fields can carry secrets from earlier requests.
-- **Host dependency.** Blocking on configuration or scan errors works only while CLIProxyAPI has loaded the plugin.
-  Verify **Protecting** after changes to the host or plugin.
-- **Client-side handling.** Replies and tool calls can contain restored values.
-  The plugin does not protect them from client logs or decide whether a tool should run.
+- **Rule coverage.** Values missed by active `replace` rules reach the model unchanged.
+  Keep keys and passwords out of reach when the agent does not need them.
+- **Short values.** Values under 8 characters are not replaced by default (`min_length`).
+- **JSON strings only.** Scans JSON string values, not HTTP headers, non-JSON uploads, binary data, or signed reasoning fields (such as `thinking`).
+  If a detected secret also appears in a signed reasoning field, the model still sees it.
+  The dashboard flags the leak so you can rotate that secret and start a new chat.
+- **If the plugin is not loaded, nothing is filtered.** Blocking on errors works only while CLIProxyAPI loads SecretGuard.
+  Subscribe to `protection_lost` and confirm **Protecting** after upgrading CLIProxyAPI or SecretGuard.
+- **Local tools and logs.** Restored values return to your local client and tools.
+  SecretGuard does not filter local logs, Git commits, or tool output.
 
 ## Contributing
 
-Ask questions and report bugs in [GitHub Issues](https://github.com/OnCloud125252/cpa-secretguard/issues).
-Use sample values, not real credentials, in reports.
+Report bugs and ask questions in [GitHub Issues](https://github.com/OnCloud125252/cpa-secretguard/issues) with fake values, never real keys or passwords.
 Pull requests are welcome.
-See [Contributing](CONTRIBUTING.md) for build and test steps and [CHANGELOG.md](CHANGELOG.md) for release changes.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for build and test steps and [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## License
 

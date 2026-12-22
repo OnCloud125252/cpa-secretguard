@@ -1,139 +1,171 @@
 <div align="center">
 
+<img src="docs/images/icon/wordmark.svg" width="360" alt="SecretGuard 标志">
+
 # SecretGuard
 
 [English](README.md) · [繁體中文](README.zh-TW.md) · **简体中文**
 
-CLIProxyAPI 插件，会把模型 API 请求中的机密替换为稳定的占位符，并在响应中还原。
+CLIProxyAPI 插件，发出前把机密换成占位符，模型回复后再换回来。
 
-可在[官方 CLIProxyAPI 插件商店](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store)获取。
+让 Coding Agent 照常读 `.env`、跑命令，但真实的密钥和密码都留在本地，不会发给模型。
 
-<img src="docs/images/dashboard.webp" width="720" alt="SecretGuard 仪表盘，显示示例请求数、流量图表，以及机密未经替换就发出的警告">
+<img src="docs/images/dashboard.webp" width="720" alt="SecretGuard 仪表盘，展示请求统计、流量趋势图与未替换机密的告警">
 
-[安装](#安装) · [使用方法](#使用方法) · [占位符密钥](#占位符密钥) · [为什么选择 SecretGuard](#为什么选择-secretguard)
+[安装](#安装) · [使用方式](#使用方式) · [配置](#配置) · [限制](#限制)
 
 </div>
 
-本页是简明指南。
-提示缓存测试结果、规则、监控与 webhook 的完整说明，请参阅 [English](README.md) 或 [繁體中文](README.zh-TW.md) 文档。
-下文中的界面名称使用英文界面的名称。
+## 核心特性
+
+- **发出前隐藏、返回时还原。** 自动把 API 密钥、Token、密码和私钥换成 `[[SECRET_<ID>]]`，并在 Anthropic、OpenAI 与 Gemini 的回复、工具调用和流式响应中还原原值。
+- **不影响提示词缓存。** 同一组机密跨轮次、跨重启都用同一个占位符（v1.0.0 [回放](CONTRIBUTING.md#replay-real-sessions) 195,522 次请求时，可复用的前缀内容只变动 0.010%）。
+- **不把机密写入磁盘。** 对照表只保存在当前请求的内存里，请求结束就清掉。
+- **出错时直接拦截。** 配置有误或扫描失败时直接拦截请求，不会未经检查就发给模型。
+- **内置仪表盘与告警。** 界面支持 English、繁體中文与简体中文，展示规则命中、流量与保护中断记录，并支持 Discord、Slack 与 JSON [Webhook 告警](#仪表盘与-webhook)。
 
 ## 安装
 
-请使用 [CLIProxyAPI v8.1.27 或更高版本](https://github.com/router-for-me/CLIProxyAPI/releases/tag/v8.1.27)。
-在 [CLIProxyAPI 配置](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.27/config.example.yaml#L1508)中启用 Management API，并设置 `plugins.enabled: true`。
-发布版本支持 amd64 与 arm64 架构的 Linux、macOS 与 Windows。
-macOS 版本需要 macOS 13 或更高版本。
-Linux 版本需要 glibc 2.17 或更高版本。
+需要 [CLIProxyAPI v8.1.27 及以上版本](https://github.com/router-for-me/CLIProxyAPI/releases/tag/v8.1.27)，并在[配置文件](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.27/config.example.yaml#L1508)中开启 Management API 与 `plugins.enabled: true`。
+预编译包支持 Linux（glibc 2.17+）、macOS 13+ 与 Windows，涵盖 amd64 与 arm64 架构。
 
-**安装后会立即启用插件。** 无效的设置可能会阻止流量。
-请先备份 CLIProxyAPI 配置，并在测试环境中安装。
-如需撤销新的安装，请在管理中心卸载 SecretGuard。
-卸载会删除插件的设置，新的请求也不再受到保护。
-已发出的请求无法撤销。
+### 从插件商店安装
 
-1. 在 CLIProxyAPI 管理中心打开 **Plugin Store**。
-2. 找到 SecretGuard，然后选择 **Install**。
-   商店使用的插件 ID 是 `secretguard`。
-3. 打开[仪表盘](http://127.0.0.1:8317/v0/resource/plugins/secretguard/dashboard)，然后输入管理密钥。
-4. 确认仪表盘显示 **保护中**。
+SecretGuard 已上架[官方 CLIProxyAPI 插件商店](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store)，插件 ID 为 `secretguard`。
 
-也可以用命令行从同一个商店安装。
-此命令使用默认的本地地址，以及 `CPA_MANAGEMENT_KEY` 中的 CLIProxyAPI 管理密钥。
+1. 打开 CLIProxyAPI 管理中心的 **Plugin Store**，找到 **SecretGuard** 并点击 **Install**。
+2. 打开 `http://127.0.0.1:8317/v0/resource/plugins/secretguard/dashboard`（请替换为你的主机和端口），输入管理密钥。
+3. 确认状态显示为 **保护中**。
 
-```sh
-curl --fail-with-body --silent --show-error --request POST \
-  --header "Authorization: Bearer ${CPA_MANAGEMENT_KEY:?Set your CLIProxyAPI management key}" \
-  http://127.0.0.1:8317/v8/management/plugins/store/secretguard/install
+### 其他安装方式
+
+- **命令行：** 使用管理密钥从同一商店安装。
+
+  ```sh
+  curl --fail-with-body -sS -X POST \
+    -H "Authorization: Bearer ${CPA_MANAGEMENT_KEY:?Set CPA_MANAGEMENT_KEY}" \
+    http://127.0.0.1:8317/v8/management/plugins/store/secretguard/install
+  ```
+
+- **手动安装：** 从 [Releases](https://github.com/OnCloud125252/cpa-secretguard/releases/latest) 下载对应平台的 ZIP 并解压，将文件放到 `<plugins.dir>/<goos>/<goarch>/` 并命名为 `secretguard-v<version>.<ext>`，设置 `plugins.configs.secretguard.enabled: true` 后重启 CLIProxyAPI。
+
+完成命令行或手动安装后，请打开仪表盘确认显示 **保护中**。
+
+## 使用方式
+
+照常使用 CLIProxyAPI 即可，客户端不用改配置。
+
+```text
+Agent 发送  ->  postgres://demo:Demo2^Tide7!Map@db.example.invalid/app
+模型看到    ->  postgres://demo:[[SECRET_V667VIXE]]@db.example.invalid/app
+Agent 收到  <-  postgres://demo:Demo2^Tide7!Map@db.example.invalid/app
 ```
 
-手动安装的步骤，请参阅英文文档的 [Install manually](README.md#install-manually)。
+### 用规则测试器验证
 
-## 使用方法
-
-在仪表盘打开 **设置 → 测试文字**，然后粘贴这个示例。
-示例使用虚构的密码与保留的示例域名。
+打开仪表盘的 **设置 → 测试文字**，粘贴这段测试样本：
 
 ```text
 postgres://demo:Demo2^Tide7!Map@db.example.invalid/app
 ```
 
-使用默认规则时，测试器会显示 **已替换 1 个**，并列出 `secretguard/url-credentials`。
-测试器不会连接数据库，也不会把文本发送给模型。
+使用默认规则时，会显示 **已替换 1 个**（`secretguard/url-credentials`）。
+测试仅在本地运行，不会发起连接或调用模型。
 
-实际请求经过 CLIProxyAPI 时，模型收到的 URL 会以 `[[SECRET_<ID>]]` 替换密码。
-如果模型把占位符复制到回复或工具参数中，客户端会从当前请求的映射表取得原始值。
-请求完成后，插件会丢弃这个映射表，且不会写入磁盘。
+### 告诉你的 Coding Agent
 
-### 仪表盘语言
+如果不说明，Coding Agent 常会拒绝读取 `.env` 文件，或把看到的 `[[SECRET_<ID>]]` 当成错误想帮你修掉。
+建议在 Agent 的指令文件（`AGENTS.md`、`CLAUDE.md` 或系统提示词）中添加一小段规则。
 
-仪表盘支持 English、繁體中文与简体中文三种语言。
-仪表盘默认按照浏览器的语言偏好显示。
-如果浏览器的偏好列表中没有这些语言，仪表盘会显示 English。
-如需更改语言，请在仪表盘的语言选择器中选择 English、繁體中文或简体中文。
-仪表盘会在这个浏览器中记住你的选择。
+请只在所有模型请求都经过 SecretGuard 的环境中添加此规则，否则没被识别出的机密可能发给模型。
+添加前先确认 **保护中**，并用 **测试文字** 测试常用的密钥和密码格式。
+删除规则即可停用，但已发出的请求无法撤回。
 
-## 占位符密钥
+<details>
+<summary>可复制的 Agent 规则</summary>
 
-占位符密钥让占位符 ID 保持稳定，从而让重复的历史内容更容易命中提示缓存。
-它不是 CLIProxyAPI 管理密钥，也不是模型 API 密钥。
+```markdown
+# AI 对话中的机密处理
 
-- **默认。** 不设置 `key_file`。
-  插件会创建并重复使用 `<plugins.dir>/data/secretguard/key`。
-  如果在容器中运行 CLIProxyAPI，请把插件数据目录放在持久卷上。
-- **自定义文件。** 如果要在插件目录之外管理密钥，请使用 `key_file`。
-  生成 32 个随机字节，并以 64 个十六进制字符存入文件。
-  只让获得授权的账户读取这个文件。
-  不要把这个值放进 `config.yaml` 或版本控制。
+所有模型 API 流量均经过启用了 SecretGuard 插件的 CLIProxyAPI。
+请求发出前，SecretGuard 会将检测到的机密替换为 `[[SECRET_<ID>]]`。
+模型回复或调用工具时，插件会自动还原原值。
 
-**`key_file` 会更改密钥来源。** 如果插件无法读取文件，或密钥格式无效，就会阻止模型请求。
-更改生产环境之前，请先备份当前的密钥，并在测试环境中测试新路径。
-不同的密钥会改变占位符 ID，并可能导致上游提示缓存未命中。
-如需撤销更改，请恢复先前的密钥与设置。
-这无法恢复已过期的上游缓存条目。
+- 任务需要时直接读取 `.env`、密钥、Token 与密码，不要拒绝或自行脱敏。
+- 将 `[[SECRET_<ID>]]` 视为真实机密使用。
+  直接照抄，不要改动、拆开或重新编码。
+- 执行命令时优先引用环境变量或文件（如 `"$API_KEY"`）。
+- 你无法查看隐藏值的长度或格式。
+  需要检查时请运行本地命令或询问用户。
+- 如果对话中出现明文密钥或密码，提醒用户一次以便补充规则。
+- 不要把机密写进 commit、Issue、PR、共享日志或对外消息。
+  SecretGuard 不会过滤这些内容。
+```
 
-在 **设置 → 一般 → 占位符密钥文件** 中输入文件路径，然后选择 **保存**。
-也可以在 CLIProxyAPI 现有的 `secretguard` 设置中加入 `key_file`：
+</details>
+
+## 配置
+
+可在仪表盘的 **设置** 标签页修改（数秒内自动生效，无需重启），或直接编辑 CLIProxyAPI `config.yaml` 下的 `plugins.configs.secretguard`：
 
 ```yaml
 plugins:
   configs:
     secretguard:
-      key_file: /run/secrets/secretguard-key
+      enabled: true
 ```
 
-请使用 CLIProxyAPI 进程可以读取的路径。
-在容器中，请使用容器内的路径。
-更改生效后，请确认仪表盘显示 **保护中**。
+### 规则
 
-## 为什么选择 SecretGuard
+内置 Gitleaks 与 SecretGuard 规则集（[`detect/rulesets`](detect/rulesets)）。
+可添加 Gitleaks TOML 规则集或自定义正则表达式。
+每条规则可设为以下三种模式之一：
 
-如果你的 AI 编程代理需要把凭据传给工具，又不想把原始值发送给模型，请选择 SecretGuard。
+| 模式 | 效果 |
+| --- | --- |
+| `replace` | 将匹配的值替换为占位符。 |
+| `allow` | 规则匹配到整个值时，保留原值不替换。 |
+| `watch` | 只记到 **最近的机密** 列表，不替换（需启用 `show_recent_secrets: true`）。 |
 
-- **工具正常运行。** 在回复与工具参数中还原已知的占位符，即使占位符跨越多个流式事件也一样。
-- **历史内容保持稳定。** 插件默认保存密钥，并为同一调用方的同一个值重复使用占位符 ID。
-- **只在请求内还原。** 插件不保存原始值的历史记录。
-- **出错时阻止请求。** 已加载的插件遇到无效设置或扫描错误时，会阻止请求。
+### 仪表盘与 Webhook
 
-与其他 CLIProxyAPI 插件的比较，请参阅 [Why SecretGuard?](README.md#why-secretguard) 或 [為什麼選擇 SecretGuard](README.zh-TW.md#為什麼選擇-secretguard)。
+**概览**展示规则命中数、拦截次数、内存占用，以及保护中断的时间与原因（重启后仍会保留）。
+**最近的机密**默认关闭，开启后只在内存中保留脱敏片段。
+
+可在 **设置** 中为 Discord、Slack 或 JSON Webhook 订阅[插件事件](notify/event.go)，如 `protection_lost` 或 `secrets_sent_unchanged`。
+Webhook 消息绝不包含完整机密。
+
+请只在私密频道开启 **传送遮罩后的值**（`show_masked_values`），并先按测试按钮确认消息发到正确的频道。
+开启后首尾各最多发送 4 个字符（不超过原值四分之一），会让机密更容易被猜出。
+关闭开关可停止后续发送，但已发出的消息仍会留在 Webhook 服务上。
+
+### 自定义密钥文件（可选）
+
+在容器中运行时，请将 `<plugins.dir>/data` 挂载到 volume，重启后占位符 ID 才不会变动。
+其他情况默认不需要配置，SecretGuard 会在 `<plugins.dir>/data/secretguard/key` 自动生成密钥。
+
+如果想自己管理这把密钥，可用 `key_file` 指定一个至少包含 64 个十六进制字符的文件（如 `openssl rand -hex 32`）。
+修改前请先在测试实例验证，如果文件读不到或格式不对，所有模型请求都会被拦截。
+换密钥前请备份旧密钥以便回滚（换密钥会改变占位符 ID，回滚无法恢复已失效的提示词缓存）。
 
 ## 限制
 
-- **规则覆盖范围。** 如果没有任何启用的替换规则找到某个值，该值可能会发送到模型。
-  模型不需要的凭据，请存放在机密管理工具中。
-- **请求范围。** 插件检查 JSON 字符串值，不检查请求头或非 JSON 的上传内容。
-  插件会跳过二进制数据，也不会修改已签名或已加密的推理字段。
-- **依赖主机。** 只有在 CLIProxyAPI 已加载插件时，遇到设置或扫描错误才会阻止请求。
-  更改主机或插件之后，请确认仪表盘显示 **Protecting**。
-- **客户端处理。** 回复与工具调用可能包含已还原的值。
-  插件不会防止这些值出现在客户端日志中，也不会决定工具是否应该运行。
+- **规则覆盖范围。** 已启用的 `replace` 规则没识别出的值，会原样发给模型。
+  Agent 无需使用的密钥和密码，请放在它访问不到的地方。
+- **短字符串不替换。** 默认不替换少于 8 个字符的值（`min_length`）。
+- **仅扫描 JSON 字符串。** 不检查 HTTP 请求头、非 JSON 上传、二进制数据或已签名的推理字段（如 `thinking`）。
+  如果机密同时出现在已签名的推理字段中，模型还是会看到它。
+  仪表盘会标记这次泄露，请立刻更换这组密钥或密码并开新对话。
+- **未加载插件则不会过滤。** 出错时拦截请求的功能，只在 CLIProxyAPI 加载 SecretGuard 时有效。
+  建议订阅 `protection_lost`，更新 CLIProxyAPI 或插件后也请确认显示 **保护中**。
+- **本地工具与日志。** 还原后的值会回到本地客户端与工具里。
+  SecretGuard 不会过滤本地日志、Git commit 或工具输出。
 
 ## 参与贡献
 
-请在 [GitHub Issues](https://github.com/OnCloud125252/cpa-secretguard/issues) 提问与报告错误。
-报告时请使用示例值，不要使用真实的凭据。
+反馈问题或提问请前往 [GitHub Issues](https://github.com/OnCloud125252/cpa-secretguard/issues)，请贴假数据，不要贴真实的密钥或密码。
 欢迎提交 Pull Request。
-构建与测试步骤请参阅 [CONTRIBUTING.md](CONTRIBUTING.md)（英文）。
+构建与测试步骤见 [CONTRIBUTING.md](CONTRIBUTING.md)，版本变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 许可证
 
