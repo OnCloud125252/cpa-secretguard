@@ -108,8 +108,9 @@ postgres://demo:Demo2^Tide7!Map@db.example.invalid/app
 ## 正确使用占位符
 
 - 原样照抄占位符。
-  不要修改、拆开、包装、编码或自己编造占位符。
-  要生成新的机密时，请用本地命令，例如 `openssl rand -hex 32`。
+  不要修改、拆开、编码或自己编造占位符。
+  在 shell 命令中，请用单引号包住占位符，或改用环境变量，例如 `"$API_KEY"`。
+- 要生成新的机密时，请直接写进它的文件，不要打印出来，例如 `printf 'SESSION_SECRET=%s\n' "$(openssl rand -hex 32)" >> .env`。
 - 改写含有占位符的文件时，每个占位符都要原样保留。
 - 你写出的每个占位符都会变成真实机密，无论是在命令、文件、commit、Issue、PR、Webhook 还是消息中。
   只在真实机密该出现的地方写占位符。

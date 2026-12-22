@@ -109,8 +109,9 @@ It puts the real value back in your replies and tool calls before the user sees 
 ## Use placeholders correctly
 
 - Copy a placeholder exactly.
-  Do not change, split, wrap, encode, or invent one.
-  To make a new secret, use a local command such as `openssl rand -hex 32`.
+  Do not change, split, encode, or invent one.
+  In a shell command, put it in single quotes, or use an env var such as `"$API_KEY"`.
+- To make a new secret, write it straight to its file without printing it, for example `printf 'SESSION_SECRET=%s\n' "$(openssl rand -hex 32)" >> .env`.
 - When you rewrite a file that has placeholders, keep each one exactly as it was.
 - Each placeholder that you write becomes the real secret, in commands, files, commits, issues, PRs, webhooks, and messages.
   Write one only where the real secret belongs.
