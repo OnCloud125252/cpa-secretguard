@@ -13,7 +13,7 @@ import (
 
 // Version is the plugin version. The library file name must match it:
 // secretguard-v<Version>.so.
-const Version = "1.0.0"
+const Version = "1.1.0"
 
 // Repository is shown in the CLIProxyAPI plugin list.
 const Repository = "https://github.com/OnCloud125252/cpa-secretguard"
