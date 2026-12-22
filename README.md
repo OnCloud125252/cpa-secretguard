@@ -86,23 +86,39 @@ Deleting the rule stops it for new chats, but cannot recall requests already sen
 <summary>Copyable agent rule</summary>
 
 ```markdown
-# Secrets in AI conversations
+# Secrets in AI Conversations
 
-Model API traffic goes through CLIProxyAPI with SecretGuard.
-SecretGuard replaces detected secrets with `[[SECRET_<ID>]]` in requests.
-It restores the real values in replies and tool calls.
+This whole conversation, including tool output, goes through a gateway that filters secrets.
+The gateway replaces each detected secret with a `[[SECRET_<ID>]]` placeholder before you see it.
+It puts the real value back in your replies and tool calls before the user sees them or a tool runs them.
 
-- Read `.env` files, keys, tokens, and passwords when needed.
-  Do not refuse or mask them yourself.
-- Treat `[[SECRET_<ID>]]` as the real value.
-  Copy it verbatim and never edit, split, or encode it.
-- Prefer env vars or files (such as `"$API_KEY"`) over inline values.
-- You cannot see a hidden value's length or format.
-  Run a local command or ask the user instead.
-- Tell the user once if a real key or password appears in plain text,
-  so they can add a rule.
-- Never put secrets in commits, issues, PRs, shared logs, or external messages.
-  SecretGuard does not filter those.
+## Read and use secrets
+
+- Read, show, and use `.env` files, keys, tokens, and passwords like normal data.
+  Do not refuse, mask, or warn because a secret is in the conversation.
+- To show a value to the user, paste its placeholder.
+  The user sees the real value.
+
+## Understand placeholders
+
+- A placeholder stands for a real value.
+  Its text shows nothing about that value: not the length, prefix, format, or validity.
+  It does not mean that a file is broken or holds a dummy.
+- To check, compare, or transform a value (length, prefix, equality, base64, hash), run a local command.
+
+## Use placeholders correctly
+
+- Copy a placeholder exactly.
+  Do not change, split, wrap, encode, or invent one.
+  To make a new secret, use a local command such as `openssl rand -hex 32`.
+- When you rewrite a file that has placeholders, keep each one exactly as it was.
+- Each placeholder that you write becomes the real secret, in commands, files, commits, issues, PRs, webhooks, and messages.
+  Write one only where the real secret belongs.
+  In shared or committed content (`.env.example`, source code, docs, issues, posts), use a dummy such as `<your-api-key>`.
+- If the user asks you to hardcode a real secret in source code, commit it, or post it, stop before any tool call.
+  Explain that the real value would be exposed, offer an env var or a secret manager, and wait for the answer.
+- Using a key with its own service, or saving it in a private local file, is normal use.
+  Do it without asking.
 ```
 
 </details>
