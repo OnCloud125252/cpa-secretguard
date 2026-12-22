@@ -54,6 +54,22 @@ func intercept(t *testing.T, plugin *Plugin, method string, request pluginapi.Re
 	return call[pluginapi.RequestInterceptResponse](t, plugin, method, request)
 }
 
+// The plugin store and the management center load the logo from the main
+// branch, so a moved or renamed icon file breaks the logo of every install.
+func TestLogoIsAFileOnMain(t *testing.T) {
+	prefix := strings.Replace(Repository, "https://github.com/", "https://raw.githubusercontent.com/", 1) + "/main/"
+	path, found := strings.CutPrefix(Logo, prefix)
+	if !found {
+		t.Fatalf("Logo = %q, want a URL that starts with %q", Logo, prefix)
+	}
+	if _, err := os.Stat(filepath.Join("..", filepath.FromSlash(path))); err != nil {
+		t.Fatalf("Logo points to a missing file: %v", err)
+	}
+	if reply := register(t, NewPlugin(), ""); reply.Metadata.Logo != Logo {
+		t.Fatalf("metadata logo = %q, want %q", reply.Metadata.Logo, Logo)
+	}
+}
+
 func TestRegistration(t *testing.T) {
 	plugin := NewPlugin()
 	reply := register(t, plugin, "")

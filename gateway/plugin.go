@@ -24,6 +24,10 @@ const Name = "secretguard"
 // DisplayName is the product name shown by management clients.
 const DisplayName = "SecretGuard"
 
+// Logo is the small icon because the management center shows the logo at 16
+// to 52 px. The plugin store entry uses the same URL.
+const Logo = "https://raw.githubusercontent.com/OnCloud125252/cpa-secretguard/main/docs/images/icon/icon-small.svg"
+
 // Plugin answers the CLIProxyAPI plugin RPC calls.
 type Plugin struct {
 	gateway *Gateway
@@ -176,6 +180,7 @@ func (p *Plugin) registration() registration {
 			Author:  "OnCloud",
 			// CLIProxyAPI rejects a registration without a repository.
 			GitHubRepository: Repository,
+			Logo:             Logo,
 			// No ConfigFields: the plugin's own page edits its settings and checks
 			// them first. The generic form of the management center cannot.
 		},
