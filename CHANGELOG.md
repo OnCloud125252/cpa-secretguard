@@ -3,6 +3,13 @@
 All releases of SecretGuard are in this file.
 The newest release is at the top.
 
+## [1.1.1] - 2026-12-22
+
+### Added
+
+- The management center shows the SecretGuard icon in the list of installed plugins and next to the dashboard in the sidebar.
+  Before, it showed the default plugin icon.
+
 ## [1.1.0] - 2026-12-22
 
 ### Added
@@ -202,6 +209,7 @@ Reinstalling the plugin alone does not restore your settings.
 - When the plugin cannot check a JSON request, it blocks the request with an error in the API format of the client.
 - The settings `key_file`, `max_body_bytes`, `min_length`, `allow`, `disabled_rules`, `extra_rules`, `scan_cache_entries`, `memory_limit_mib`, and `request_ttl_seconds`.
 
+[1.1.1]: https://github.com/OnCloud125252/cpa-secretguard/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/OnCloud125252/cpa-secretguard/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/OnCloud125252/cpa-secretguard/compare/v0.5.0...v1.0.0
 [0.5.0]: https://github.com/OnCloud125252/cpa-secretguard/compare/v0.4.0...v0.5.0
