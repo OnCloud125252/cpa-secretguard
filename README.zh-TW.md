@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/images/icon/wordmark.svg" width="360" alt="SecretGuard 標誌">
+<img src="docs/images/icon/wordmark.gif" width="360" alt="SecretGuard 標誌">
 
 # SecretGuard
 

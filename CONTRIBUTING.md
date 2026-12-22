@@ -30,7 +30,7 @@ Run these commands in the repository root.
 | `python3 scripts/package.py <library> <goos> <goarch> release` | Packages a build as the plugin store zip in `release/`, with a `.sha256` file. |
 | `python3 test/e2e/run.py release/<zip>` | Runs the plugin from a store zip in CLIProxyAPI with a mock model API. It runs on the platform of the zip. |
 | `shellcheck scripts/*.sh install.sh` | Checks the shell scripts. |
-| `uv run scripts/icon.py` | Draws the icon and the wordmark, and writes the SVG, PNG, and ICO files to `docs/images/icon/`. It downloads JetBrains Mono v2.304 and checks its SHA-256. |
+| `uv run scripts/icon.py` | Draws the icon and the wordmark, and writes the SVG, PNG, ICO, and animated GIF files to `docs/images/icon/`. It downloads JetBrains Mono v2.304 and checks its SHA-256. |
 
 On Windows, run the Python scripts with `python` instead of `python3`.
 
